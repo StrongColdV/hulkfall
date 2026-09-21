@@ -51,7 +51,11 @@ mode=godot
 # directory. Defined here rather than next to its uses: the first version
 # defined it below the wrapper that needed it, and the wrapper was written with
 # an empty path.
-RUNNER="$(pwd)/godot/run.sh"
+# --gpu for the Godot build, because without it the launcher starts the game on
+# the CPU: Godot defaults to Vulkan, this machine has no hardware Vulkan, and
+# the card is reachable only through OpenGL. The flag is what run.sh turns into
+# the renderer arguments. See godot/run.sh and docs/host.md.
+RUNNER="$(pwd)/godot/run.sh --gpu"
 [ "$mode" = godot ] || RUNNER="$TARGET"
 
 echo "hulkfall: building"
