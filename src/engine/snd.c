@@ -342,6 +342,24 @@ static void load_into(hf_snd_id id, const char *dir, const char *const *names, i
   hf_sample_set *set = &SAMPLES[id];
   set->gain = gain;
   set->jitter = jitter;
+
+  // Empty the set before filling it, because this runs again on every start of
+  // a run — die, return to the carrier, play again — and `n` is not reset by
+  // anything else.
+  //
+  // Without this the second start appends a second copy on top of the first:
+  // three explosion variants become six inside an array of four, so the last
+  // two writes land past the end of `variants` and into whatever follows in
+  // SAMPLES. That is a segfault inside this loop, on the second run of a
+  // session, which is precisely the crash that came back from a real one:
+  //
+  //   #0 load_into   #1 load_recordings   #2 hf_snd_init_offline
+  //
+  // The old samples are freed rather than merely forgotten, or reloading would
+  // leak every recording in the bank each time a run starts.
+  for (int i = 0; i < set->n && i < HF_SAMPLE_VARIANTS; i++) hf_wav_free(&set->variants[i].wav);
+  set->n = 0;
+
   for (int i = 0; i < n && i < HF_SAMPLE_VARIANTS; i++) {
     char path[4352];
     snprintf(path, sizeof path, "%s/%s", dir, names[i]);

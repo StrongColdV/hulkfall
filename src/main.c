@@ -2451,6 +2451,35 @@ static void test_sound(void) {
   // on a machine with a sound card.
   hf_snd_init(false); // loads the recordings; opens no device, which is the point of a headless run
 
+  // Starting a run twice must leave the bank exactly as it was.
+  //
+  // This is not hypothetical. `hf_snd_init` runs again every time a run starts
+  // — die, return to the carrier, play again — and the loader used to append a
+  // second copy of every recording on top of the first. Three explosion
+  // variants became six inside an array of four, and the game segfaulted on the
+  // second run of a session. The stack from a real crash was:
+  //
+  //   #0 load_into   #1 load_recordings   #2 hf_snd_init_offline
+  //
+  // so the check is the shape of the bug: load twice, count twice, compare.
+  {
+    int rec1 = 0, syn1 = 0, files1 = 0, silent1 = 0;
+    long frames1 = 0;
+    hf_snd_report(&rec1, &syn1);
+    hf_snd_probe_assets(&files1, &frames1, &silent1);
+
+    hf_snd_init(false);
+
+    int rec2 = 0, syn2 = 0, files2 = 0, silent2 = 0;
+    long frames2 = 0;
+    hf_snd_report(&rec2, &syn2);
+    hf_snd_probe_assets(&files2, &frames2, &silent2);
+
+    check(rec1 == rec2 && syn1 == syn2, "sound: a second start finds the same bank, not a bigger one");
+    check(files1 == files2 && frames1 == frames2, "sound: and the same recordings, frame for frame");
+    check(files1 > 0 ? frames1 > 0 : true, "sound: the first load actually found something to compare");
+  }
+
   static float buf[4096 * 2];
 
   // Silence in, silence out.
