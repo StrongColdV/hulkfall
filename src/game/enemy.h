@@ -39,6 +39,13 @@ typedef struct {
   float standoff;     // preferred distance, for the non-ramming behaviours
   float fire_cd;      // seconds until it can shoot again
   float fire_rate;    // seconds between shots; <= 0 means it never shoots
+  // How much of the round's flight time this gunner accounts for when aiming.
+  //
+  // 0 aims at where the player is, which is where they no longer are by the
+  // time the round arrives; 1 aims at where they will be. It is the cheapest
+  // characterisation in the game — Ludd spray and pray, the Hegemony calculate —
+  // and it is what makes movement a decision rather than an off switch.
+  float lead;
   float shot_damage;
   float contact_dps;  // damage per second while touching the player
   float contact_cd;   // seconds until it can ram again

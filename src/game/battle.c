@@ -47,6 +47,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->speed = big ? 120.0f : 175.0f;
       e->turn_rate = 2.6f;
       e->fire_rate = big ? 1.5f : 0.0f;
+      e->lead = 0.20f; // scavenged guns, no fire control to speak of
       e->shot_damage = 9.0f;
       e->contact_dps = big ? 42.0f : 30.0f;
       break;
@@ -55,6 +56,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->speed = big ? 96.0f : 140.0f;
       e->turn_rate = 1.9f;
       e->fire_rate = 1.1f;
+      e->lead = 0.50f; // disciplined: this is the faction that calculates
       e->shot_damage = 13.0f;
       e->contact_dps = 34.0f;
       break;
@@ -64,6 +66,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->turn_rate = 3.4f;
       e->standoff = 340.0f;
       e->fire_rate = 0.85f;
+      e->lead = 0.45f; // sleek and computerised
       e->shot_damage = 11.0f;
       e->contact_dps = 22.0f;
       break;
@@ -72,6 +75,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->speed = big ? 84.0f : 118.0f;
       e->turn_rate = 1.5f;
       e->fire_rate = 2.1f;
+      e->lead = 0.10f; // built to be rebuilt, not to aim
       e->shot_damage = 7.0f;
       e->contact_dps = 46.0f;
       break;
@@ -82,6 +86,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->turn_rate = 4.0f;
       e->standoff = 240.0f;
       e->fire_rate = 1.3f;
+      e->lead = 0.35f; // grown, not trained: quick to learn, slow to master
       e->shot_damage = 10.0f;
       e->contact_dps = 28.0f;
       break;

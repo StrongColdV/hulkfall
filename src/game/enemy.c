@@ -132,10 +132,30 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   if (player && shots && e->fire_rate > 0.0f && !s->destroyed) {
     e->fire_cd -= dt;
     if (e->fire_cd <= 0.0f && dist < 620.0f) {
-      const float to_player = heading_towards(player->x - s->x, player->y - s->y);
-      if (fabsf(angle_delta(s->rot, to_player)) < 0.55f) {
+      // Where to point the gun, which is not where the player is.
+      //
+      // Aiming at the player's current position meant a pilot who kept moving
+      // was never hit by anything: at 390 units a round takes three quarters of
+      // a second to arrive, and in three quarters of a second a ship at full
+      // thrust has moved a hundred and ninety units. Measured, that produced a
+      // twenty-minute run won without taking a single point of damage, on full
+      // shields and full armour — which is not a difficulty setting, it is the
+      // absence of one.
+      //
+      // `lead` is how much of that flight time the gunner accounts for. It is
+      // the faction's character expressed as gunnery rather than as a stat: the
+      // Hegemony calculate, Ludd spray, and the difference is legible in a fight
+      // without a single number being shown to the player.
+      const float flight = dist / 520.0f; // the round speed below
+      const float aim_x = player->x + player->vx * flight * e->lead;
+      const float aim_y = player->y + player->vy * flight * e->lead;
+      const float to_aim = heading_towards(aim_x - s->x, aim_y - s->y);
+      // The turret still has to be facing the target itself — a ship that fires
+      // at a point behind it because the player is sliding sideways looks broken.
+      const float to_target = heading_towards(player->x - s->x, player->y - s->y);
+      if (fabsf(angle_delta(s->rot, to_target)) < 0.55f) {
         e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
-        const float ang = to_player + hf_rng_spread(rng, 0.05f);
+        const float ang = to_aim + hf_rng_spread(rng, 0.05f);
         hf_proj proto;
         memset(&proto, 0, sizeof proto);
         proto.x = s->x + sinf(s->rot) * s->design->length * 0.45f;
