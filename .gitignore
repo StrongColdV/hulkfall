@@ -51,3 +51,7 @@ __pycache__/
 # exactly like source.
 *.orig
 *.rej
+
+# The render queue and its requests. Device-local, regenerated in seconds, and
+# meaningless on any other machine.
+.render/
