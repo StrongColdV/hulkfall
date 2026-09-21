@@ -1,0 +1,252 @@
+// weapons.h — the auto-firing guns.
+//
+// Vampire Survivors' central bargain is that the player never aims. Movement
+// is the only decision, and the guns decide for themselves what to shoot. That
+// makes the weapon table the game's real content, so it is data rather than
+// code: a row here is a whole weapon, and the upgrade milestones only ever
+// scale the numbers in it.
+//
+// Muzzles come from the hull. A ship's weapon modules (see ship.h) are where
+// its guns actually are, so shots leave the barrels the artwork draws and a
+// hull that has lost its hardpoints visibly stops shooting from them.
+#ifndef HF_WEAPONS_H
+#define HF_WEAPONS_H
+
+#include "engine/core.h"
+#include "engine/snd.h"
+#include "game/build.h"
+#include "game/damage.h"
+#include "game/projectile.h"
+
+typedef enum {
+  HF_WPN_AUTOCANNON = 0, // rapid, weak, forgiving
+  HF_WPN_RAILGUN,        // slow, heavy, punches through a line of hulls
+  HF_WPN_MORTAR,         // lobbed, bursts, and tears sections off
+  HF_WPN_MISSILES,       // a homing salvo
+  HF_WPN_PD_LASER,       // short range, very fast, shreds whatever is close
+  HF_WPN_BEAM,           // a continuous cutter: hits instantly, along a line
+  HF_WPN_FLAK,           // a wide cone of shrapnel
+  HF_WPN_PLASMA,         // slow and enormous
+  HF_WPN_ION,            // disables what it hits
+  HF_WPN_ARC,            // lightning that jumps between hulls
+  HF_WPN_MINES,          // leaves charges behind the ship
+  HF_WPN_DRONES,         // escorts that fight on their own
+  HF_WPN_BASE_COUNT,
+
+  // ── evolved forms ──
+  //
+  // What a maxed weapon becomes when its partner passive is also maxed and a
+  // chest is opened. They are not "the same gun but more": each is meant to
+  // change what the weapon is for, which is why they get their own rows rather
+  // than a multiplier.
+  HF_WPN_EV_GATLING = HF_WPN_BASE_COUNT,
+  HF_WPN_EV_LANCE,
+  HF_WPN_EV_SIEGE,
+  HF_WPN_EV_SWARM_POD,
+  HF_WPN_EV_INTERCEPTOR,
+  HF_WPN_EV_CUTTER,
+  HF_WPN_EV_STORM,
+  HF_WPN_EV_SUNFIRE,
+  HF_WPN_EV_DISRUPTOR,
+  HF_WPN_EV_CROWN,
+  HF_WPN_EV_MINEFIELD,
+  HF_WPN_EV_HIVE,
+  HF_WPN_COUNT
+} hf_weapon_id;
+
+static inline bool hf_weapon_is_evolved(uint8_t id) { return id >= HF_WPN_BASE_COUNT && id < HF_WPN_COUNT; }
+
+// Weapons that do not simply spawn a round and let it fly. Each of these needs
+// the battle layer to resolve it, because only that layer knows where the
+// enemies are.
+typedef enum {
+  HF_FIRE_NORMAL = 0, // spawned ordinary rounds; nothing more to do
+  HF_FIRE_HITSCAN,    // damage everything along a line, right now
+  HF_FIRE_CHAIN,      // damage the target, then jump to its neighbours
+  HF_FIRE_DRONE,      // ensure the drone escort exists
+} hf_fire_mode;
+
+// How a gun is bolted to the hull, which decides who aims it.
+//
+// Until this existed every weapon tracked the nearest enemy by itself, and the
+// player's only input was thrust. That is fine for a game about positioning
+// and wrong for one where the HUD promises "mouse aim": the ship auto-rotated
+// away from wherever the player was looking, and nothing they did changed
+// where a shot went.
+//
+// Now the mount decides:
+//   FIXED  — bolted down the hull's axis. The player aims it by flying, and
+//            nothing fires unless the nose is already on the target.
+//   TURRET — tracks within an arc. Forgiving, and it costs a slot that a fixed
+//            mount would have used for more damage.
+//   OMNI   — point defence: fires on its own at whatever comes closest,
+//            regardless of where the ship is pointing.
+typedef enum {
+  HF_MOUNT_FIXED = 0,
+  HF_MOUNT_TURRET,
+  HF_MOUNT_OMNI,
+  HF_MOUNT_COUNT,
+} hf_mount;
+
+// How a volley is laid out in the air.
+//
+// Every weapon used to spread the same way — a random offset inside a cone —
+// so a shotgun, a flak burst, a rotary cannon and a mortar were the same gun
+// with different numbers, and the numbers were the only thing a player could
+// learn to read. The pattern is now part of what a weapon is: it decides where
+// each round of a volley goes, and two weapons that differ only in cadence and
+// damage no longer look alike in flight.
+typedef enum {
+  // A fan: the rounds are dealt evenly across the cone and every one of them
+  // is still aimed at the target. This is what makes a shotgun a shotgun
+  // rather than a random cloud — the edge pellets are the pattern, not a
+  // mistake.
+  HF_SPREAD_CONE = 0,
+  // Every direction at once, evenly spaced. A burst that clears the space
+  // around the muzzle instead of hosing one bearing.
+  HF_SPREAD_RING,
+  // Two rings at two radii in counter-phase, so the rounds land on twice as
+  // many bearings as there are rounds. The next step up from RING: the same
+  // idea with the gaps taken out.
+  HF_SPREAD_STAR,
+  // A stream that walks: each volley is offset a little further round its own
+  // cone, by the golden angle, so sustained fire wanders without ever settling
+  // into the same few bearings. Rotary guns.
+  HF_SPREAD_SPIRAL,
+  // A stream that walks on purpose: the offset swings slowly from one edge of
+  // the cone to the other and back. A repeater being walked across a target.
+  HF_SPREAD_SWEEP,
+  // A queue: the rounds leave one after another down the firing line and hold
+  // that order in flight. Laid charges — mines, and anything else that wants
+  // to leave a line of them behind.
+  HF_SPREAD_RIPPLE,
+  // One blow strung out down the line rather than several rounds: the queue is
+  // the shot. Its length grows with level and every round carries a share of
+  // the same total, so the lance gets longer, not heavier.
+  HF_SPREAD_LANCE,
+  // No pattern at all. Independent random offsets and a random speed spread,
+  // for a weapon that is crude and should not pretend otherwise.
+  HF_SPREAD_SCATTER,
+  HF_SPREAD_PATTERN_COUNT
+} hf_spread_pattern;
+
+typedef struct {
+  const char *name;
+  const char *short_name;
+  float cooldown;    // seconds between volleys
+  float damage;
+  float speed;
+  float life;        // seconds before the round expires
+  float spread_rad;  // cone half-angle; the pattern decides who gets which part of it
+  int pellets;       // rounds per volley
+  uint8_t pattern;   // hf_spread_pattern
+  // Radians per second the round's heading turns in flight, drawn per round
+  // from the volley's stream. A round that drifts is a round whose accuracy
+  // depends on range: it is a threat at three hundred units and a hope at
+  // eight hundred. Zero flies straight.
+  float dispersion;
+  float blast;       // area-of-effect radius, 0 for a single hit
+  int pierce;        // hulls a round passes through before stopping
+  float homing;      // turn rate in radians per second
+  float radius;      // collision radius
+  hf_proj_kind kind;
+  uint8_t style;     // hf_proj_style, what the round looks like in flight
+  float range;       // the weapon will not bother firing past this
+  int rgb[3];
+  uint8_t mode;        // hf_fire_mode
+  float mode_param;    // chain jumps, beam width, and so on
+  bool pierces_hulls;  // passes through everything on its line
+  uint8_t mount;       // hf_mount
+  float arc;           // radians a turret can swing off the hull's axis
+  uint8_t rarity;      // hf_rarity, for base weapons
+
+  // The evolution recipe. A base weapon at maximum level, with this passive
+  // also at maximum, turns into `evolves_into` the next time a chest is
+  // opened. Evolved weapons leave both fields at zero — they are the end.
+  uint8_t evolve_passive; // hf_passive_id, or HF_EVOLVE_NONE
+  uint8_t evolves_into;   // hf_weapon_id, or HF_EVOLVE_NONE
+} hf_weapon_def;
+
+#define HF_EVOLVE_NONE 0xFF
+
+// The weapon this one becomes, or HF_WPN_COUNT when it does not evolve.
+uint8_t hf_weapon_evolution_of(uint8_t id);
+// Whether this weapon and the given passive levels together make an evolution
+// ready to fire.
+bool hf_weapon_evolution_ready(uint8_t id, int weapon_level, const uint8_t *passive_levels);
+// The passive a weapon wants before it will evolve, or HF_EVOLVE_NONE.
+uint8_t hf_weapon_evolution_passive(uint8_t id);
+
+// A weapon's display tier: evolved weapons are their own tier above legendary.
+hf_rarity hf_weapon_rarity(uint8_t id);
+
+extern const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT];
+
+#define HF_WEAPON_SLOTS 6
+#define HF_WEAPON_MAX_LEVEL 8
+
+typedef struct {
+  uint8_t id;
+  uint8_t level;
+  float cd;      // seconds until it can fire again
+  float aim;     // radians, where the barrels currently point
+  float recoil;  // 0..1, decays; drives the muzzle flash
+  float flash;
+  // How many volleys this gun has fired, which is the whole of the state the
+  // walking patterns need. It is a counter rather than a clock because a
+  // pattern has to be derivable from the simulation and nothing else: the same
+  // seed then gives the same stream of fire, frame for frame.
+  uint32_t volleys;
+  // Which hardpoint the last volley left from, so the flash is drawn on the
+  // barrel that actually fired rather than on all of them at once.
+  uint8_t muzzle;
+} hf_weapon;
+
+// Level scaling, applied on top of the table row. Kept in one place so that
+// the upgrade cards in milestone 5 and the HUD readout cannot disagree about
+// what a level actually buys.
+float hf_weapon_damage(const hf_weapon *w);
+float hf_weapon_cooldown(const hf_weapon *w);
+int hf_weapon_pellets(const hf_weapon *w);
+
+// How much slop the mount itself contributes, in radians, on top of whatever
+// the pattern asks for.
+//
+// Accuracy belongs to the mount as much as to the gun: a barrel bolted down
+// the hull's axis puts the round where the hull is pointing, a turret is
+// always a little behind the target it is swinging onto, and point defence is
+// spraying at whatever came closest. Added to the pattern's own spread rather
+// than multiplied into it, because multiplying would quietly erase a
+// shotgun's cone — a fixed mount is more accurate than the same gun on a
+// turret, not narrower than it.
+float hf_weapon_mount_jitter(uint8_t mount);
+
+// The voice a weapon fires with. Evolved weapons deliberately reuse their
+// base weapon's voice rather than getting a table row each: twelve more
+// synthesiser definitions would be twelve more chances for one of them to be
+// silent, and the escalation is already audible in the cadence and the weight.
+hf_snd_id hf_weapon_sound(uint8_t id);
+
+void hf_weapon_init(hf_weapon *w, hf_weapon_id id);
+
+// Fires one volley if the weapon is off cooldown and the target is in range,
+// spawning rounds from the ship's own hardpoints. Returns true if it fired.
+//
+// The target's velocity is required, not optional: a round takes long enough
+// to arrive that a fighter crossing at speed is two hundred units away by the
+// time it gets there, and the first version of this aimed at where the target
+// was. It fired at its maximum rate and hit almost nothing — 255 rounds per
+// kill, measured — which looked like weak guns and was actually broken aim.
+// `did_fire` reports whether a volley actually left the ship. It cannot be
+// inferred from the return value, because a gun that is merely cooling down and
+// a gun that fired ordinary rounds both have nothing special to resolve — and
+// counting the former as a shot made the tally read twenty thousand rounds in
+// twenty-five seconds.
+hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship *owner, float tx, float ty, float tvx,
+                                float tvy, bool has_target, hf_rng *rng, bool *did_fire);
+
+// The muzzle the next volley would leave from, in world space. Used by the
+// battle layer to start a beam or a chain at the gun that fired it.
+void hf_weapon_muzzle(const hf_weapon *w, const hf_ship *owner, float *ox, float *oy);
+
+#endif // HF_WEAPONS_H

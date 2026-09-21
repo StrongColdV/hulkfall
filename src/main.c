@@ -1,0 +1,4430 @@
+// setenv is POSIX and this is a strict C11 build, so the feature-test macro
+// has to come before any header is pulled in.
+#define _POSIX_C_SOURCE 200809L
+
+// main.c — argument handling, the mode switch, and the real-time loop.
+//
+// The project has exactly one binary with several faces. Two of them matter
+// more than the rest: `--shot` renders a deterministic frame headlessly, and
+// `--selftest` asserts the invariants that keep those frames meaningful. If
+// either breaks, every other result in this repo becomes unfalsifiable.
+#include <SDL3/SDL.h>
+
+#include <math.h>
+
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "engine/core.h"
+#include "engine/gfx.h"
+#include "engine/png.h"
+#include "engine/snd.h"
+#include "game/render.h"
+#include "game/meta.h"
+#include "game/sandbox.h"
+#include "game/waves.h"
+#include "game/world.h"
+#include "game/spike.h"
+
+// ── shot: one deterministic frame, no window, no clock ───────────────────────
+
+static int run_parade_shot(const hf_args *a) {
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall", a->width, a->height, !a->live)) return 1;
+  hf_gfx_post_init(&g);
+  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
+
+  hf_world w;
+  hf_world_init(&w, a->seed);
+
+  const uint64_t ticks = (uint64_t)(a->sim_seconds * (float)HF_TICK_HZ + 0.5f);
+  for (uint64_t i = 0; i < ticks; i++) hf_world_tick(&w);
+
+  char label[96];
+  snprintf(label, sizeof label, "SHOT %.1fs  BOT %s", (double)a->sim_seconds, a->bot);
+  hf_render_set_label(label);
+
+  if (a->named) hf_render_named_parade(&g);
+  else hf_render_frame(&g, &w);
+  const bool ok = hf_gfx_screenshot(&g, a->shot_path);
+  hf_gfx_end(&g);
+
+  if (ok) {
+    printf("hulkfall: wrote %s (%dx%d, seed %llu, %llu ticks, world hash %016llx)\n", a->shot_path, a->width,
+           a->height, (unsigned long long)a->seed, (unsigned long long)ticks,
+           (unsigned long long)hf_world_hash(&w));
+  }
+  hf_gfx_free(&g);
+  return ok ? 0 : 1;
+}
+
+// ── play: the real thing ─────────────────────────────────────────────────────
+
+static int run_parade_play(const hf_args *a) {
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall", a->width, a->height, false)) return 1;
+  hf_gfx_post_init(&g);
+  hf_gfx_set_bloom(&g, a->bloom);
+
+  hf_world w;
+  hf_world_init(&w, a->seed);
+  hf_render_set_label("LIVE");
+
+  bool running = true;
+  double prev = hf_now();
+  double acc = 0.0;
+  double fps_accum = 0.0;
+  int fps_frames = 0;
+  float fps = 0.0f;
+
+  while (running) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+      switch (e.type) {
+        case SDL_EVENT_QUIT:
+          running = false;
+          break;
+        case SDL_EVENT_KEY_DOWN:
+          if (e.key.key == SDLK_ESCAPE) running = false;
+          break;
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+          g.w = e.window.data1;
+          g.h = e.window.data2;
+          hf_render_reset();
+          break;
+        default:
+          break;
+      }
+    }
+
+    const double now = hf_now();
+    double frame = now - prev;
+    prev = now;
+    // A stall (window drag, breakpoint, laptop suspend) must not be repaid as
+    // a burst of ticks; capping keeps the simulation from teleporting.
+    if (frame > 0.25) frame = 0.25;
+    acc += frame;
+
+    int steps = 0;
+    while (acc >= (double)HF_TICK_DT && steps < 8) {
+      hf_world_tick(&w);
+      acc -= (double)HF_TICK_DT;
+      steps++;
+    }
+
+    fps_accum += frame;
+    fps_frames++;
+    if (fps_accum >= 0.25) {
+      fps = (float)((double)fps_frames / fps_accum);
+      fps_accum = 0.0;
+      fps_frames = 0;
+    }
+    hf_render_set_fps(fps);
+
+    if (a->named) hf_render_named_parade(&g);
+    else hf_render_frame(&g, &w);
+    hf_gfx_end(&g);
+  }
+
+  hf_gfx_free(&g);
+  return 0;
+}
+
+// ── the run ──────────────────────────────────────────────────────────────────
+//
+// One function covers both faces: with --shot it simulates a fixed number of
+// ticks headlessly and writes a frame, without it, it opens a window and runs
+// in real time. Sharing the path is what makes a screenshot evidence about the
+// game rather than about a separate demo build.
+
+// Stages the aircraft fight, for review.
+//
+// The moments this feature is judged on cannot be reached with a seed: a carrier
+// decides for itself when to fly a wing, a point-defence mount decides for itself
+// when to fire, and by the time either has happened the camera is somewhere else.
+// So the scene is built by hand out of the game's own parts — the same launch
+// path, the same guns — the way --shock raises a shockwave and --chest opens a
+// chest. Display only: it runs after the headless fight has already been fought,
+// and the run it describes is still the run the seed produced.
+static void stage_strike(hf_battle *b, SDL_Renderer *ren, const char *scene) {
+  const bool pd = scene && strcmp(scene, "pd") == 0;
+  const bool attack = scene && strcmp(scene, "attack") == 0;
+
+  // Nothing new arrives while the frame is being set up, and the wave that was
+  // already on the field is cleared: a spawn ring drops a frigate on top of what
+  // is being looked at, and a wing that goes after the nearest fighter instead of
+  // the carrier it was staged against measures nothing.
+  b->spawn_enabled = false;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &b->enemies.items[i];
+    if (e->ship.design) hf_ship_detach(&e->ship);
+    memset(e, 0, sizeof *e);
+  }
+  b->enemies.live = 0;
+
+  // A player hull that carries aircraft. Growing the run's own hull is the honest
+  // way to get one — it is the same function a boss kill calls, so what ends up
+  // on camera is a hull the player can actually reach.
+  while (b->growth_step < 4) hf_battle_grow_player(b, ren);
+
+  // The carrier, placed rather than spawned: the spawn ring puts a boss a
+  // thousand units away, which is off camera.
+  hf_enemy *carrier = hf_battle_spawn_enemy(b, ren, HF_BOSS_DESIGN_BASE + 1, 420.0f);
+  if (!carrier) return;
+  // Far enough that an aircraft is a visible aircraft and not a dot, close
+  // enough to be in frame at the battle camera's zoom.
+  carrier->ship.x = b->player.x + (attack ? 340.0f : (pd ? 300.0f : 430.0f));
+  carrier->ship.y = b->player.y - 30.0f;
+  carrier->ship.rot = -1.5707963f; // nose on the player, decks square to the camera
+  carrier->spawn_anim = 0.0f;
+  // Its deck is the weapon in this frame. A cruiser's guns firing into the same
+  // corner would only add smoke.
+  carrier->fire_rate = 0.0f;
+  carrier->contact_dps = 0.0f;
+
+  // A point-defence mount is the whole subject of one scene, so the ship is given
+  // one and nothing else: a hull that has spent its slots on point defence is the
+  // trade the weapon exists to be.
+  if (pd) {
+    b->n_weapons = 1;
+    hf_weapon_init(&b->weapons[0], HF_WPN_PD_LASER);
+    b->weapons[0].cd = 0.0f;
+  }
+
+  // The launch scene has both decks working, a beat apart, which is the frame the
+  // feature is about: one wing already out and turning, one just off the deck.
+  // The other two scenes follow a single subject, so the other side's decks are
+  // held back rather than filling the frame with aircraft nobody is looking at.
+  b->strikes.due[0] = pd ? 1.0e9f : (attack ? 0.0f : 0.22f);
+  b->strikes.due[1] = attack ? 1.0e9f : 0.0f;
+  const int settle = pd ? 150 : (attack ? 150 : 20);
+  // The pilot holds station while the scene is set up. A duel bot is running
+  // away from the carrier, and a staged frame of aircraft closing on a ship that
+  // is leaving the frame is not a frame of anything.
+  const char *bot = b->bot;
+  b->bot = "idle";
+  for (int i = 0; i < settle; i++) {
+    // The point-defence scene wants a wing arriving rather than one aircraft:
+    // the whole claim is that a single mount can hold off a stream of them, and
+    // one aircraft being shot down is a duel.
+    if (pd && (i % 60) == 0) b->strikes.due[1] = 0.0f;
+    hf_battle_tick(b, ren, HF_TICK_DT);
+  }
+  b->bot = bot;
+}
+
+static int run_battle(const hf_args *a) {
+  const bool headless = (a->shot_path != NULL) && !a->live;
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall", a->width, a->height, headless)) return 1;
+  hf_gfx_post_init(&g);
+  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
+
+  hf_meta meta;
+  if (a->fresh) hf_meta_reset(&meta);
+  else hf_meta_load(&meta);
+
+  hf_battle b;
+  if (!hf_battle_init(&b, g.ren, a->seed, a->bot, &meta)) {
+    fprintf(stderr, "hulkfall: battle failed to start\n");
+    hf_gfx_free(&g);
+    return 1;
+  }
+  hf_render_set_fps(0.0f);
+  // A live window leaves the card choice to the player; a headless run resolves
+  // it from its own stream so the same seed still produces the same build.
+  b.interactive = !headless;
+  b.persist_meta = !headless;
+  hf_snd_init(a->audio || (!a->mute && !headless));
+
+  if (headless) {
+    const uint64_t ticks = (uint64_t)(a->sim_seconds * (float)HF_TICK_HZ + 0.5f);
+    for (uint64_t i = 0; i < ticks; i++) hf_battle_tick(&b, g.ren, HF_TICK_DT);
+    if (a->show_cards) {
+      // Display only: the run itself already resolved its levels. This just
+      // puts the screen back on camera so it can be looked at.
+      b.interactive = true;
+      b.pending_levels = 1;
+      b.choosing = true;
+      b.cards[0] = (hf_card){HF_CARD_WEAPON_NEW, HF_WPN_BEAM, 1, (uint8_t)b.n_weapons};
+      b.cards[1] = (hf_card){HF_CARD_PASSIVE, HF_PAS_BULKHEAD, 3, 0};
+      b.cards[2] = (hf_card){HF_CARD_WEAPON_UP, b.weapons[0].id, (uint8_t)(b.weapons[0].level + 1), 0};
+    }
+    // Bank before drawing: the summary's whole point is the last line, and a
+    // screenshot of it reading "+0" would be a screenshot of a lie.
+    uint64_t earned = 0;
+    if (b.outcome != HF_RUN_ACTIVE) earned = hf_battle_bank_run(&b, &meta);
+    if (a->show_shock) {
+      // Display only: raise a pair of fronts mid-expansion, one from a built
+      // hull and one from a living one, so both palettes are on camera.
+      b.shocks[0] = (hf_shock){.alive = true,
+                               .x = b.player.x + 150.0f,
+                               .y = b.player.y - 60.0f,
+                               .radius = 210.0f,
+                               .prev_radius = 205.0f,
+                               .max_radius = 380.0f,
+                               .speed = 180.0f,
+                               .damage = 0.0f,
+                               .push = 200.0f,
+                               .life_max = 0.85f,
+                               .life = 0.52f,
+                               .flesh = false};
+      b.shocks[1] = (hf_shock){.alive = true,
+                               .x = b.player.x - 210.0f,
+                               .y = b.player.y + 90.0f,
+                               .radius = 150.0f,
+                               .prev_radius = 146.0f,
+                               .max_radius = 300.0f,
+                               .speed = 150.0f,
+                               .damage = 0.0f,
+                               .push = 180.0f,
+                               .life_max = 0.85f,
+                               .life = 0.62f,
+                               .flesh = true};
+      b.shock_cursor = 2;
+    }
+    if (a->show_chest) {
+      // Display only: the run already opened whatever it opened. This rolls a
+      // fresh chest with every weapon maxed so the screen shows all three
+      // things it can do — a legendary, a passive, and the evolution jackpot.
+      b.interactive = true;
+      // Keep the run nominally alive so the summary does not draw over the
+      // reveal: this is a screenshot of the chest screen, not of an ending.
+      b.outcome = HF_RUN_ACTIVE;
+      for (int i = 0; i < b.n_weapons && i < HF_WEAPON_SLOTS; i++) b.weapons[i].level = HF_WEAPON_MAX_LEVEL;
+      for (int i = 0; i < HF_PAS_COUNT; i++) b.passives[i] = (uint8_t)HF_PASSIVES[i].max_level;
+      hf_cards_build(b.open_loot.items, &b.rng, b.weapons, b.n_weapons, b.passives);
+      b.open_loot.n = 3;
+      b.open_loot.items[0] = (hf_card){HF_CARD_WEAPON_NEW, HF_WPN_PLASMA, 1, 0};
+      b.open_loot.items[1] = (hf_card){HF_CARD_PASSIVE, HF_PAS_LUCK, 3, 0};
+      b.open_loot.items[2] = (hf_card){HF_CARD_WEAPON_UP, b.weapons[0].id, 5, 0};
+      b.open_loot.evolved = true;
+      b.open_loot.evolved_from = b.weapons[0].id;
+      b.open_loot.evolved_to = hf_weapon_evolution_of(b.weapons[0].id);
+      b.open_loot.evolved_slot = 0;
+      b.opening = true;
+      // Frozen mid-reveal: the jackpot has locked and the next item is still
+      // turning, which is the state that shows what the screen does.
+      b.open_t = 1.15f;
+      b.open_shown = 1;
+      b.open_flash = 0.55f;
+      b.open_done = false;
+      b.open_flash = 0.0f;
+    }
+    if (a->strike_scene) stage_strike(&b, g.ren, a->strike_scene);
+    if (a->style_parade) {
+      const int n = hf_battle_stage_weapon_styles(&b);
+      printf("hulkfall: staged %d weapon looks\n", n);
+    }
+    hf_render_battle(&g, &b, &meta, earned);
+    const bool ok = hf_gfx_screenshot(&g, a->shot_path);
+    if (ok) {
+      // The player's own state is part of the report: a kill count without it
+      // says nothing about whether the run was survivable.
+      printf("hulkfall: wrote %s (run, seed %llu, bot %s, %.0fs: %llu kills, %d alive | player %d/%d mods, "
+             "shd %.0f, arm %.0f%s | %s at %.0fs | %s %s | LV%d hull %s | %d guns | %s%s | air %d/%d "
+             "(%llu up, %llu down, %llu intercepted))\n",
+             a->shot_path, (unsigned long long)a->seed, a->bot, (double)a->sim_seconds,
+             (unsigned long long)b.kills, b.enemies.live, b.player.n_alive, b.player.design->n_mods,
+             (double)b.player.shield, (double)b.player.armor, b.player.destroyed ? " DESTROYED" : "",
+             b.outcome == HF_RUN_WON ? "WON" : (b.outcome == HF_RUN_DEAD ? "DIED" : "ACTIVE"), (double)b.survived_time,
+             b.level_def ? b.level_def->name : "?", b.phase_name ? b.phase_name : "-",
+             b.level, hf_size_name(b.player_design.size), b.n_weapons,
+             b.boss_enemy >= 0 ? "BOSS " : "no boss",
+             b.boss_enemy >= 0 ? hf_boss_name(b.enemies.items[b.boss_enemy].boss_index) : "",
+             b.strikes.live_player, b.strikes.live_enemy, (unsigned long long)b.strikes.launched,
+             (unsigned long long)b.strikes.lost, (unsigned long long)b.strikes.intercepted);
+    }
+    hf_battle_free(&b, g.ren);
+    hf_snd_shutdown();
+    hf_gfx_free(&g);
+    return ok ? 0 : 1;
+  }
+
+  bool running = true;
+  double prev = hf_now();
+  double acc = 0.0, fps_accum = 0.0;
+  int fps_frames = 0;
+  float fps = 0.0f;
+  uint64_t earned = 0;
+  bool restart = false;
+
+  while (running) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+      switch (e.type) {
+        case SDL_EVENT_QUIT:
+          running = false;
+          break;
+        case SDL_EVENT_KEY_DOWN:
+          if (e.key.key == SDLK_ESCAPE) running = false;
+          // The card screen is the only thing in the run that takes input
+          // besides flying, so the number keys only mean anything there.
+          if (b.choosing) {
+            if (e.key.key == SDLK_1 || e.key.key == SDLK_KP_1) hf_battle_choose(&b, 0);
+            else if (e.key.key == SDLK_2 || e.key.key == SDLK_KP_2) hf_battle_choose(&b, 1);
+            else if (e.key.key == SDLK_3 || e.key.key == SDLK_KP_3) hf_battle_choose(&b, 2);
+          }
+          // Once the run is over the same keys mean something else entirely.
+          if (b.outcome != HF_RUN_ACTIVE) {
+            if (e.key.key == SDLK_R) restart = true;
+          }
+          break;
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+          g.w = e.window.data1;
+          g.h = e.window.data2;
+          break;
+        default:
+          break;
+      }
+    }
+
+    // Real input. WASD strafes in world axes and the mouse points the nose:
+    // the guns are bolted to a hull the player is flying, so aiming and flying
+    // are the same act.
+    {
+      float mx = 0.0f, my = 0.0f;
+      SDL_GetMouseState(&mx, &my);
+      b.aim_x = b.cam_x + (mx - (float)g.w * 0.5f) / b.zoom;
+      b.aim_y = b.cam_y + (my - (float)g.h * 0.5f) / b.zoom;
+      b.aim_valid = true;
+    }
+    // A person at the controls outranks the scripted pilot.
+    const bool *keys = SDL_GetKeyboardState(NULL);
+    const float ix = (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT] ? 1.0f : 0.0f) -
+                     (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT] ? 1.0f : 0.0f);
+    const float iy = (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN] ? 1.0f : 0.0f) -
+                     (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP] ? 1.0f : 0.0f);
+    // When nobody is touching the keys the scripted pilot takes over, so a
+    // windowed run with --bot is still the reproducible one.
+    if (ix != 0.0f || iy != 0.0f) {
+      b.in_x = ix;
+      b.in_y = iy;
+      b.bot = "manual";
+    } else {
+      b.bot = a->bot;
+    }
+
+    const double now = hf_now();
+    double frame = now - prev;
+    prev = now;
+    if (frame > 0.25) frame = 0.25;
+    acc += frame;
+    int steps = 0;
+    while (acc >= (double)HF_TICK_DT && steps < 8) {
+      hf_battle_tick(&b, g.ren, HF_TICK_DT);
+      acc -= (double)HF_TICK_DT;
+      steps++;
+    }
+
+    fps_accum += frame;
+    fps_frames++;
+    if (fps_accum >= 0.25) {
+      fps = (float)((double)fps_frames / fps_accum);
+      fps_accum = 0.0;
+      fps_frames = 0;
+    }
+    hf_render_set_fps(fps);
+
+    // The record is written the moment the run ends, not when the player
+    // presses a key: a run that is closed with the window must still count.
+    if (b.outcome != HF_RUN_ACTIVE && !b.outcome_banked) earned = hf_battle_bank_run(&b, &meta);
+
+    hf_render_battle(&g, &b, &meta, earned);
+
+    if (restart) {
+      restart = false;
+      earned = 0;
+      hf_battle_free(&b, g.ren);
+      // A new seed, derived from the old one so a sequence of runs is still
+      // reproducible from its first.
+      if (!hf_battle_init(&b, g.ren, a->seed + meta.runs, a->bot, &meta)) {
+        fprintf(stderr, "hulkfall: could not start another run\n");
+        running = false;
+        break;
+      }
+      b.interactive = true;
+    }
+  }
+
+  hf_battle_free(&b, g.ren);
+  hf_snd_shutdown();
+  hf_gfx_free(&g);
+  return 0;
+}
+
+// ── hangar: the screen between runs ──────────────────────────────────────────
+//
+// Where the scrap a run earned turns into the next run's chances. Every
+// purchase is written to disk immediately: a player who buys something and
+// closes the window must still own it.
+
+static int run_hangar(const hf_args *a) {
+  const bool headless = (a->shot_path != NULL) && !a->live;
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall-hangar", a->width, a->height, headless)) return 1;
+  hf_gfx_post_init(&g);
+  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
+
+  hf_meta meta;
+  if (a->fresh) hf_meta_reset(&meta);
+  else hf_meta_load(&meta);
+
+  int cursor = 0;
+  float t = 0.0f;
+
+  if (headless) {
+    // A fresh record with enough scrap to show every state the screen has:
+    // locked, affordable and maxed.
+    if (a->fresh) {
+      meta.scrap = 2400;
+      meta.tracks[HF_META_HULL] = HF_META_TRACKS[HF_META_HULL].max_level;
+      meta.runs = 12;
+      meta.wins = 3;
+      meta.best_kills = 214;
+      meta.best_time_s = 1200;
+    }
+    hf_render_hangar(&g, &meta, a->fresh ? 2 : cursor, t);
+    const bool ok = hf_gfx_screenshot(&g, a->shot_path);
+    if (ok) printf("hulkfall: wrote %s (hangar, %llu salvage)\n", a->shot_path, (unsigned long long)meta.scrap);
+    hf_gfx_free(&g);
+    return ok ? 0 : 1;
+  }
+
+  bool running = true;
+  double prev = hf_now();
+  while (running) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+      if (e.type == SDL_EVENT_QUIT) running = false;
+      if (e.type == SDL_EVENT_KEY_DOWN) {
+        const SDL_Keycode k = e.key.key;
+        if (k == SDLK_ESCAPE) running = false;
+        else if (k == SDLK_Q || k == SDLK_UP) cursor = (cursor + HF_META_TRACK_COUNT - 1) % HF_META_TRACK_COUNT;
+        else if (k == SDLK_E || k == SDLK_DOWN) cursor = (cursor + 1) % HF_META_TRACK_COUNT;
+        else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
+          if (hf_meta_buy_track(&meta, (hf_meta_track)cursor)) hf_meta_save(&meta);
+        } else if (k >= SDLK_1 && k <= SDLK_1 + HF_PLAYER_SHIPS_N - 1) {
+          const int idx = (int)(k - SDLK_1);
+          if (hf_meta_ship_unlocked(&meta, idx)) {
+            meta.selected_ship = (uint32_t)idx;
+            hf_meta_save(&meta);
+          } else if (hf_meta_buy_ship(&meta, idx)) {
+            meta.selected_ship = (uint32_t)idx;
+            hf_meta_save(&meta);
+          }
+        }
+      }
+      if (e.type == SDL_EVENT_WINDOW_RESIZED) {
+        g.w = e.window.data1;
+        g.h = e.window.data2;
+      }
+    }
+    const double now = hf_now();
+    t += (float)(now - prev);
+    prev = now;
+    hf_render_hangar(&g, &meta, cursor, t);
+  }
+
+  hf_gfx_free(&g);
+  return 0;
+}
+
+// ── ship preview: the art review view ────────────────────────────────────────
+//
+// With --shot it renders one headless sheet, which is how ship art gets
+// iterated on. Without it, it opens a window so a hull can be inspected live.
+
+static int run_preview(const hf_args *a) {
+  const bool headless = (a->shot_path != NULL) && !a->live;
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall-preview", a->width, a->height, headless)) return 1;
+  hf_gfx_post_init(&g);
+  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
+
+  hf_render_set_label("PREVIEW");
+
+  if (headless) {
+    hf_render_ship_preview(&g, a->seed);
+    const bool ok = hf_gfx_screenshot(&g, a->shot_path);
+    if (ok) printf("hulkfall: wrote %s (ship preview, seed %llu)\n", a->shot_path, (unsigned long long)a->seed);
+    hf_gfx_free(&g);
+    return ok ? 0 : 1;
+  }
+
+  bool running = true;
+  while (running) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+      if (e.type == SDL_EVENT_QUIT) running = false;
+      if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) running = false;
+      if (e.type == SDL_EVENT_WINDOW_RESIZED) {
+        g.w = e.window.data1;
+        g.h = e.window.data2;
+      }
+    }
+    hf_render_ship_preview(&g, a->seed);
+  }
+  hf_gfx_free(&g);
+  return 0;
+}
+
+// ── sandbox: the destruction demo ────────────────────────────────────────────
+//
+// Headless with --shot it becomes a test: the same seed always cuts the same
+// hulls apart in the same order, so a change to the damage model shows up as a
+// different picture rather than as a vague feeling that it looks off.
+
+static int run_sandbox(const hf_args *a) {
+  const bool headless = (a->shot_path != NULL) && !a->live;
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall-sandbox", a->width, a->height, headless)) return 1;
+  hf_gfx_post_init(&g);
+  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
+
+  hf_sandbox sb;
+  if (!hf_sandbox_init(&sb, g.ren, a->seed, a->organic)) {
+    fprintf(stderr, "hulkfall: sandbox failed to start\n");
+    hf_gfx_free(&g);
+    return 1;
+  }
+
+  if (headless) {
+    const uint64_t ticks = (uint64_t)(a->sim_seconds * (float)HF_TICK_HZ + 0.5f);
+    for (uint64_t i = 0; i < ticks; i++) hf_sandbox_tick(&sb, g.ren, HF_TICK_DT);
+    hf_render_sandbox(&g, &sb);
+    const bool ok = hf_gfx_screenshot(&g, a->shot_path);
+    if (ok) {
+      printf("hulkfall: wrote %s (sandbox, seed %llu, %.1fs, %llu modules destroyed, %llu sections detached)\n",
+             a->shot_path, (unsigned long long)a->seed, (double)a->sim_seconds,
+             (unsigned long long)sb.mods_destroyed, (unsigned long long)sb.chunks_detached);
+    }
+    hf_sandbox_free(&sb, g.ren);
+    hf_gfx_free(&g);
+    return ok ? 0 : 1;
+  }
+
+  bool running = true;
+  double prev = hf_now();
+  double acc = 0.0;
+  while (running) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+      if (e.type == SDL_EVENT_QUIT) running = false;
+      if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) running = false;
+      if (e.type == SDL_EVENT_WINDOW_RESIZED) {
+        g.w = e.window.data1;
+        g.h = e.window.data2;
+      }
+    }
+    const double now = hf_now();
+    double frame = now - prev;
+    prev = now;
+    if (frame > 0.25) frame = 0.25;
+    acc += frame;
+    int steps = 0;
+    while (acc >= (double)HF_TICK_DT && steps < 8) {
+      hf_sandbox_tick(&sb, g.ren, HF_TICK_DT);
+      acc -= (double)HF_TICK_DT;
+      steps++;
+    }
+    hf_render_sandbox(&g, &sb);
+  }
+
+  hf_sandbox_free(&sb, g.ren);
+  hf_gfx_free(&g);
+  return 0;
+}
+
+// ── selftest ─────────────────────────────────────────────────────────────────
+
+static int s_failures = 0;
+
+static void check(bool ok, const char *name) {
+  printf("  [%s] %s\n", ok ? "ok" : "FAIL", name);
+  if (!ok) s_failures++;
+}
+
+// Reads a pixel out of a surface whatever its format.
+static bool pixel_at(SDL_Surface *s, int x, int y, Uint8 *r, Uint8 *g, Uint8 *b, Uint8 *a) {
+  return SDL_ReadSurfacePixel(s, x, y, r, g, b, a);
+}
+
+static void test_args(void) {
+  // Several cases below are supposed to fail, and the parser explains itself
+  // on stderr. That noise is the feature being tested, not a problem.
+  printf("  (the complaints on stderr below are the negative cases)\n");
+  // A regression test with a real history: `--ship-preview --shot x.png` used
+  // to run the plain shot path, because --shot assigned the mode and the last
+  // flag won. The preview silently rendered the game frame instead.
+  {
+    char *argv[] = {"hulkfall", "--ship-preview", "--shot", "/tmp/x.png", "--seed", "3", NULL};
+    hf_args a;
+    const bool ok = hf_args_parse(&a, 6, argv);
+    check(ok && a.mode == HF_MODE_SHIP_PREVIEW, "args: --shot composes with --ship-preview");
+    check(ok && a.shot_path && strcmp(a.shot_path, "/tmp/x.png") == 0, "args: --shot keeps its path");
+    check(ok && a.seed == 3, "args: later flags still apply after a mode");
+  }
+  {
+    char *argv[] = {"hulkfall", "--shot", "/tmp/x.png", NULL};
+    hf_args a;
+    check(hf_args_parse(&a, 3, argv) && a.mode == HF_MODE_SHOT, "args: --shot alone means the game frame");
+  }
+  {
+    // Modes that take a path of their own must survive the defaulting pass.
+    char *argv[] = {"hulkfall", "--icon", "/tmp/i.png", "--size", "512x512", NULL};
+    hf_args a;
+    check(hf_args_parse(&a, 5, argv) && a.mode == HF_MODE_ICON, "args: --icon keeps its mode");
+    check(a.shot_path && strcmp(a.shot_path, "/tmp/i.png") == 0, "args: --icon keeps its path");
+    check(a.width == 512 && a.height == 512, "args: --icon keeps its size");
+  }
+  {
+    char *argv[] = {"hulkfall", "--hangar", NULL};
+    hf_args a;
+    check(hf_args_parse(&a, 2, argv) && a.mode == HF_MODE_HANGAR, "args: --hangar keeps its mode");
+  }
+  {
+    char *argv[] = {"hulkfall", "--selftest", "--bench", NULL};
+    hf_args a;
+    check(!hf_args_parse(&a, 3, argv), "args: two modes in one command are refused");
+  }
+  {
+    char *argv[] = {"hulkfall", "--selftest", "--shot", "/tmp/x.png", NULL};
+    hf_args a;
+    check(!hf_args_parse(&a, 4, argv), "args: --shot with a non-rendering mode is refused");
+  }
+  {
+    char *argv[] = {"hulkfall", "--nonsense", NULL};
+    hf_args a;
+    check(!hf_args_parse(&a, 2, argv), "args: an unknown flag is an error, not a default");
+  }
+  {
+    char *argv[] = {"hulkfall", "--seed", NULL};
+    hf_args a;
+    check(!hf_args_parse(&a, 2, argv), "args: a flag with no value is refused");
+  }
+  {
+    char *argv[] = {"hulkfall", "--size", "12x12", NULL};
+    hf_args a;
+    check(!hf_args_parse(&a, 3, argv), "args: an absurd --size is refused");
+  }
+  {
+    char *argv[] = {"hulkfall", NULL};
+    hf_args a;
+    check(hf_args_parse(&a, 1, argv) && a.mode == HF_MODE_PLAY, "args: no flags means play");
+  }
+}
+
+// Selftest cases for the destruction model.
+//
+// These exist because "looks about right" is not a measurement. The two claims
+// worth testing are the ones the whole feature rests on: that the artwork
+// loses roughly as much of the ship as the module grid does, and that a cut
+// which severs a section actually reports that section as detached.
+
+// Counts fully transparent pixels inside the sprite: the void where the ship
+// used to be.
+//
+// Counting opaque pixels instead was the first attempt and it was simply the
+// wrong measurement — the contour is opaque too, and punching a hole adds a
+// rim of it, so a hull that had genuinely lost a third of itself came out
+// fractionally *larger*. What actually has to grow when modules die is the
+// void, so that is what gets measured.
+static int count_void(SDL_Renderer *ren, const hf_sprite *sp) {
+  if (!sp) return 0;
+  SDL_Texture *prev = SDL_GetRenderTarget(ren);
+  if (!SDL_SetRenderTarget(ren, sp->tex)) return 0;
+  SDL_Surface *shot = SDL_RenderReadPixels(ren, NULL);
+  SDL_SetRenderTarget(ren, prev);
+  if (!shot) return 0;
+
+  SDL_Surface *argb = SDL_ConvertSurface(shot, SDL_PIXELFORMAT_ARGB8888);
+  SDL_DestroySurface(shot);
+  if (!argb) return 0;
+
+  int n = 0;
+  const uint8_t *px = (const uint8_t *)argb->pixels;
+  for (int y = 0; y < argb->h; y++) {
+    const uint8_t *row = px + (size_t)y * (size_t)argb->pitch;
+    for (int x = 0; x < argb->w; x++) {
+      if (row[x * 4 + 3] <= 8) n++;
+    }
+  }
+  SDL_DestroySurface(argb);
+  return n;
+}
+
+// Destroys modules one at a time through the real damage path, so the test
+// exercises the same code the game does rather than poking the arrays.
+//
+// Two things are deliberately excluded, because leaving them in makes the
+// measurement meaningless rather than merely noisy:
+//
+//   * core modules. Module indices put the reactor and the bridge near the
+//     front, so chewing in index order killed both cores within four hits,
+//     the ship disintegrated, and the test measured a demolition instead of
+//     the cost of a single hole.
+//   * any step that detached a section. A section leaving the hull erases its
+//     own pixels, which is real void but not the void a destroyed module
+//     costs, and mixing the two is how the number got to three cells a module.
+//
+// Returns the void that destroyed modules alone account for, and how many
+// modules that was.
+static long long chew_measured_void(hf_gfx *g, hf_ship *s, int limit, int *kills_out) {
+  const hf_ship_design *d = s->design;
+  long long hole_void = 0;
+  int killed = 0, counted = 0;
+  // Ricochets and non-penetrations roll against this. Fixed seed, so the
+  // measurement is the same every run of the suite.
+  hf_rng rng;
+  hf_rng_seed(&rng, 0x51ce, 0x9a);
+
+  for (int i = 0; i < d->n_mods && killed < limit; i++) {
+    if (!s->alive[i]) continue;
+    if (d->mods[i].flags & HF_MODF_CORE) continue;
+
+    const hf_module *m = &d->mods[i];
+    const int v0 = count_void(g->ren, hf_ship_sprite(s));
+    hf_hit_result hr = hf_ship_damage(s, g->ren, m->wx, m->wy, 999.0f, 1.0f, 0.0f, &rng, HF_PEN_KINETIC);
+    const int v1 = count_void(g->ren, hf_ship_sprite(s));
+
+    killed += hr.mods_destroyed;
+    if (hr.n_chunks == 0) {
+      hole_void += (long long)(v1 - v0);
+      counted += hr.mods_destroyed;
+    } else {
+      hf_ship_remove_chunks(s, g->ren, &hr);
+    }
+  }
+  if (kills_out) *kills_out = counted;
+  return hole_void;
+}
+
+static void test_destruction(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 4242, 0xd1);
+  hf_ship_design d;
+  if (!hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER)) {
+    check(false, "destruction: a test hull is generated");
+    return;
+  }
+
+  hf_ship s;
+  hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+
+  // Two checkpoints, because a single one cannot tell "holes are punched" from
+  // "the number happened to land where we wanted".
+  hf_ship halfway;
+  hf_ship_attach(&halfway, &d, 0.0f, 0.0f, 0.0f);
+  int kills_a = 0;
+  const long long void_a = chew_measured_void(g, &halfway, d.n_mods / 6, &kills_a);
+  hf_ship_detach(&halfway);
+
+  int kills_b = 0;
+  const long long void_b = chew_measured_void(g, &s, d.n_mods / 3, &kills_b);
+
+  check(kills_a > 0 && kills_b > 0, "destruction: damage destroys modules");
+  check(void_a > 0, "destruction: destroyed modules punch real holes");
+  check(kills_b > kills_a && void_b > void_a, "destruction: more destruction means more void");
+
+  // Stated in cells, because that is the claim worth holding: one dead module
+  // should open up roughly its own cell — a little less where cavity walls
+  // merge, a little more where the bore overlaps a neighbour. Below a third of
+  // a cell the damage is invisible; much above one and a half the artwork runs
+  // ahead of the structure and a half-wrecked ship reads as a total loss.
+  const float cell_area = (float)(HF_PX_PER_CELL * HF_PX_PER_CELL);
+  const float cells_a = (float)void_a / ((float)kills_a * cell_area);
+  const float cells_b = (float)void_b / ((float)kills_b * cell_area);
+  check(cells_a > 0.30f && cells_a < 1.60f, "destruction: an isolated hole costs about a cell");
+  check(cells_b > 0.30f && cells_b < 1.60f, "destruction: a cavity costs about a cell per module");
+  printf("      (%d modules -> %.2f cells each; %d modules -> %.2f cells each)\n", kills_a, (double)cells_a,
+         kills_b, (double)cells_b);
+
+  hf_ship_detach(&s);
+  hf_ship_design_free(&d);
+}
+
+// The signature claim: a cut clean across the hull leaves the section ahead of
+// it attached to nothing, and the model has to notice.
+static void test_detachment(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 77, 0xde);
+
+  bool saw_detachment = false;
+  int checked = 0;
+
+  // Try a few hulls and a few rows: whether a given cut severs anything
+  // depends on where the wings and the core happen to sit, and a test that
+  // only ever tries one row would pass by luck or fail by luck.
+  for (int attempt = 0; attempt < 4 && !saw_detachment; attempt++) {
+    hf_ship_design d;
+    if (!hf_ship_generate(&d, g->ren, &rng, (hf_faction)(attempt % HF_FACTION_COUNT), HF_SIZE_FRIGATE)) continue;
+
+    hf_ship s;
+    hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+
+    for (int row = 2; row < d.gh - 2 && !saw_detachment; row++) {
+      // Walk the whole row, firing until every module in it is gone.
+      bool row_clear = false;
+      int guard = 0;
+      while (!row_clear && guard++ < 40) {
+        row_clear = true;
+        for (int i = 0; i < d.gw; i++) {
+          const uint8_t idx = d.grid[row * d.gw + i];
+          if (idx == HF_MOD_NONE || !s.alive[idx]) continue;
+          row_clear = false;
+          const hf_module *m = &d.mods[idx];
+          hf_hit_result hr = hf_ship_damage(&s, g->ren, m->wx, m->wy, 999.0f, 0.0f, 1.0f, &rng, HF_PEN_KINETIC);
+          if (hr.n_chunks > 0) {
+            saw_detachment = true;
+            hf_ship_remove_chunks(&s, g->ren, &hr);
+          }
+          if (s.destroyed) break;
+        }
+        if (s.destroyed) break;
+      }
+      checked++;
+      if (s.destroyed) break;
+    }
+    hf_ship_detach(&s);
+    hf_ship_design_free(&d);
+  }
+
+  if (!saw_detachment) printf("      (checked %d rows across 4 hulls, none severed)\n", checked);
+  check(saw_detachment, "detachment: a cut across the hull severs a section");
+}
+
+// ── what a hull looks like while it is being killed ─────────────────────────
+//
+// The claim under test is the one that is invisible in a HUD and easy to get
+// wrong in a way nothing else notices: a module that has been shot and is
+// still there must not look new. The failure mode this catches is a damage
+// model that is entirely correct and completely unreadable.
+
+// How many pixels of a sprite differ from another, as a cheap way to ask "did
+// the picture change".
+static long long sprite_diff(hf_gfx *g, const hf_sprite *a, const hf_sprite *b) {
+  if (!a || !b || a->w != b->w || a->h != b->h) return -1;
+  SDL_Texture *prev = SDL_GetRenderTarget(g->ren);
+  SDL_SetRenderTarget(g->ren, a->tex);
+  SDL_Surface *sa = SDL_RenderReadPixels(g->ren, NULL);
+  SDL_SetRenderTarget(g->ren, b->tex);
+  SDL_Surface *sb = SDL_RenderReadPixels(g->ren, NULL);
+  SDL_SetRenderTarget(g->ren, prev);
+  if (!sa || !sb) {
+    if (sa) SDL_DestroySurface(sa);
+    if (sb) SDL_DestroySurface(sb);
+    return -1;
+  }
+  SDL_Surface *fa = SDL_ConvertSurface(sa, SDL_PIXELFORMAT_ARGB8888);
+  SDL_Surface *fb = SDL_ConvertSurface(sb, SDL_PIXELFORMAT_ARGB8888);
+  SDL_DestroySurface(sa);
+  SDL_DestroySurface(sb);
+  if (!fa || !fb) {
+    if (fa) SDL_DestroySurface(fa);
+    if (fb) SDL_DestroySurface(fb);
+    return -1;
+  }
+  long long n = 0;
+  for (int y = 0; y < fa->h; y++) {
+    const uint8_t *ra = (const uint8_t *)fa->pixels + (size_t)y * (size_t)fa->pitch;
+    const uint8_t *rb = (const uint8_t *)fb->pixels + (size_t)y * (size_t)fb->pitch;
+    for (int x = 0; x < fa->w; x++) {
+      if (memcmp(ra + x * 4, rb + x * 4, 4) != 0) n++;
+    }
+  }
+  SDL_DestroySurface(fa);
+  SDL_DestroySurface(fb);
+  return n;
+}
+
+static hf_ship *attach_fresh(hf_gfx *g, hf_ship_design *d, hf_rng *rng, hf_faction f, hf_size_class sz, hf_ship *s) {
+  if (!hf_ship_generate(d, g->ren, rng, f, sz)) return NULL;
+  hf_ship_attach(s, d, 0.0f, 0.0f, 0.0f);
+  // Straight at the structure: the pools in front of it are somebody else's
+  // test.
+  s->shield = s->armor = 0.0f;
+  return s;
+}
+
+static void test_visible_damage(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 5150, 0xda);
+  hf_ship_design d;
+  hf_ship s;
+  if (!attach_fresh(g, &d, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER, &s)) {
+    check(false, "visible damage: a test hull is generated");
+    return;
+  }
+
+  // A module in the middle of the hull, so it is not a special case.
+  int target = -1;
+  for (int i = 0; i < d.n_mods; i++) {
+    if (d.mods[i].flags & HF_MODF_CORE) continue;
+    if (d.mods[i].kind != HF_CELL_ARMOR && d.mods[i].kind != HF_CELL_STRUCTURE) continue;
+    if (d.mods[i].gy != d.gh / 2) continue;
+    target = i;
+    break;
+  }
+  if (target < 0) {
+    check(false, "visible damage: a module to shoot at is found");
+    hf_ship_detach(&s);
+    hf_ship_design_free(&d);
+    return;
+  }
+
+  const hf_module *m = &d.mods[target];
+  const int alive_before = s.n_alive;
+  const uint32_t builds_before = s.rebuilds;
+  const hf_sprite *pristine = hf_ship_sprite(&s);
+
+  // Four states of the same module, from untouched to about to fail. The
+  // thresholds are the model's, and the test holds them to it.
+  const float frac[4] = {1.0f, 0.8f, 0.45f, 0.12f};
+  const int want_tier[4] = {HF_DMG_PRISTINE, HF_DMG_SCARRED, HF_DMG_GOUGED, HF_DMG_CRITICAL};
+  long long diff[4] = {0, 0, 0, 0};
+  hf_sprite *shots[4] = {NULL, NULL, NULL, NULL};
+
+  for (int stage = 1; stage < 4; stage++) {
+    const float amount = (float)m->hp_max * (frac[stage - 1] - frac[stage]);
+    hf_ship_damage(&s, g->ren, m->wx, m->wy, amount, 1.0f, 0.0f, &rng, HF_PEN_HEAVY);
+    const int tier = hf_ship_module_tier(&s, target);
+    if (tier != want_tier[stage]) {
+      char buf[128];
+      snprintf(buf, sizeof buf, "visible damage: %d%% of a plate is tier %d, not %d", (int)(frac[stage] * 100.0f), tier,
+               want_tier[stage]);
+      check(false, buf);
+    }
+    shots[stage] = hf_sprite_new(g->ren, d.sprite_w, d.sprite_h);
+    if (shots[stage]) {
+      hf_sprite_begin(g->ren, shots[stage]);
+      hf_sprite_draw(g->ren, hf_ship_sprite(&s), (float)d.sprite_w * 0.5f, (float)d.sprite_h * 0.5f, 0.0f, 1.0f,
+                     HF_WHITE_F);
+      hf_sprite_end(g->ren);
+    }
+  }
+
+  check(s.n_alive == alive_before, "visible damage: the plate is still on the hull");
+  check(hf_ship_module_tier(&s, target) == HF_DMG_CRITICAL, "visible damage: a nearly dead plate reads as critical");
+
+  // Every stage must actually change the artwork, and each must change it in a
+  // way the stage before did not: a model that only darkens once and then
+  // stops is the failure this is here to catch.
+  diff[1] = sprite_diff(g, pristine, shots[1]);
+  diff[2] = sprite_diff(g, shots[1], shots[2]);
+  diff[3] = sprite_diff(g, shots[2], shots[3]);
+  check(diff[1] > 0, "visible damage: a scarred plate is drawn differently");
+  check(diff[2] > 0, "visible damage: a gouged plate differs from a scarred one");
+  check(diff[3] > 0, "visible damage: a critical plate differs from a gouged one");
+  printf("      (one plate: %lld then %lld then %lld pixels changed as it went from scarred to critical)\n", diff[1],
+         diff[2], diff[3]);
+
+  // And the cost claim. Ten more hits that do not cross a drawn step must not
+  // repaint the hull: the artwork is rebuilt when the picture changes, not
+  // when a round lands.
+  const uint32_t builds_at_critical = s.rebuilds;
+  const int stay_alive = m->hp_max / 5 > 3 ? m->hp_max / 5 : 4;
+  for (int i = 0; i < 10; i++) {
+    // Hold it at the same depth: this is about the repaint, not about the
+    // kill, and a module that dies halfway through measures the wrong thing.
+    s.hp[target] = (uint8_t)stay_alive;
+    hf_ship_damage(&s, g->ren, m->wx, m->wy, 1.0f, 1.0f, 0.0f, &rng, HF_PEN_HEAVY);
+  }
+  check(s.rebuilds - builds_at_critical <= 2, "visible damage: ten more hits do not repaint the hull ten times");
+  printf("      (ten further hits cost %u artwork rebuilds)\n", s.rebuilds - builds_at_critical);
+  check(s.rebuilds > builds_before, "visible damage: the hull was repainted at least once getting there");
+
+  for (int i = 1; i < 4; i++) {
+    if (shots[i]) hf_sprite_free(shots[i]);
+  }
+  hf_ship_detach(&s);
+  hf_ship_design_free(&d);
+}
+
+// A hull whose modules do not die but are visibly wrecked: the model has to
+// reach the artwork without the structure changing at all.
+static void test_damage_reaches_artwork(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 99, 0x77);
+  hf_ship_design d;
+  hf_ship s;
+  if (!attach_fresh(g, &d, &rng, HF_FACTION_LUDD, HF_SIZE_CRUISER, &s)) {
+    check(false, "artwork: a test hull is generated");
+    return;
+  }
+
+  hf_sprite *before = hf_sprite_new(g->ren, d.sprite_w, d.sprite_h);
+  hf_sprite_begin(g->ren, before);
+  hf_sprite_draw(g->ren, hf_ship_sprite(&s), (float)d.sprite_w * 0.5f, (float)d.sprite_h * 0.5f, 0.0f, 1.0f, HF_WHITE_F);
+  hf_sprite_end(g->ren);
+
+  int hurt = 0;
+  for (int i = 0; i < d.n_mods; i++) {
+    const hf_module *m = &d.mods[i];
+    if (m->flags & HF_MODF_CORE) continue;
+    if (i % 3) continue;
+    const float amount = (float)m->hp_max * 0.55f;
+    if (amount > 0.5f) {
+      hf_ship_damage(&s, g->ren, m->wx, m->wy, amount, 1.0f, 0.0f, &rng, HF_PEN_HEAVY);
+      hurt++;
+    }
+  }
+
+  check(hurt > 20, "artwork: a third of the hull is shot up for this test");
+  check(s.n_alive == d.n_mods, "artwork: and not one module has come off");
+  check(sprite_diff(g, before, hf_ship_sprite(&s)) > 200,
+        "artwork: damage on living modules changes the hull's pixels");
+  hf_sprite_free(before);
+  hf_ship_detach(&s);
+  hf_ship_design_free(&d);
+}
+
+// ── structure: plate that refuses rounds, spars that hold wings on, and
+//    magazines that take the section with them ──────────────────────────────
+
+static void test_structure_census(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 31337, 0x51);
+
+  // What the destruction model needs from every hull it is handed: something
+  // to shed (a spar), something to go up (a magazine), and — on the hulls that
+  // are built rather than welded — plate that can turn a round.
+  int spar_ships = 0, hulls = 0, yard_hulls = 0, yard_heavy = 0, yard_mags = 0, other_mags = 0, other_hulls = 0;
+  for (int attempt = 0; attempt < 40; attempt++) {
+    const hf_faction f = (hf_faction)(attempt % HF_FACTION_COUNT);
+    hf_ship_design d;
+    if (!hf_ship_generate(&d, g->ren, &rng, f, HF_SIZE_DESTROYER)) continue;
+    int heavy = 0, spars = 0, mags = 0;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (d.mods[i].kind == HF_CELL_ARMOR_HEAVY) heavy++;
+      if (d.mods[i].kind == HF_CELL_SPAR) spars++;
+      if (d.mods[i].kind == HF_CELL_MAGAZINE) mags++;
+    }
+    if (spars > 0) spar_ships++;
+    const bool yard_hull = (f == HF_FACTION_HEGEMONY || f == HF_FACTION_LUDD);
+    if (yard_hull) {
+      yard_hulls++;
+      if (heavy > 0) yard_heavy++;
+      if (mags > 0) yard_mags++;
+    } else {
+      other_hulls++;
+      if (mags > 0) other_mags++;
+    }
+    hulls++;
+    hf_ship_design_free(&d);
+  }
+  check(hulls >= 38, "structure: a destroyer of every faction generates");
+  check(spar_ships == hulls, "structure: every destroyer carries a spine to shoot through");
+  check(yard_hulls > 0 && yard_heavy == yard_hulls, "structure: the two yards always build a belt of heavy plate");
+  check(yard_mags == yard_hulls, "structure: and a deep magazine for the guns they carry");
+  // The living hulls store nothing: the sac that goes up with one is grown, and
+  // only a large one grows it at all. That is a deliberate difference and this
+  // is where it is written down.
+  check(other_hulls > 0, "structure: the other factions build destroyers too");
+  (void)other_mags;
+
+  // Where volatile stores begin.
+  //
+  // Three separate statements, because the boundary is the part that will be
+  // changed next and each one fails for a different reason: a fighter carries
+  // none whatever its faction; a frigate is where they begin for everyone that
+  // builds a hull; and a living hull grows its first one at cruiser, because
+  // nothing aboard it is *stored*. A single "destroyers have magazines" check
+  // would have been green before and after the rule changed, which is what a
+  // test is supposed to prevent.
+  {
+    int fighters = 0, fighter_mags = 0;
+    int frigates = 0, frigate_mags = 0;
+    int destroyers = 0, destroyer_mags = 0;
+    int living_destroyers = 0, living_mags = 0;
+    for (int f = 0; f < HF_FACTION_COUNT; f++) {
+      for (int rep = 0; rep < 2; rep++) {
+        for (int sz = 0; sz <= 2; sz++) {
+          hf_ship_design d;
+          if (!hf_ship_generate(&d, g->ren, &rng, (hf_faction)f, (hf_size_class)sz)) continue;
+          int mags = 0;
+          for (int i = 0; i < d.n_mods; i++) {
+            if (d.mods[i].kind == HF_CELL_MAGAZINE) mags++;
+          }
+          if (sz == 0) {
+            fighters++;
+            fighter_mags += mags;
+          } else if (sz == 1) {
+            frigates++;
+            if (f != HF_FACTION_SWARM) frigate_mags += (mags > 0);
+            else frigate_mags += (mags == 0);
+          } else {
+            destroyers++;
+            if (f != HF_FACTION_SWARM) destroyer_mags += (mags > 0);
+            else {
+              living_destroyers++;
+              living_mags += (mags == 0);
+            }
+          }
+          hf_ship_design_free(&d);
+        }
+      }
+    }
+    check(fighters > 0 && fighter_mags == 0, "magazine: no fighter carries a volatile store");
+    check(frigates > 0 && frigate_mags == frigates, "magazine: a frigate is where the stores begin");
+    check(destroyers > 0 && destroyer_mags > 0, "magazine: and a destroyer always carries one");
+    check(living_destroyers > 0 && living_mags == living_destroyers,
+          "magazine: a living hull grows its first one a class later");
+  }
+
+  // The kinds are different from each other, not just differently named: a
+  // model where a belt cell cost what a frame cell costs would pass every
+  // other test here and mean nothing. Measured on the hulls that carry all of
+  // them at once.
+  {
+    int heavy_over_armor = 0, spar_over_frame = 0, mag_under_frame = 0, compared = 0;
+    for (int attempt = 0; attempt < 12; attempt++) {
+      hf_ship_design d;
+      if (!hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_CRUISER)) continue;
+      int armor_hp = 0, armor_n = 0, frame_hp = 0, frame_n = 0, heavy_hp = 0, heavy_n = 0, spar_hp = 0, spar_n = 0;
+      int mag_hp = 0, mag_n = 0;
+      for (int i = 0; i < d.n_mods; i++) {
+        const int hp = d.mods[i].hp_max;
+        switch (d.mods[i].kind) {
+          case HF_CELL_ARMOR: armor_hp += hp; armor_n++; break;
+          case HF_CELL_ARMOR_HEAVY: heavy_hp += hp; heavy_n++; break;
+          case HF_CELL_STRUCTURE: frame_hp += hp; frame_n++; break;
+          case HF_CELL_SPAR: spar_hp += hp; spar_n++; break;
+          case HF_CELL_MAGAZINE: mag_hp += hp; mag_n++; break;
+          default: break;
+        }
+      }
+      if (!heavy_n || !armor_n || !spar_n || !frame_n || !mag_n) continue;
+      if (heavy_hp / heavy_n > armor_hp / armor_n) heavy_over_armor++;
+      if (spar_hp / spar_n > frame_hp / frame_n) spar_over_frame++;
+      if (mag_hp / mag_n < frame_hp / frame_n) mag_under_frame++;
+      compared++;
+      hf_ship_design_free(&d);
+    }
+    check(compared > 0 && heavy_over_armor == compared, "structure: heavy plate outlasts ordinary plating");
+    check(compared > 0 && spar_over_frame == compared, "structure: a spar outlasts the frame around it");
+    check(compared > 0 && mag_under_frame == compared, "structure: and a magazine is the cheapest thing aboard");
+  }
+}
+
+// Finds a heavy plate on a hull and reports where it is and which way it faces,
+// so a test can shoot at it from a chosen angle.
+static int find_heavy_plate(const hf_ship_design *d, float *wx, float *wy, float *nx, float *ny) {
+  for (int i = 0; i < d->n_mods; i++) {
+    if (d->mods[i].kind != HF_CELL_ARMOR_HEAVY) continue;
+    const hf_module *m = &d->mods[i];
+    float lx = m->wx, ly = m->wy * 0.30f;
+    const float l = sqrtf(lx * lx + ly * ly) + 1e-4f;
+    *nx = lx / l;
+    *ny = ly / l;
+    *wx = m->wx;
+    *wy = m->wy;
+    return i;
+  }
+  return -1;
+}
+
+// A round that is turned away, and a round that stops dead in the plate.
+//
+// This is the mechanic that makes heavy armour mean something other than a
+// bigger number, and it is exactly the kind of mechanic that can be shipped
+// broken in both directions: never firing (so the plate is just hit points
+// again) or firing every time (so the player's gun appears not to work). Both
+// are asserted here, and both are asserted against the angle and the round
+// type rather than against a bare count.
+static void test_ballistics(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 8080, 0xb1);
+
+  hf_ship_design d;
+  hf_ship s;
+  if (!attach_fresh(g, &d, &rng, HF_FACTION_HEGEMONY, HF_SIZE_CRUISER, &s)) {
+    check(false, "ballistics: a test hull is generated");
+    return;
+  }
+  float px, py, nx, ny;
+  const int plate = find_heavy_plate(&d, &px, &py, &nx, &ny);
+  if (plate < 0) {
+    check(false, "ballistics: the test hull carries a heavy plate");
+    hf_ship_detach(&s);
+    hf_ship_design_free(&d);
+    return;
+  }
+
+  const int hp_before = s.hp[plate];
+  float gx, gy;
+
+  // Grazing: along the plate, with a little of the angle a real shot has, so
+  // the reflection is a direction rather than a perfect tangent.
+  {
+    const float tx = -ny, ty = nx;
+    const float ix = tx - nx * 0.12f, iy = ty - ny * 0.12f;
+    const float il = sqrtf(ix * ix + iy * iy);
+    gx = ix / il;
+    gy = iy / il;
+  }
+  int light_richo = 0, light_stop = 0, light_bit = 0, richo_free = 0;
+  for (int i = 0; i < 60; i++) {
+    const uint8_t hp0 = s.hp[plate];
+    hf_hit_result r = hf_ship_damage(&s, g->ren, px, py, 6.0f, gx, gy, &rng, HF_PEN_LIGHT);
+    if (r.stopped == HF_STOP_RICOCHET) {
+      light_richo++;
+      if (s.hp[plate] == hp0) richo_free++;
+    } else if (r.stopped == HF_STOP_PLATE) {
+      light_stop++;
+    } else {
+      light_bit++;
+    }
+    if (s.hp[plate] < 8) s.hp[plate] = (uint8_t)hp_before; // keep it alive to keep rolling
+  }
+  check(light_richo > 0, "ballistics: a grazing light round can be deflected");
+  check(light_richo + light_stop + light_bit == 60, "ballistics: every round is accounted for");
+  check(light_richo < 45, "ballistics: but not every one of them is");
+  check(light_richo == richo_free, "ballistics: a ricochet costs the plate nothing at all");
+
+  // Head-on: square into the plate. Nothing skates off a wall it hits flat.
+  int face_richo = 0;
+  for (int i = 0; i < 60; i++) {
+    hf_hit_result r = hf_ship_damage(&s, g->ren, px, py, 6.0f, -nx, -ny, &rng, HF_PEN_LIGHT);
+    if (r.stopped == HF_STOP_RICOCHET) face_richo++;
+    if (s.hp[plate] < 8) s.hp[plate] = (uint8_t)hp_before;
+  }
+  check(face_richo < light_richo, "ballistics: angle matters — square on, the plate takes the hit");
+
+  // A kinetic round defeats what turns an autocannon away, and a blast does not
+  // care about the plate at all.
+  int kinetic_richo = 0, heavy_richo = 0, heavy_stop = 0;
+  for (int i = 0; i < 60; i++) {
+    hf_hit_result r = hf_ship_damage(&s, g->ren, px, py, 6.0f, gx, gy, &rng, HF_PEN_KINETIC);
+    if (r.stopped == HF_STOP_RICOCHET) kinetic_richo++;
+    if (s.hp[plate] < 8) s.hp[plate] = (uint8_t)hp_before;
+  }
+  for (int i = 0; i < 60; i++) {
+    hf_hit_result r = hf_ship_damage(&s, g->ren, px, py, 6.0f, gx, gy, &rng, HF_PEN_HEAVY);
+    if (r.stopped == HF_STOP_RICOCHET) heavy_richo++;
+    if (r.stopped == HF_STOP_PLATE) heavy_stop++;
+    if (s.hp[plate] < 8) s.hp[plate] = (uint8_t)hp_before;
+  }
+  check(kinetic_richo < light_richo, "ballistics: a slug is not turned away like a bullet");
+  check(heavy_richo == 0 && heavy_stop == 0, "ballistics: a blast does not care about the plate");
+  printf("      (light grazing: %d ricochets, %d stopped; square on: %d; kinetic: %d; blast: 0 of 60)\n", light_richo,
+         light_stop, face_richo, kinetic_richo);
+
+  // A deflection that is going nowhere useful is not a deflection: the round
+  // has to come off the plate, away from the hull.
+  {
+    int away = 0, tries = 0;
+    for (int i = 0; i < 200 && tries < 20; i++) {
+      hf_hit_result r = hf_ship_damage(&s, g->ren, px, py, 6.0f, gx, gy, &rng, HF_PEN_LIGHT);
+      if (r.stopped != HF_STOP_RICOCHET) {
+        if (s.hp[plate] < 8) s.hp[plate] = (uint8_t)hp_before;
+        continue;
+      }
+      tries++;
+      // Off the plate, not into it: a deflected round leaves on the outside of
+      // the surface it hit. One that left pointing inward would be a round
+      // that quietly burrowed into the hull and got called a ricochet.
+      if (r.refl_x * nx + r.refl_y * ny > 0.0f) away++;
+      if (s.hp[plate] < 8) s.hp[plate] = (uint8_t)hp_before;
+    }
+    check(tries > 0 && away == tries, "ballistics: a deflected round leaves along the plate's normal");
+  }
+
+  hf_ship_detach(&s);
+  hf_ship_design_free(&d);
+}
+
+// A magazine takes a section with it, and a spar takes what it was holding.
+static void test_magazine_and_spine(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 4711, 0x3a);
+
+  // ── magazine ──
+  bool saw_chain = false, saw_blast = false;
+  for (int attempt = 0; attempt < 12 && !saw_chain; attempt++) {
+    hf_ship_design d;
+    hf_ship s;
+    if (!attach_fresh(g, &d, &rng, HF_FACTION_HEGEMONY, HF_SIZE_CRUISER, &s)) continue;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (d.mods[i].kind != HF_CELL_MAGAZINE) continue;
+      const hf_module *m = &d.mods[i];
+      hf_hit_result r = hf_ship_damage(&s, g->ren, m->wx, m->wy, 999.0f, 0.0f, 1.0f, &rng, HF_PEN_KINETIC);
+      if (r.mods_destroyed > 1) saw_chain = true;
+      if (r.n_detonations > 0) saw_blast = true;
+      if (r.n_chunks > 0) hf_ship_remove_chunks(&s, g->ren, &r);
+      break;
+    }
+    hf_ship_detach(&s);
+    hf_ship_design_free(&d);
+  }
+  check(saw_chain, "magazine: a magazine going up destroys more than itself");
+  check(saw_blast, "magazine: and reports where the blast was, so it can be seen");
+
+  // A whole small ship: a frigate's magazine is close enough to the vitals to
+  // matter, which is what makes one round into the right rack a story.
+  {
+    int lost_a_ship = 0, took_a_section = 0, tried = 0;
+    for (int attempt = 0; attempt < 16; attempt++) {
+      hf_ship_design d;
+      hf_ship s;
+      if (!attach_fresh(g, &d, &rng, HF_FACTION_HEGEMONY, HF_SIZE_FRIGATE, &s)) continue;
+      hf_hit_result r;
+      memset(&r, 0, sizeof r);
+      for (int i = 0; i < d.n_mods; i++) {
+        if (d.mods[i].kind != HF_CELL_MAGAZINE) continue;
+        const hf_module *m = &d.mods[i];
+        r = hf_ship_damage(&s, g->ren, m->wx, m->wy, 999.0f, 0.0f, 1.0f, &rng, HF_PEN_KINETIC);
+        if (r.n_chunks > 0) hf_ship_remove_chunks(&s, g->ren, &r);
+        tried++;
+        break;
+      }
+      if (s.destroyed) lost_a_ship++;
+      if (r.mods_destroyed >= 3) took_a_section++;
+      hf_ship_detach(&s);
+      hf_ship_design_free(&d);
+    }
+    check(tried > 0, "magazine: small hulls carry one too");
+    // The claim that has to hold every time is the section. Whether the whole
+    // hull goes depends on where the generator put the rack relative to the
+    // vitals, and it is reported rather than asserted: a magazine that is
+    // always fatal is not a mechanic, it is a coin.
+    check(took_a_section == tried, "magazine: and one going up takes a section with it, every time");
+    printf("      (a frigate magazine took the whole ship with it in %d of %d hulls)\n", lost_a_ship, tried);
+  }
+
+  // ── spar ──
+  {
+    bool shed_in_the_same_hit = false;
+    int checked = 0;
+    for (int attempt = 0; attempt < 12 && !shed_in_the_same_hit; attempt++) {
+      hf_ship_design d;
+      hf_ship s;
+      if (!attach_fresh(g, &d, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER, &s)) continue;
+      for (int i = 0; i < d.n_mods; i++) {
+        if (d.mods[i].kind != HF_CELL_SPAR) continue;
+        const hf_module *sp = &d.mods[i];
+        // Count what the spar was holding before it goes.
+        int outboard = 0;
+        const float center = ((float)d.gw - 1.0f) * 0.5f;
+        const float off = fabsf((float)sp->gx - center);
+        for (int j = 0; j < d.n_mods; j++) {
+          if (d.mods[j].gy != sp->gy) continue;
+          if (fabsf((float)d.mods[j].gx - center) <= off) continue;
+          outboard++;
+        }
+        const hf_module *m = &d.mods[i];
+        hf_hit_result r = hf_ship_damage(&s, g->ren, m->wx, m->wy, 999.0f, 0.0f, 1.0f, &rng, HF_PEN_KINETIC);
+        checked++;
+        if (outboard > 0 && r.n_chunks > 0) shed_in_the_same_hit = true;
+        if (r.n_chunks > 0) hf_ship_remove_chunks(&s, g->ren, &r);
+        break;
+      }
+      hf_ship_detach(&s);
+      hf_ship_design_free(&d);
+    }
+    check(checked > 0, "spine: a destroyer carries a spar to shoot");
+    check(shed_in_the_same_hit, "spine: a killed spar sheds what it was holding in the same hit");
+  }
+}
+
+// The end of a large hull is an event rather than a run of small ones: the
+// structure goes, the ship burns for a moment, and then it comes apart.
+static void test_breakup(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 606, 0xbe);
+  // A local particle pool: hf_ship_tick smokes and throws embers, and a test
+  // hull should not be putting them in the battle's pool.
+  static hf_fx_pool fx;
+  hf_fx_init(&fx);
+
+  bool lit = false, broke = false, saw_chunks = false, saw_dets = false;
+  int spars = 0;
+  for (int attempt = 0; attempt < 20 && !broke; attempt++) {
+    hf_ship_design d;
+    hf_ship s;
+    if (!attach_fresh(g, &d, &rng, HF_FACTION_HEGEMONY, HF_SIZE_CRUISER, &s)) continue;
+
+    // Take out the spars, which is what the fuse is for.
+    int dead = 0, total = 0;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (d.mods[i].kind == HF_CELL_SPAR) total++;
+    }
+    if (total < 2) {
+      hf_ship_detach(&s);
+      hf_ship_design_free(&d);
+      continue;
+    }
+    spars = total;
+    for (int i = 0; i < d.n_mods && !lit; i++) {
+      if (d.mods[i].kind != HF_CELL_SPAR || !s.alive[i]) continue;
+      const hf_module *m = &d.mods[i];
+      hf_hit_result r = hf_ship_damage(&s, g->ren, m->wx, m->wy, 999.0f, 0.0f, 1.0f, &rng, HF_PEN_KINETIC);
+      if (r.n_chunks > 0) hf_ship_remove_chunks(&s, g->ren, &r);
+      if (r.fuse_lit) lit = true;
+      dead++;
+    }
+    if (!lit) {
+      hf_ship_detach(&s);
+      hf_ship_design_free(&d);
+      continue;
+    }
+
+    check(!s.destroyed, "breakup: the hull is still there when the fuse lights");
+    check(s.fuse > 0.0f, "breakup: and it is on a fuse rather than already gone");
+
+    // Burn it down.
+    for (int t = 0; t < 240 && !s.destroyed; t++) {
+      hf_hit_result r = hf_ship_tick(&s, g->ren, &fx, &rng, HF_TICK_DT);
+      if (r.n_chunks > 0) saw_chunks = true;
+      if (r.n_detonations > 0) saw_dets = true;
+      if (r.catastrophe == HF_CATA_BREAKUP) broke = true;
+      if (r.n_chunks > 0) hf_ship_remove_chunks(&s, g->ren, &r);
+    }
+    check(s.destroyed, "breakup: the hull comes apart on its own once the fuse runs out");
+    check(dead >= 1 && spars >= 2, "breakup: it took half the spine to get there");
+    hf_ship_detach(&s);
+    hf_ship_design_free(&d);
+  }
+  check(lit, "breakup: losing the spine lights a fuse instead of ending the ship");
+  check(broke, "breakup: and the hull reports coming apart, not being shot apart");
+  check(saw_chunks, "breakup: sections come off when it goes");
+  check(saw_dets, "breakup: and what was still loaded goes up with it");
+}
+
+// Everything above is only useful if it happens the same way twice.
+static void test_sandbox_determinism(hf_gfx *g) {
+  uint64_t hashes[2];
+  uint64_t mods[2], chunks[2];
+
+  for (int run = 0; run < 2; run++) {
+    hf_sandbox sb;
+    if (!hf_sandbox_init(&sb, g->ren, 2024, false)) {
+      check(false, "sandbox: initialises");
+      return;
+    }
+    for (int i = 0; i < 600; i++) hf_sandbox_tick(&sb, g->ren, HF_TICK_DT);
+
+    mods[run] = sb.mods_destroyed;
+    chunks[run] = sb.chunks_detached;
+
+    // Hash the parts of the state that describe what came apart, not the
+    // sprites, which are opaque handles.
+    uint64_t h = 1469598103934665603ULL;
+    const uint64_t vals[] = {sb.mods_destroyed, sb.chunks_detached, sb.ships_lost,
+                             (uint64_t)sb.debris.spawned, (uint64_t)sb.debris.live, (uint64_t)sb.fx.live};
+    for (size_t i = 0; i < sizeof vals / sizeof vals[0]; i++) {
+      h ^= vals[i];
+      h *= 1099511628211ULL;
+    }
+    hashes[run] = h;
+    hf_sandbox_free(&sb, g->ren);
+  }
+
+  check(hashes[0] == hashes[1], "sandbox: ten seconds of demolition reproduce exactly");
+  check(mods[0] > 0, "sandbox: the drill actually destroys something");
+  check(chunks[0] > 0, "sandbox: sections come off during a run");
+  if (hashes[0] != hashes[1] || chunks[0] == 0) {
+    printf("      (run A: %llu mods, %llu chunks; run B: %llu mods, %llu chunks)\n",
+           (unsigned long long)mods[0], (unsigned long long)chunks[0], (unsigned long long)mods[1],
+           (unsigned long long)chunks[1]);
+  }
+}
+
+// Selftest cases for the combat layer.
+
+// Places a lone enemy directly ahead of the player and empties the field of
+// everything else, so a test can say exactly what should happen next.
+static hf_enemy *stage_duel(hf_battle *b, SDL_Renderer *ren, float distance, hf_size_class size) {
+  // The spawner has to be off. It reuses a freed slot the moment one appears,
+  // so a staged target that died mid-test was replaced by something else and
+  // the assertions then measured the wrong hull entirely.
+  b->spawn_enabled = false;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &b->enemies.items[i];
+    if (e->ship.design) hf_ship_detach(&e->ship);
+    memset(e, 0, sizeof *e);
+  }
+  b->enemies.live = 0;
+
+  int idx = -1;
+  for (int i = 0; i < b->n_designs; i++) {
+    if (b->designs[i].size == size) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0) return NULL;
+
+  hf_enemy *e = hf_battle_spawn_enemy(b, ren, idx, distance);
+  if (!e) return NULL;
+
+  // Straight ahead of the player, stationary, and not shooting back: the test
+  // is about the player's guns, not about a fair fight.
+  e->ship.x = b->player.x;
+  e->ship.y = b->player.y - distance;
+  e->ship.vx = e->ship.vy = 0.0f;
+  e->speed = 0.0f;
+  e->contact_dps = 0.0f;
+  e->fire_rate = 0.0f;
+  return e;
+}
+
+static void test_weapons(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 31, "idle", NULL)) {
+    check(false, "weapons: the battle starts");
+    return;
+  }
+
+  // Nobody to shoot: the guns hold fire. Spawning has to be off, or the wave
+  // scheduler refills the arena on the first tick and the test measures the
+  // opposite of what it claims.
+  b.spawn_enabled = false;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    if (b.enemies.items[i].ship.design) hf_ship_detach(&b.enemies.items[i].ship);
+    memset(&b.enemies.items[i], 0, sizeof b.enemies.items[i]);
+  }
+  b.enemies.live = 0;
+  for (int i = 0; i < 60; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.shots_fired == 0, "weapons: hold fire with nothing in range");
+  check(b.shots.live == 0, "weapons: no rounds exist with nothing to shoot");
+
+  // A target inside range: the guns open up.
+  hf_enemy *e = stage_duel(&b, g->ren, 420.0f, HF_SIZE_FIGHTER);
+  if (!e) {
+    check(false, "weapons: a target can be staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  const uint64_t before = b.shots_fired;
+  for (int i = 0; i < 30; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.shots_fired > before, "weapons: open fire on a target in range");
+
+  hf_battle_free(&b, g->ren);
+}
+
+// The regression that mattered most in milestone 3.
+//
+// Collision was tested at the point a round ended its tick on. Every weapon in
+// the game travels further than a hull is wide in one tick — the railgun
+// covers 25 units against an 8-unit hull module — so rounds passed clean
+// through and the guns fired constantly while hitting almost nothing. This
+// test fires the fastest weapon at a hull dead ahead and insists that hull
+// takes damage.
+static void test_projectile_reaches_target(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 77, "idle", NULL)) {
+    check(false, "hit: the battle starts");
+    return;
+  }
+
+  // One railgun and a fighter-sized target, so the test measures exactly what
+  // it claims. The railgun is the fastest round in the game and the fighter is
+  // the smallest hull, which together are the worst case for a collision sweep
+  // that only checks where a round ended its tick. Staging this with the full
+  // starting kit made it measure damage output instead, and it started failing
+  // the moment the opening loadout was rebalanced.
+  b.n_weapons = 1;
+  hf_weapon_init(&b.weapons[0], HF_WPN_RAILGUN);
+
+  hf_enemy *e = stage_duel(&b, g->ren, 460.0f, HF_SIZE_FIGHTER);
+  if (!e) {
+    check(false, "hit: a target can be staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  const int mods_before = e->ship.n_alive;
+  const int design_mods = e->ship.design->n_mods;
+
+  // Long enough for the shields and armour to come off and the structure to
+  // start losing modules.
+  for (int i = 0; i < 420; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+
+  check(b.shots_fired > 0, "hit: the guns fired");
+  check(e->ship.shield < e->ship.shield_max || e->ship.armor < e->ship.armor_max || e->ship.n_alive < mods_before,
+        "hit: sustained fire gets through the shields");
+  check(e->ship.n_alive < mods_before && mods_before == design_mods,
+        "hit: rounds reach the hull and destroy modules");
+
+  if (e->ship.n_alive >= mods_before) {
+    printf("      (%d/%d modules after 4s of fire from 500 units)\n", e->ship.n_alive, mods_before);
+  }
+  hf_battle_free(&b, g->ren);
+}
+
+// And the whole point of it: a hull that has taken enough fire comes apart.
+static void test_kill_and_wreckage(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 5, "idle", NULL)) {
+    check(false, "kill: the battle starts");
+    return;
+  }
+
+  hf_enemy *e = stage_duel(&b, g->ren, 380.0f, HF_SIZE_FIGHTER);
+  if (!e) {
+    check(false, "kill: a target can be staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+
+  for (int i = 0; i < 900; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+
+  check(b.kills > 0, "kill: concentrated fire destroys a fighter");
+  check(b.chunks_detached > 0, "kill: the wreck sheds sections as it comes apart");
+  check(b.mods_destroyed > 0, "kill: modules were destroyed getting there");
+  if (b.kills == 0) {
+    printf("      (15s of fire at 380 units: %llu kills, %d modules left of %d)\n", (unsigned long long)b.kills,
+           e->ship.n_alive, e->ship.design ? e->ship.design->n_mods : 0);
+  }
+  hf_battle_free(&b, g->ren);
+}
+
+// A run is only testable if it happens the same way twice.
+static void test_battle_determinism(hf_gfx *g) {
+  uint64_t sig[2];
+  uint64_t kills[2], shots[2];
+  int alive[2];
+
+  for (int run = 0; run < 2; run++) {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 8080, "swarm", NULL)) {
+      check(false, "run: the battle starts");
+      return;
+    }
+    for (int i = 0; i < 1800; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+
+    kills[run] = b.kills;
+    shots[run] = b.shots_fired;
+    alive[run] = b.enemies.live;
+
+    uint64_t h = 1469598103934665603ULL;
+    const uint64_t vals[] = {b.kills,  b.shots_fired,  b.mods_destroyed, b.chunks_detached,
+                             (uint64_t)b.enemies.live, (uint64_t)b.debris.spawned, (uint64_t)b.player.n_alive};
+    for (size_t i = 0; i < sizeof vals / sizeof vals[0]; i++) {
+      h ^= vals[i];
+      h *= 1099511628211ULL;
+    }
+    sig[run] = h;
+    hf_battle_free(&b, g->ren);
+  }
+
+  check(sig[0] == sig[1], "run: thirty seconds of combat reproduce exactly");
+  check(kills[0] > 0, "run: the swarm actually kills something");
+  printf("      (30s: %llu kills, %llu shots, %d alive)\n", (unsigned long long)kills[0],
+         (unsigned long long)shots[0], alive[0]);
+  if (sig[0] != sig[1]) {
+    printf("      (run A %llu kills / run B %llu kills)\n", (unsigned long long)kills[0],
+           (unsigned long long)kills[1]);
+  }
+}
+
+// Selftest cases for the wave plan and the threat tiers.
+
+// The table is content, and content has typos. A phase out of order, or a boss
+// index past the end of the roster, would not crash — it would quietly produce
+// a run that never escalates or a boss that never arrives, which is far harder
+// to notice than a crash.
+static void test_wave_plan(void) {
+  check(HF_LEVELS_N == 3, "waves: a run is three levels");
+
+  const float total = hf_run_length();
+  check(total > 1250.0f && total < 1500.0f, "waves: a run is between twenty and twenty-five minutes");
+
+  // Two of the three are people. That is the shape the run is supposed to
+  // have: the strange level is the last one, and it is strange because the
+  // two before it were not.
+  int human_levels = 0, living_levels = 0;
+  for (int i = 0; i < HF_LEVELS_N; i++) {
+    if (HF_LEVELS[i].organic) living_levels++;
+    else human_levels++;
+  }
+  check(human_levels == 2, "waves: two of the levels are fought against people");
+  check(living_levels == 1, "waves: and one is not");
+
+  bool ordered = true, valid = true, named = true, factions_ok = true;
+  for (int li = 0; li < HF_LEVELS_N; li++) {
+    const hf_level_def *lvl = &HF_LEVELS[li];
+    if (lvl->n_phases <= 0 || lvl->n_factions <= 0) valid = false;
+    if (!lvl->name || !lvl->name[0] || !lvl->subtitle) named = false;
+    for (int f = 0; f < lvl->n_factions; f++) {
+      if (lvl->factions[f] < 0 || lvl->factions[f] >= HF_FACTION_COUNT) factions_ok = false;
+      // The level's identity has to match its roster: the living level may
+      // only field living ships and the human one may only field crews.
+      if (hf_faction_is_living((hf_faction)lvl->factions[f]) != lvl->organic) factions_ok = false;
+    }
+    for (int i = 0; i < lvl->n_phases; i++) {
+      const hf_wave_phase *p = &lvl->phases[i];
+      if (i > 0 && p->at <= lvl->phases[i - 1].at) ordered = false;
+      if (p->pop <= 0 || p->interval <= 0.0f) valid = false;
+      if (p->max_size < 0 || p->max_size >= HF_SIZE_COUNT) valid = false;
+      if (p->elite_pct < 0 || p->elite_pct > 100) valid = false;
+      if (p->boss >= lvl->n_bosses) valid = false;
+      if (!p->name || !p->name[0]) named = false;
+      if (p->at > lvl->duration) valid = false;
+    }
+    for (int i = 0; i < lvl->n_bosses; i++) {
+      const hf_level_boss *b = &lvl->bosses[i];
+      if (b->roster < 0 || b->roster >= HF_BOSSES_N) valid = false;
+      if (b->escorts < 0) valid = false;
+      // Every boss must be reachable: a boss with no phase that schedules it
+      // would never appear.
+      if (hf_boss_time(li, i) < 0.0f) valid = false;
+    }
+  }
+  check(ordered, "waves: phases within a level are in ascending time order");
+  check(valid, "waves: populations, intervals, sizes, elites and bosses are sane");
+  check(named, "waves: every level and phase has a name for the HUD");
+  check(factions_ok, "waves: each level fields only the kind of enemy it is about");
+
+  // Five bosses across the run, and four rungs on the growth ladder — so the
+  // player is meant to climb a class per boss and arrive at the finale in a
+  // capital, with the last kill being the one that is not a reward.
+  int scheduled = 0;
+  for (int i = 0; i < HF_LEVELS_N; i++) scheduled += HF_LEVELS[i].n_bosses;
+  // Five fights, four rungs: the ladder runs out at the capital, so the last
+  // boss is the only one that is purely an obstacle.
+  check(scheduled == 5, "waves: five bosses over the run");
+  check(scheduled - 1 == 4, "waves: and four steps of growth to hand out");
+  check(HF_LEVELS[0].n_bosses == 2, "waves: level one has two warlords");
+  check(HF_LEVELS[1].n_bosses == 2, "waves: level two has two more");
+  check(HF_LEVELS[2].n_bosses == 1, "waves: level three ends with the broodfather");
+
+  // Every boss is spread through its own level and clear of its edges, which
+  // is where a boss is either a surprise or a formality.
+  // hf_boss_time reports the time in the run, not in the level, so the
+  // comparison has to subtract the level's own start — checking a level-two
+  // boss against level-two's duration put it eleven minutes past the end.
+  bool spread = true;
+  float base = 0.0f;
+  for (int lv = 0; lv < HF_LEVELS_N; lv++) {
+    float prev = -1.0f;
+    for (int i = 0; i < HF_LEVELS[lv].n_bosses; i++) {
+      const float t = hf_boss_time(lv, i) - base;
+      if (t <= prev || t < 60.0f || t > HF_LEVELS[lv].duration - 40.0f) spread = false;
+      prev = t;
+    }
+    base += HF_LEVELS[lv].duration;
+  }
+  check(spread, "waves: bosses land on a timer, spread through their level and clear of its edges");
+
+  // Boundaries.
+  {
+    int idx = -1;
+    float lt = 0.0f;
+    hf_level_at(0.0f, &idx, &lt);
+    check(idx == 0 && lt < 1.0f, "waves: the run starts in level one");
+    hf_level_at(HF_LEVELS[0].duration - 1.0f, &idx, &lt);
+    check(idx == 0, "waves: level one lasts its full length");
+    hf_level_at(HF_LEVELS[0].duration + 1.0f, &idx, &lt);
+    check(idx == 1 && lt > 0.0f && lt < 2.0f, "waves: level two begins where level one ends");
+    // Every boundary, walked in order rather than naming the second level:
+    // with three levels, "the run starts in level two one second after level
+    // one" is the claim worth making, and it has to hold at each join.
+    bool joins = true;
+    float acc = 0.0f;
+    for (int lv = 1; lv < HF_LEVELS_N; lv++) {
+      acc += HF_LEVELS[lv - 1].duration;
+      hf_level_at(acc + 0.5f, &idx, &lt);
+      if (idx != lv || lt > 1.0f) joins = false;
+    }
+    check(joins, "waves: each level begins exactly where the last one ends");
+
+    hf_level_at(1e6f, &idx, &lt);
+    check(idx == HF_LEVELS_N - 1, "waves: a very long run stays in the last level");
+  }
+
+  bool monotone = true;
+  float p0 = 0.0f;
+  for (float t = 0.0f; t < 1500.0f; t += 30.0f) {
+    const float pv = hf_wave_power(t);
+    if (pv < p0) monotone = false;
+    p0 = pv;
+  }
+  check(monotone, "waves: difficulty power never decreases");
+  check(hf_wave_power(600.0f) > 1.4f && hf_wave_power(600.0f) < 2.6f,
+        "waves: ten minutes in, everything is meaningfully but not absurdly tougher");
+}
+
+// The boss has to arrive on schedule, be the hull it claims to be, and be
+// measurably harder to kill than the ships around it.
+static void test_boss(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 4, "idle", NULL)) {
+    check(false, "boss: the run starts");
+    return;
+  }
+
+  // Watched for during the run, with its facts copied out the moment it is
+  // first seen.
+  //
+  // Holding the enemy slot and reading it later was the first version and it
+  // segfaulted: by the time the assertions ran the slot had been reaped and
+  // reused, so they dereferenced a stale pointer into a design that was no
+  // longer there. An observational test has to record values, not addresses.
+  const float at = 292.0f;
+  int guard = 0;
+  bool seen = false;
+  int boss_size = -1, boss_faction = -1, boss_mods = 0, boss_roster = -1, boss_named = -2;
+  float boss_shield = 0.0f, boss_max_hull = 0.0f;
+
+  while (b.run_time < at && guard++ < (int)((at + 180.0f) * HF_TICK_HZ)) {
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    hf_ship_heal(&b.player);
+    b.outcome = HF_RUN_ACTIVE;
+
+    if (seen || b.boss_enemy < 0) continue;
+    const hf_enemy *e = &b.enemies.items[b.boss_enemy];
+    if (!e->alive || e->tier != HF_TIER_BOSS) continue;
+
+    seen = true;
+    boss_size = e->ship.design->size;
+    boss_faction = e->ship.design->faction;
+    boss_mods = e->ship.design->n_mods;
+    boss_shield = e->ship.shield_max;
+    boss_max_hull = e->max_hull;
+    boss_roster = e->boss_index;
+    boss_named = e->ship.design->named;
+  }
+
+  check(seen, "boss: the first boss has arrived by its minute");
+  const hf_named_hull *first_boss = hf_boss_hull(0);
+  check(seen && first_boss && boss_size == (int)first_boss->size,
+        "boss: it is built on the hull class its roster names");
+  check(seen && first_boss && boss_faction == (int)first_boss->faction, "boss: it belongs to the right faction");
+  check(seen && boss_named == HF_BOSSES[0].named, "boss: the hull on the field is the ship the roster names");
+  check(seen && (float)boss_mods == boss_max_hull, "boss: its module count was recorded for the health bar");
+  check(seen && boss_roster == 0, "boss: it knows which roster entry it is");
+
+  // Scaled past a plain hull of its own class, which is the claim that
+  // matters. A flat threshold instead was how this test spent a while
+  // insisting the first boss be a capital, back when every boss was one.
+  float plain_shield = 0.0f;
+  if (seen) {
+    hf_rng rng;
+    hf_rng_seed(&rng, 1, 1);
+    hf_ship_design plain;
+    if (first_boss && hf_ship_generate(&plain, g->ren, &rng, (hf_faction)first_boss->faction,
+                                      (hf_size_class)first_boss->size)) {
+      hf_ship ps;
+      hf_ship_attach(&ps, &plain, 0.0f, 0.0f, 0.0f);
+      plain_shield = ps.shield_max;
+      hf_ship_detach(&ps);
+      hf_ship_design_free(&plain);
+    }
+  }
+  check(seen && plain_shield > 0.0f && boss_shield > plain_shield * 1.5f,
+        "boss: its shields are scaled past a hull of its class");
+  if (seen) {
+    printf("      (boss: %s, %s %s, %d modules, shield %.0f, phase %s)\n", hf_boss_name(boss_roster),
+           hf_size_name((hf_size_class)boss_size), hf_faction_name((hf_faction)boss_faction), boss_mods,
+           (double)boss_shield, b.phase_name ? b.phase_name : "-");
+  }
+
+  check(b.boss_phase_seen >= 0, "boss: the scheduler remembers it has been spawned");
+
+  bool climbing = true;
+  for (int i = 1; i < HF_BOSSES_N; i++) {
+    const hf_named_hull *a = hf_boss_hull(i - 1), *b2 = hf_boss_hull(i);
+    if (!a || !b2) climbing = false;
+    else {
+      if (b2->size < a->size) climbing = false;
+      if (HF_BOSSES[i].hp_mul <= HF_BOSSES[i - 1].hp_mul) climbing = false;
+    }
+  }
+  check(climbing, "boss: each boss is a bigger hull than the one before it");
+  hf_battle_free(&b, g->ren);
+}
+
+static void test_elites(hf_gfx *g) {
+  // Scanned across several seeds rather than trusted to one.
+  //
+  // The first version ran a single seed and asserted an elite was on the field
+  // at the end. That passed until an unrelated change — rolling a hull
+  // archetype — shifted the run's random stream, at which point the seed no
+  // longer happened to produce one and a perfectly good feature looked broken.
+  // A test that depends on a stream position is testing the stream.
+  bool saw_any = false;
+  uint64_t total_elites = 0;
+  int base_hp = 0, scaled_hp = 0;
+  const char *named_elite = NULL;
+
+  for (int seed = 12; seed < 24 && !saw_any; seed++) {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, (uint64_t)seed, "idle", NULL)) continue;
+
+    int guard = 0;
+    const float until = 300.0f;
+    while (b.run_time < until && guard++ < (int)((until + 240.0f) * HF_TICK_HZ)) {
+      hf_battle_tick(&b, g->ren, HF_TICK_DT);
+      hf_ship_heal(&b.player);
+      b.outcome = HF_RUN_ACTIVE;
+
+      if (!saw_any && (guard % 30) == 0) {
+        for (int k = 0; k < HF_ENEMY_MAX; k++) {
+          const hf_enemy *cand = &b.enemies.items[k];
+          if (!cand->alive || cand->tier != HF_TIER_ELITE) continue;
+          saw_any = true;
+          base_hp = cand->ship.design->mods[0].hp_max;
+          scaled_hp = cand->ship.hp[0];
+          if (cand->ship.design->named >= 0) named_elite = cand->ship.design->name;
+          break;
+        }
+      }
+    }
+    total_elites += b.elites_spawned;
+    hf_battle_free(&b, g->ren);
+  }
+
+  check(total_elites > 0, "elites: they appear once the plan calls for them");
+  check(saw_any, "elites: a living elite appears on the field");
+  if (saw_any) {
+    check(scaled_hp > base_hp, "elites: their modules have more hit points than the design's");
+  }
+
+  // Elites at the larger sizes are the named hulls, which is the second half
+  // of what the named table is for: a player who has learned a silhouette
+  // should meet it again before meeting it as a boss.
+  //
+  // This needs a longer horizon than the loop above, and that is the point of
+  // the test rather than a nuisance: nothing names itself an elite until the
+  // waves call for destroyers, which is six minutes in. Looking for a named
+  // elite in the first five minutes would assert that the feature is broken.
+  for (int seed = 12; seed < 18 && named_elite == NULL; seed++) {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, (uint64_t)seed, "idle", NULL)) continue;
+    const float until = 460.0f; // the end of level one, where destroyer phases live
+    int guard = 0;
+    while (b.run_time < until && guard++ < (int)((until + 240.0f) * HF_TICK_HZ) && named_elite == NULL) {
+      hf_battle_tick(&b, g->ren, HF_TICK_DT);
+      hf_ship_heal(&b.player);
+      b.outcome = HF_RUN_ACTIVE;
+      if ((guard % 20) != 0) continue;
+      for (int k = 0; k < HF_ENEMY_MAX; k++) {
+        const hf_enemy *cand = &b.enemies.items[k];
+        if (!cand->alive || cand->tier != HF_TIER_ELITE) continue;
+        if (cand->ship.design->named < 0) continue;
+        named_elite = cand->ship.design->name;
+        break;
+      }
+    }
+    hf_battle_free(&b, g->ren);
+  }
+  check(named_elite != NULL, "elites: at the larger sizes an elite is one of the named hulls");
+  if (saw_any) {
+    printf("      (across twelve seeds: %llu elites; one had %d hit points where its design says %d%s%s)\n",
+           (unsigned long long)total_elites, scaled_hp, base_hp, named_elite ? "; first named elite was " : "",
+           named_elite ? named_elite : "");
+  }
+}
+
+static void test_loot_and_levels(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 5, 0x1001);
+
+  hf_loot_pool pool;
+  hf_loot_pool_init(&pool);
+  hf_loot_drop(&pool, &rng, 0.0f, 0.0f, 30.0f, HF_LOOT_PART, 4);
+  check(pool.live == 4, "loot: a drop produces the pieces it was asked for");
+  check(pool.dropped == 4, "loot: the tally counts them");
+
+  // Out of range: nothing moves and nothing is collected.
+  float got = hf_loot_tick(&pool, HF_TICK_DT, 5000.0f, 5000.0f, 175.0f, 26.0f, &rng);
+  check(got == 0.0f && pool.live == 4, "loot: salvage far away is left alone");
+
+  // In range: it is pulled in and collected, and the value comes back.
+  float total = 0.0f;
+  for (int i = 0; i < 400; i++) {
+    total += hf_loot_tick(&pool, HF_TICK_DT, 0.0f, 0.0f, 175.0f, 26.0f, &rng);
+  }
+  check(total > 29.0f && total < 31.0f, "loot: everything in range is collected and nothing is lost");
+  check(pool.live == 0, "loot: the pool empties");
+  hf_loot_pool_init(&pool);
+
+  // Experience turns into levels, and levels turn into a card screen.
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 21, "idle", NULL)) {
+    check(false, "levels: the run starts");
+    return;
+  }
+  b.spawn_enabled = false;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    if (b.enemies.items[i].ship.design) hf_ship_detach(&b.enemies.items[i].ship);
+    memset(&b.enemies.items[i], 0, sizeof b.enemies.items[i]);
+  }
+  b.enemies.live = 0;
+
+  const int level_before = b.level;
+  const float need = b.xp_next;
+  hf_loot_drop(&b.loot, &b.rng, b.player.x, b.player.y, need * 2.2f, HF_LOOT_CORE, 6);
+  for (int i = 0; i < 240; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+
+  check(b.level > level_before, "levels: collecting enough salvage levels the player up");
+  check(b.levels_gained > 0, "levels: the tally agrees");
+  check(b.n_weapons > 3 || b.passives[HF_PAS_BULKHEAD] > 0 || b.passives[HF_PAS_THRUSTERS] > 0 ||
+            b.passives[HF_PAS_FLUX] > 0 || b.passives[HF_PAS_TARGETING] > 0 || b.passives[HF_PAS_GANTRY] > 0 ||
+            b.passives[HF_PAS_SHIELD] > 0 || b.passives[HF_PAS_ARMOR] > 0 || b.passives[HF_PAS_HARDENED] > 0 ||
+            b.weapons[0].level > 1,
+        "levels: the level was actually spent on something");
+  printf("      (LV%d in one pickup: %d guns, %d passive ranks)\n", b.level, b.n_weapons,
+         (int)b.passives[0] + (int)b.passives[1] + (int)b.passives[2] + (int)b.passives[3] + (int)b.passives[4] +
+             (int)b.passives[5] + (int)b.passives[6] + (int)b.passives[7]);
+  hf_battle_free(&b, g->ren);
+}
+
+// Three cards, three different offers, and every kind the screen can show.
+static void test_cards(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 9, 0xca7d);
+
+  hf_weapon weapons[HF_WEAPON_SLOTS];
+  int n = 3;
+  hf_weapon_init(&weapons[0], HF_WPN_AUTOCANNON);
+  hf_weapon_init(&weapons[1], HF_WPN_RAILGUN);
+  hf_weapon_init(&weapons[2], HF_WPN_MISSILES);
+  weapons[1].level = 4;
+  uint8_t passives[HF_PAS_COUNT];
+  memset(passives, 0, sizeof passives);
+  passives[HF_PAS_BULKHEAD] = 2;
+
+  bool distinct = true, ids_valid = true, levels_sane = true, ever_new_weapon = false, ever_passive = false;
+  for (int round = 0; round < 60; round++) {
+    hf_card cards[HF_CARD_CHOICES];
+    hf_cards_build(cards, &rng, weapons, n, passives);
+
+    for (int i = 0; i < HF_CARD_CHOICES; i++) {
+      const hf_card *c = &cards[i];
+      if (c->kind == HF_CARD_PASSIVE) {
+        ever_passive = true;
+        if (c->id >= HF_PAS_COUNT) ids_valid = false;
+        if (c->level != passives[c->id] + 1) levels_sane = false;
+      } else {
+        if (c->id >= HF_WPN_COUNT) ids_valid = false;
+        if (c->kind == HF_CARD_WEAPON_NEW) {
+          ever_new_weapon = true;
+          if (c->level != 1) levels_sane = false;
+        } else {
+          const hf_weapon *w = NULL;
+          for (int k = 0; k < n; k++) {
+            if (weapons[k].id == c->id) w = &weapons[k];
+          }
+          if (!w || c->level != w->level + 1) levels_sane = false;
+        }
+      }
+      for (int j = i + 1; j < HF_CARD_CHOICES; j++) {
+        if (cards[j].kind == c->kind && cards[j].id == c->id) distinct = false;
+      }
+    }
+  }
+  check(ids_valid, "cards: every offer points at a real weapon or module");
+  check(levels_sane, "cards: every offer states the level it would grant");
+  check(distinct, "cards: the three offers are never the same thing twice");
+  check(ever_new_weapon, "cards: new weapons are offered while hardpoints are free");
+  check(ever_passive, "cards: ship modules are offered");
+
+  // With every slot full and nothing left to give, the screen must still show
+  // something rather than three blanks.
+  hf_weapon full[HF_WEAPON_SLOTS];
+  for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
+    hf_weapon_init(&full[i], (hf_weapon_id)(i % HF_WPN_COUNT));
+    full[i].level = HF_WEAPON_MAX_LEVEL;
+  }
+  uint8_t maxed[HF_PAS_COUNT];
+  for (int i = 0; i < HF_PAS_COUNT; i++) maxed[i] = (uint8_t)HF_PASSIVES[i].max_level;
+  hf_card cards[HF_CARD_CHOICES];
+  hf_cards_build(cards, &rng, full, HF_WEAPON_SLOTS, maxed);
+  check(cards[0].kind < 3 && cards[1].kind < 3 && cards[2].kind < 3,
+        "cards: a maxed-out build still gets three valid offers");
+  hf_battle *unused = NULL;
+  (void)unused;
+}
+
+// A passive has to change the ship, not merely be recorded.
+static void test_passives(hf_gfx *g) {
+  uint8_t none[HF_PAS_COUNT];
+  uint8_t some[HF_PAS_COUNT];
+  memset(none, 0, sizeof none);
+  memset(some, 0, sizeof some);
+  for (int i = 0; i < HF_PAS_COUNT; i++) some[i] = 3;
+
+  hf_stats a, b;
+  hf_stats_recompute(&a, none);
+  hf_stats_recompute(&b, some);
+
+  check(a.speed_mul == 1.0f && a.damage_mul == 1.0f, "passives: with none taken, nothing is modified");
+  check(b.speed_mul > a.speed_mul, "passives: thrusters make the hull faster");
+  check(b.damage_mul > a.damage_mul, "passives: targeting makes weapons hit harder");
+  check(b.cooldown_mul < a.cooldown_mul, "passives: the flux coil shortens the cycle");
+  check(b.pickup_radius > a.pickup_radius, "passives: the gantry widens the pickup radius");
+  check(b.shield_mul > a.shield_mul && b.armor_mul > a.armor_mul, "passives: shields and armour thicken");
+  check(b.module_mul > a.module_mul, "passives: bulkheads give every module more to lose");
+  // Hardened Subsystems is the one that could break the game if it stacked too
+  // far, so its cap is asserted rather than assumed.
+  check(b.damage_resist > 0.0f && b.damage_resist < 0.5f, "passives: damage reduction stays short of immunity");
+
+  // And the ship itself has to move, not just the numbers describing it.
+  hf_battle bt;
+  if (!hf_battle_init(&bt, g->ren, 33, "idle", NULL)) {
+    check(false, "passives: the run starts");
+    return;
+  }
+  const float shield_before = bt.player.shield_max;
+  const int hp_before = bt.player.hp[0];
+  const float pickup_before = bt.pickup_radius;
+
+  // Take five ranks of a couple of things and confirm the hull reflects it.
+  for (int k = 0; k < 5; k++) {
+    bt.passives[HF_PAS_SHIELD]++;
+    bt.passives[HF_PAS_BULKHEAD]++;
+    hf_stats_recompute(&bt.stats, bt.passives);
+    // apply_stats is internal to the run; going through a card would need a
+    // card screen, and hf_battle_choose is the public door to the same path.
+    bt.pending_levels = 1;
+    bt.choosing = true;
+    bt.cards[0] = (hf_card){HF_CARD_PASSIVE, HF_PAS_SHIELD, (uint8_t)(bt.passives[HF_PAS_SHIELD]), 0};
+    hf_stats_recompute(&bt.stats, bt.passives);
+    hf_battle_choose(&bt, 0);
+    (void)k;
+  }
+  check(bt.player.shield_max > shield_before, "passives: a shield emitter raises the pool on the ship itself");
+  check(bt.player.hp[0] >= hp_before, "passives: a bulkhead never leaves a module worse off");
+  check(bt.pickup_radius >= pickup_before, "passives: the pickup radius never shrinks");
+  hf_battle_free(&bt, g->ren);
+}
+
+// The guns that are not projectiles. Each needs its own proof, because each
+// has its own way of failing silently.
+static void test_special_weapons(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 64, "idle", NULL)) {
+    check(false, "specials: the run starts");
+    return;
+  }
+
+  hf_enemy *e = stage_duel(&b, g->ren, 420.0f, HF_SIZE_DESTROYER);
+  if (!e) {
+    check(false, "specials: a target can be staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+
+  // Replace the starting kit with one of each special, one at a time.
+  const hf_weapon_id specials[3] = {HF_WPN_BEAM, HF_WPN_ARC, HF_WPN_DRONES};
+  const char *names[3] = {"beam", "arc", "drone bay"};
+
+  for (int s = 0; s < 3; s++) {
+    // Fresh target and fresh player for each, so the results do not bleed.
+    hf_battle_free(&b, g->ren);
+    if (!hf_battle_init(&b, g->ren, 64, "idle", NULL)) {
+      check(false, "specials: the run restarts");
+      return;
+    }
+    hf_enemy *target = stage_duel(&b, g->ren, 420.0f, HF_SIZE_DESTROYER);
+    if (!target) continue;
+
+    b.n_weapons = 1;
+    hf_weapon_init(&b.weapons[0], specials[s]);
+    const int before = target->ship.n_alive;
+
+    for (int i = 0; i < 360; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+
+    char msg[96];
+    snprintf(msg, sizeof msg, "specials: the %s damages a hull", names[s]);
+    if (s == 2) {
+      snprintf(msg, sizeof msg, "specials: the %s puts escorts in the air", names[s]);
+      check(b.n_drones > 0, msg);
+      snprintf(msg, sizeof msg, "specials: %s escorts damage a hull", names[s]);
+    }
+    check(target->ship.n_alive < before || target->ship.shield < target->ship.shield_max ||
+              target->ship.armor < target->ship.armor_max,
+          msg);
+  }
+
+  hf_battle_free(&b, g->ren);
+}
+
+// Selftest cases for the record that survives a run.
+
+// A save file is the one piece of state that outlives the process, so it gets
+// the strictest treatment: a round trip, and a deliberate corruption.
+static void test_meta_save(void) {
+  // Point the record at somewhere harmless. A test that overwrites a real
+  // player's progress is worse than no test.
+  setenv("HF_META_PATH", "/tmp/hulkfall-selftest-meta.dat", 1);
+  remove("/tmp/hulkfall-selftest-meta.dat");
+
+  char path[512];
+  hf_meta_path(path, sizeof path);
+  check(strcmp(path, "/tmp/hulkfall-selftest-meta.dat") == 0, "meta: the record path honours the override");
+
+  hf_meta fresh;
+  hf_meta_reset(&fresh);
+  check(hf_meta_valid(&fresh), "meta: a fresh record is valid");
+  check(fresh.ships_unlocked == 1u, "meta: exactly one hull starts unlocked");
+
+  // Nothing saved yet: load must report that without inventing progress.
+  hf_meta loaded;
+  check(!hf_meta_load(&loaded), "meta: loading with no file reports nothing to load");
+  check(hf_meta_valid(&loaded), "meta: a failed load still leaves a usable record");
+
+  // A round trip.
+  fresh.scrap = 1234;
+  fresh.tracks[HF_META_HULL] = 3;
+  fresh.tracks[HF_META_SALVAGE] = 5;
+  fresh.ships_unlocked = 0x3u;
+  fresh.selected_ship = 1;
+  fresh.runs = 7;
+  fresh.wins = 2;
+  fresh.best_kills = 321;
+  fresh.best_time_s = 905;
+  check(hf_meta_save(&fresh), "meta: the record writes to disk");
+
+  hf_meta back;
+  check(hf_meta_load(&back), "meta: the record reads back");
+  check(back.scrap == 1234 && back.tracks[HF_META_HULL] == 3 && back.tracks[HF_META_SALVAGE] == 5,
+        "meta: salvage and refits survive the round trip");
+  check(back.ships_unlocked == 0x3u && back.selected_ship == 1, "meta: unlocks and the chosen hull survive");
+  check(back.runs == 7 && back.wins == 2 && back.best_kills == 321 && back.best_time_s == 905,
+        "meta: the tallies survive");
+
+  // Corruption: a single flipped byte has to be caught, because the
+  // alternative is a save that silently grants whatever the damage says.
+  FILE *f = fopen(path, "r+b");
+  if (f) {
+    fseek(f, offsetof(hf_meta, scrap) + 2, SEEK_SET);
+    const int byte = fgetc(f);
+    fseek(f, offsetof(hf_meta, scrap) + 2, SEEK_SET);
+    fputc(byte ^ 0xff, f);
+    fclose(f);
+    hf_meta corrupt;
+    check(!hf_meta_load(&corrupt), "meta: a corrupted record is refused rather than believed");
+    check(corrupt.scrap == 0, "meta: a refused record is replaced by a clean one");
+  }
+
+  // A truncated file is the other half of the same problem.
+  f = fopen(path, "wb");
+  if (f) {
+    const uint32_t half = 0x48464d31u;
+    fwrite(&half, 1, sizeof half, f);
+    fclose(f);
+    hf_meta short_read;
+    check(!hf_meta_load(&short_read), "meta: a truncated record is refused");
+  }
+  remove(path);
+}
+
+static void test_meta_progress(void) {
+  setenv("HF_META_PATH", "/tmp/hulkfall-selftest-meta.dat", 1);
+
+  // Losing still pays, or there is no reason to have played the run.
+  const uint64_t lost = hf_meta_award(30, 4, 120.0f, false);
+  const uint64_t won = hf_meta_award(30, 4, 120.0f, true);
+  const uint64_t nothing = hf_meta_award(0, 1, 0.0f, false);
+  check(lost > 0, "meta: even a lost run pays something");
+  check(won > lost * 2u, "meta: winning pays substantially more than losing");
+  check(nothing >= 25u, "meta: the payout has a floor, so the first refit is always within reach");
+
+  hf_meta m;
+  hf_meta_reset(&m);
+  m.scrap = 100000;
+
+  // Costs rise with rank, and the cap is respected.
+  const uint32_t c0 = hf_meta_track_cost(HF_META_HULL, 0);
+  const uint32_t c1 = hf_meta_track_cost(HF_META_HULL, 1);
+  check(c0 > 0 && c1 > c0, "meta: each rank of a refit costs more than the last");
+
+  int bought = 0;
+  while (hf_meta_buy_track(&m, HF_META_HULL)) bought++;
+  check(bought == HF_META_TRACKS[HF_META_HULL].max_level, "meta: a track can be bought to its cap and no further");
+  check(!hf_meta_buy_track(&m, HF_META_HULL), "meta: buying past the cap is refused");
+  check(hf_meta_track_cost(HF_META_HULL, m.tracks[HF_META_HULL]) == 0, "meta: a maxed track has no price");
+
+  // Overspending is refused rather than going negative.
+  hf_meta poor;
+  hf_meta_reset(&poor);
+  poor.scrap = 10;
+  check(!hf_meta_buy_track(&poor, HF_META_SHIELD), "meta: a refit cannot be bought without the salvage");
+  check(poor.scrap == 10, "meta: a refused purchase leaves the balance alone");
+
+  // Hulls: the free one is always available, the others are not.
+  hf_meta_reset(&m);
+  check(hf_meta_ship_unlocked(&m, 0), "meta: the starting hull is unlocked from the beginning");
+  check(!hf_meta_ship_unlocked(&m, 1), "meta: another hull starts locked");
+  m.scrap = HF_PLAYER_SHIPS[1].unlock_cost;
+  check(hf_meta_buy_ship(&m, 1), "meta: a hull can be bought once it is affordable");
+  check(hf_meta_ship_unlocked(&m, 1), "meta: and it stays unlocked");
+  check(m.scrap == 0, "meta: the cost was actually deducted");
+  check(!hf_meta_buy_ship(&m, 1), "meta: buying the same hull twice is refused");
+
+  // The bonuses a run starts with, and their caps.
+  hf_meta_bonus b;
+  hf_meta_bonus_of(NULL, &b);
+  check(b.module_mul == 1.0f && b.shield_mul == 1.0f && b.damage_mul == 1.0f && b.headstart_levels == 0,
+        "meta: with no record, a run starts with nothing");
+
+  hf_meta maxed;
+  hf_meta_reset(&maxed);
+  for (int i = 0; i < HF_META_TRACK_COUNT; i++) maxed.tracks[i] = (uint8_t)HF_META_TRACKS[i].max_level;
+  hf_meta_bonus_of(&maxed, &b);
+  check(b.module_mul > 1.0f && b.shield_mul > 1.0f && b.damage_mul > 1.0f, "meta: refits do reach a run");
+  // Fully maxed permanent upgrades must not trivialise the game. This is the
+  // assertion that keeps every future buff to these tracks honest.
+  check(b.module_mul < 1.5f && b.shield_mul < 1.6f && b.damage_mul < 1.4f,
+        "meta: even a fully refitted carrier is not a walkover");
+  printf("      (maxed carrier: hull x%.2f, shield x%.2f, damage x%.2f, %d banked levels)\n", (double)b.module_mul,
+         (double)b.shield_mul, (double)b.damage_mul, b.headstart_levels);
+}
+
+// A run has to be able to end in a win, or the only way out is to die.
+static void test_run_outcomes(hf_gfx *g) {
+  setenv("HF_META_PATH", "/tmp/hulkfall-selftest-meta.dat", 1);
+  remove("/tmp/hulkfall-selftest-meta.dat");
+
+  hf_meta meta;
+  hf_meta_reset(&meta);
+
+  // Death: an idle ship in a swarm does not last long.
+  {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 3, "idle", NULL)) {
+      check(false, "outcome: the run starts");
+      return;
+    }
+    for (int i = 0; i < 120 * 60 && b.outcome == HF_RUN_ACTIVE; i++) {
+      hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    }
+    check(b.outcome == HF_RUN_DEAD, "outcome: an idle ship dies and the run ends there");
+    check(b.survived_time > 0.0f && b.survived_time < hf_run_length(), "outcome: the survival time is recorded");
+
+    const uint64_t earned = hf_battle_bank_run(&b, &meta);
+    check(earned > 0, "outcome: a lost run banks salvage");
+    check(meta.runs == 1 && meta.wins == 0, "outcome: the record counts the run and not the win");
+    // Drawing the summary for many frames must not pay out many times.
+    const uint64_t again = hf_battle_bank_run(&b, &meta);
+    check(again == 0 && meta.runs == 1, "outcome: banking a run twice pays once");
+    hf_battle_free(&b, g->ren);
+  }
+
+  // Victory: the full length, with the player kept alive on purpose.
+  {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 4, "idle", NULL)) {
+      check(false, "outcome: the second run starts");
+      return;
+    }
+    b.spawn_enabled = false;
+    for (int i = 0; i < HF_ENEMY_MAX; i++) {
+      if (b.enemies.items[i].ship.design) hf_ship_detach(&b.enemies.items[i].ship);
+      memset(&b.enemies.items[i], 0, sizeof b.enemies.items[i]);
+    }
+    b.enemies.live = 0;
+
+    int guard = 0;
+    while (b.run_time < hf_run_length() + 1.0f && guard++ < (int)((hf_run_length() + 60.0f) * HF_TICK_HZ)) {
+      hf_battle_tick(&b, g->ren, HF_TICK_DT);
+      hf_ship_heal(&b.player); // this test is about the clock, not about skill
+    }
+    check(b.outcome == HF_RUN_WON, "outcome: surviving the full length is a win");
+    const uint64_t earned = hf_battle_bank_run(&b, &meta);
+    check(earned > 500, "outcome: a win pays a great deal more than a loss");
+    check(meta.wins == 1, "outcome: the record counts the win");
+    check(meta.best_time_s >= (uint32_t)hf_run_length(), "outcome: the best time is recorded");
+    hf_battle_free(&b, g->ren);
+  }
+
+  check(hf_meta_save(&meta), "outcome: the record after two runs writes to disk");
+  hf_meta reread;
+  check(hf_meta_load(&reread) && reread.runs == 2 && reread.wins == 1,
+        "outcome: both runs survive a round trip to disk");
+  remove("/tmp/hulkfall-selftest-meta.dat");
+}
+
+// The mixer is the one part of this project whose output nobody can look at.
+// These cases are how it gets checked: play something, render a block of
+// samples, and insist the block is not silence — and that silence is what
+// comes back once the sound has finished.
+static void test_sound(void) {
+  // No device: the mixer has to work regardless, or this test could only run
+  // on a machine with a sound card.
+  hf_snd_init(false); // loads the recordings; opens no device, which is the point of a headless run
+
+  static float buf[4096 * 2];
+
+  // Silence in, silence out.
+  float peak = hf_snd_render_for_test(buf, 512);
+  check(peak == 0.0f, "sound: an idle mixer produces silence");
+
+  // Every sound in the table has to make a noise. A row with a zero gain, or a
+  // duration that has been mistyped, would otherwise be a weapon that fires
+  // silently and nobody would notice for weeks.
+  int silent = 0;
+  for (int i = 0; i < HF_SND_COUNT; i++) {
+    hf_snd_play((hf_snd_id)i);
+    float loudest = 0.0f;
+    for (int b = 0; b < 6; b++) {
+      const float p = hf_snd_render_for_test(buf, 512);
+      if (p > loudest) loudest = p;
+    }
+    if (loudest <= 0.001f) {
+      silent++;
+      printf("      (sound %d renders silence)\n", i);
+    }
+    // Drain the voice so the next sound is measured on its own.
+    for (int b = 0; b < 200; b++) hf_snd_render_for_test(buf, 512);
+  }
+  check(silent == 0, "sound: every sound in the table produces samples");
+
+  // A sound must end. A voice that never stops is a stuck note in a shipping
+  // game, and the voice pool would fill with them.
+  hf_snd_play(HF_SND_SHOT_AUTOCANNON);
+  float after = 0.0f;
+  for (int b = 0; b < 200; b++) after = hf_snd_render_for_test(buf, 512);
+  check(after == 0.0f, "sound: a finished sound leaves the mixer silent");
+
+  // Distance has to matter, or every explosion in the arena arrives at the
+  // same volume.
+  hf_snd_play_at(HF_SND_EXPLOSION_BIG, 0.0f, 0.0f, 0.0f, 0.0f);
+  float near_peak = 0.0f;
+  for (int b = 0; b < 4; b++) {
+    const float p = hf_snd_render_for_test(buf, 512);
+    if (p > near_peak) near_peak = p;
+  }
+  for (int b = 0; b < 400; b++) hf_snd_render_for_test(buf, 512);
+
+  hf_snd_play_at(HF_SND_EXPLOSION_BIG, 1200.0f, 0.0f, 0.0f, 0.0f);
+  float far_peak = 0.0f;
+  for (int b = 0; b < 4; b++) {
+    const float p = hf_snd_render_for_test(buf, 512);
+    if (p > far_peak) far_peak = p;
+  }
+  for (int b = 0; b < 400; b++) hf_snd_render_for_test(buf, 512);
+  check(near_peak > far_peak * 2.0f, "sound: a distant explosion is quieter than a near one");
+  check(far_peak > 0.0f, "sound: but it is still audible");
+
+  // Beyond earshot nothing is even claimed, so the voice pool is not spent on
+  // events the player cannot hear.
+  hf_snd_play_at(HF_SND_EXPLOSION_BIG, 40000.0f, 0.0f, 0.0f, 0.0f);
+  const float beyond = hf_snd_render_for_test(buf, 512);
+  check(beyond == 0.0f, "sound: something far beyond earshot is not played at all");
+
+  hf_snd_shutdown();
+}
+
+// The run's reward loop: every boss killed makes the player's hull one class
+// larger. Worth its own test because it is the one thing in the run that
+// cannot be re-derived from the numbers afterwards.
+static void test_ship_growth(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 6, "idle", NULL)) {
+    check(false, "growth: the run starts");
+    return;
+  }
+  b.spawn_enabled = false;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    if (b.enemies.items[i].ship.design) hf_ship_detach(&b.enemies.items[i].ship);
+    memset(&b.enemies.items[i], 0, sizeof b.enemies.items[i]);
+  }
+  b.enemies.live = 0;
+
+  check(b.player_design.size == HF_SIZE_FIGHTER, "growth: the run starts in the smallest hull");
+
+  // Three rungs in the first level, and the fourth at the end of the second.
+  const hf_size_class want[4] = {HF_SIZE_FRIGATE, HF_SIZE_DESTROYER, HF_SIZE_CRUISER, HF_SIZE_CAPITAL};
+  bool climbed = true, kept_weapons = true;
+  int mods_before = b.player_design.n_mods;
+
+  for (int step = 0; step < 4; step++) {
+    const int weapons_before = b.n_weapons;
+    hf_battle_grow_player(&b, g->ren);
+    if (b.player_design.size != want[step]) climbed = false;
+    if (b.n_weapons != weapons_before) kept_weapons = false;
+    // A bigger hull has to actually be bigger, or the reward is cosmetic.
+    if (b.player_design.n_mods <= mods_before) climbed = false;
+    mods_before = b.player_design.n_mods;
+    // The new ship arrives whole: it is a prize, not a repair.
+    if (b.player.n_alive != b.player_design.n_mods) climbed = false;
+  }
+  check(climbed, "growth: each step is one class up, with more modules than the last");
+  check(kept_weapons, "growth: the weapon fit survives the rebuild");
+  check(b.player_design.size == HF_SIZE_CAPITAL, "growth: four steps reach the capital hull");
+
+  // And it stops there.
+  const int mods_at_top = b.player_design.n_mods;
+  hf_battle_grow_player(&b, g->ren);
+  check(b.player_design.n_mods == mods_at_top && b.player_design.size == HF_SIZE_CAPITAL,
+        "growth: there is nothing above a capital");
+  printf("      (four steps of growth end at %d modules)\n", mods_at_top);
+  hf_battle_free(&b, g->ren);
+}
+
+// Selftest cases for the drop loop: rarity, luck, chests and evolution.
+
+static void test_rarity_and_luck(void) {
+  // The tiers have to thin out, or "legendary" means nothing.
+  bool thinning = true;
+  for (int i = 1; i < HF_RARITY_COUNT; i++) {
+    if (hf_rarity_weight((hf_rarity)i) >= hf_rarity_weight((hf_rarity)(i - 1))) thinning = false;
+  }
+  check(thinning, "rarity: each tier is rarer than the one below it");
+
+  // Every base weapon declares a tier in range, and every evolved one exists.
+  bool tiers_ok = true, recipes_ok = true;
+  int with_recipe = 0;
+  for (int i = 0; i < HF_WPN_BASE_COUNT; i++) {
+    if (HF_WEAPONS[i].rarity >= HF_RARITY_COUNT) tiers_ok = false;
+    const uint8_t evo = hf_weapon_evolution_of((uint8_t)i);
+    if (evo < HF_WPN_COUNT) {
+      with_recipe++;
+      if (!hf_weapon_is_evolved(evo)) recipes_ok = false;
+      const uint8_t pas = hf_weapon_evolution_passive((uint8_t)i);
+      if (pas == HF_EVOLVE_NONE || pas >= HF_PAS_COUNT) recipes_ok = false;
+    }
+  }
+  check(tiers_ok, "rarity: every base weapon has a tier");
+  check(with_recipe == HF_WPN_BASE_COUNT && recipes_ok,
+        "rarity: every base weapon evolves into a real evolved weapon via a real passive");
+
+  // Evolved weapons do not evolve again.
+  bool terminal = true;
+  for (int i = HF_WPN_BASE_COUNT; i < HF_WPN_COUNT; i++) {
+    if (hf_weapon_evolution_of((uint8_t)i) < HF_WPN_COUNT) terminal = false;
+  }
+  check(terminal, "rarity: an evolved weapon is the end of the line");
+
+  // Luck has to move the distribution, or it is a stat with no effect. This is
+  // the assertion that keeps the stat honest through any future retune.
+  hf_rng rng;
+  int common_none = 0, common_full = 0, legendary_none = 0, legendary_full = 0;
+  const int N = 20000;
+  for (int pass = 0; pass < 2; pass++) {
+    const float luck = pass == 0 ? 0.0f : 0.425f; // five ranks
+    hf_rng_seed(&rng, 4242, 7);
+    hf_weapon dummy[1];
+    hf_weapon_init(&dummy[0], HF_WPN_AUTOCANNON);
+    uint8_t passives[HF_PAS_COUNT];
+    memset(passives, 0, sizeof passives);
+
+    for (int i = 0; i < N; i++) {
+      hf_chest_loot loot;
+      hf_chest_roll(&loot, &rng, dummy, 1, NULL, passives, 1, luck);
+      for (int k = 0; k < loot.n; k++) {
+        if (loot.items[k].kind != HF_CARD_WEAPON_NEW) continue;
+        const hf_rarity r = hf_weapon_rarity(loot.items[k].id);
+        if (r == HF_RARITY_COMMON) {
+          if (pass == 0) common_none++;
+          else common_full++;
+        }
+        if (r == HF_RARITY_LEGENDARY) {
+          if (pass == 0) legendary_none++;
+          else legendary_full++;
+        }
+      }
+    }
+  }
+  check(common_full < common_none, "luck: the bottom tier gets rarer with luck");
+  check(legendary_full > legendary_none, "luck: the top tier gets commoner with luck");
+  printf("      (per %d chests: common %d -> %d, legendary %d -> %d)\n", N, common_none, common_full,
+         legendary_none, legendary_full);
+}
+
+static void test_evolution(void) {
+  uint8_t passives[HF_PAS_COUNT];
+  memset(passives, 0, sizeof passives);
+
+  const uint8_t wid = HF_WPN_AUTOCANNON;
+  const uint8_t wants = hf_weapon_evolution_passive(wid);
+  check(wants < HF_PAS_COUNT, "evolution: the autocannon names a partner passive");
+
+  // Not ready at anything less than both maximums. This is what makes a build
+  // a plan rather than an accumulation.
+  check(!hf_weapon_evolution_ready(wid, HF_WEAPON_MAX_LEVEL - 1, passives),
+        "evolution: a weapon below maximum does not evolve");
+  check(!hf_weapon_evolution_ready(wid, HF_WEAPON_MAX_LEVEL, passives),
+        "evolution: a weapon whose passive is untaken does not evolve");
+
+  passives[wants] = 4;
+  check(!hf_weapon_evolution_ready(wid, HF_WEAPON_MAX_LEVEL, passives),
+        "evolution: a passive one rank short does not evolve");
+
+  passives[wants] = 5;
+  check(hf_weapon_evolution_ready(wid, HF_WEAPON_MAX_LEVEL, passives),
+        "evolution: maximum weapon plus maximum passive is ready");
+
+  // And a chest that finds a ready recipe reports it as the jackpot, in place
+  // of one of its rolls.
+  hf_rng rng;
+  hf_rng_seed(&rng, 11, 3);
+  hf_weapon weapons[HF_WEAPON_SLOTS];
+  hf_weapon_init(&weapons[0], (hf_weapon_id)wid);
+  weapons[0].level = HF_WEAPON_MAX_LEVEL;
+
+  hf_chest_loot loot;
+  hf_chest_roll(&loot, &rng, weapons, 1, NULL, passives, 3, 0.0f);
+  check(loot.evolved, "evolution: a chest notices a ready recipe");
+  check(loot.evolved_from == wid, "evolution: it names the weapon that changed");
+  check(loot.evolved_to == hf_weapon_evolution_of(wid), "evolution: and what it became");
+  check(loot.evolved_slot == 0, "evolution: it happens in the slot the weapon already occupies");
+  check(hf_weapon_is_evolved(loot.evolved_to), "evolution: the result is an evolved weapon");
+  printf("      (%s -> %s)\n", HF_WEAPONS[loot.evolved_from].name, HF_WEAPONS[loot.evolved_to].name);
+}
+
+// The whole screen, driven through the run rather than by hand: a chest has to
+// open, reveal, and actually change the ship.
+static void test_chest_screen(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 5, "idle", NULL)) {
+    check(false, "chest: the run starts");
+    return;
+  }
+  b.spawn_enabled = false;
+
+  const int weapons_before = b.n_weapons;
+  hf_chest_drop(&b.chests, &b.rng, b.player.x + 8.0f, b.player.y, 3);
+  check(b.chests.live == 1, "chest: one lands on the field");
+
+  // One tick picks it up and opens the screen; the world should stop.
+  hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.opening, "chest: walking onto one opens it");
+  check(b.chests.live == 0, "chest: it is consumed on opening, not on confirmation");
+
+  // The clock has to stand still for exactly as long as the screen is up.
+  // Asserting a fixed number of ticks instead was how this test broke the
+  // moment the headless reveal was sped up: it was measuring the length of the
+  // animation rather than whether the world was paused.
+  const float t_before = b.run_time;
+  int shown_for = 0;
+  while (b.opening && shown_for < 600) {
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    shown_for++;
+  }
+  check(shown_for > 0, "chest: the reveal is on screen for a while");
+  check(b.run_time == t_before, "chest: the run clock stops while the reveal is on screen");
+
+  // Run the reveal out. Two items at under a second each, plus the spin.
+  for (int i = 0; i < 400 && !b.open_done; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.open_done, "chest: the reveal finishes on its own");
+
+  // The loot has to have reached the ship, one way or another.
+  const bool changed = b.n_weapons != weapons_before ||
+                       b.passives[0] + b.passives[1] + b.passives[2] + b.passives[3] + b.passives[4] +
+                               b.passives[5] + b.passives[6] + b.passives[7] + b.passives[8] >
+                           0 ||
+                       b.weapons[0].level > 1;
+  check(changed, "chest: opening one changes the ship");
+
+  // And closing it gives the world back.
+  b.interactive = true;
+  hf_battle_confirm_chest(&b, 0);
+  check(!b.opening, "chest: it closes when confirmed");
+  hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.run_time > t_before, "chest: the clock starts again afterwards");
+  hf_battle_free(&b, g->ren);
+}
+
+// The material is what decides whether a hit throws sparks or blood, so the
+// whole flesh-and-blood feature rests on one byte being set correctly at
+// generation time. It was not, for a while, and the symptom was simply that
+// nothing red ever appeared.
+static void test_material(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 17, 0xf1);
+
+  bool living_ok = true, built_ok = true;
+  for (int f = 0; f < HF_FACTION_COUNT; f++) {
+    hf_ship_design d;
+    if (!hf_ship_generate(&d, g->ren, &rng, (hf_faction)f, HF_SIZE_FRIGATE)) continue;
+    const bool want_flesh = hf_faction_is_living((hf_faction)f);
+    if (want_flesh && d.material != HF_MAT_FLESH) living_ok = false;
+    if (!want_flesh && d.material != HF_MAT_METAL) built_ok = false;
+    hf_ship_design_free(&d);
+  }
+  check(living_ok, "material: a living faction generates a flesh hull");
+  check(built_ok, "material: every other faction generates a metal hull");
+
+  // The module kinds are shared, so a living hull still has engines and a
+  // reactor; only the material differs. If this ever stops being true the
+  // destruction model would need a second code path.
+  hf_ship_design d;
+  if (hf_ship_generate(&d, g->ren, &rng, HF_FACTION_SWARM, HF_SIZE_FRIGATE)) {
+    int engines = 0, cores = 0, weapons = 0;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (d.mods[i].kind == HF_CELL_ENGINE) engines++;
+      if (d.mods[i].flags & HF_MODF_CORE) cores++;
+      if (d.mods[i].kind == HF_CELL_WEAPON) weapons++;
+    }
+    check(engines > 0 && cores > 0 && weapons > 0,
+          "material: a living hull has the same kinds of module as a built one");
+    printf("      (living frigate: %d modules, %d engines, %d cores, %d weapons, material %s)\n", d.n_mods,
+           engines, cores, weapons, d.material == HF_MAT_FLESH ? "flesh" : "metal");
+    hf_ship_design_free(&d);
+  }
+}
+
+// The shield is the only pool that comes back, so its rules decide whether a
+// run is a war of attrition or a countdown. Each of them is asserted here
+// because they are all invisible in a screenshot.
+static void test_shields(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 3, 0x5e);
+  hf_ship_design d;
+  if (!hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_FRIGATE)) {
+    check(false, "shield: a test hull is generated");
+    return;
+  }
+
+  hf_ship s;
+  hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+  check(s.shield_state == HF_SHIELD_UP, "shield: a fresh hull starts with it up");
+  check(hf_ship_shield_visible(&s), "shield: and the bubble is drawn");
+
+  // A hit that does not empty it: stressed, and regeneration pushed back.
+  const float full = s.shield;
+  hf_ship_damage(&s, g->ren, 0.0f, 0.0f, full * 0.4f, 1.0f, 0.0f, &rng, HF_PEN_HEAVY);
+  check(s.shield < full, "shield: a hit takes shield first");
+  check(s.shield_state == HF_SHIELD_STRESSED, "shield: a hit leaves it stressed");
+  check(s.shield_delay > 0.0f, "shield: and stops it regenerating for a while");
+  check(s.shield_hit > 0.0f, "shield: and flashes the bubble");
+
+  // While the delay runs, nothing comes back.
+  const float just_hit = s.shield;
+  for (int i = 0; i < (int)(HF_SHIELD_REGEN_DELAY * HF_TICK_HZ) - 2; i++) {
+    hf_ship_tick_shield(&s, HF_TICK_DT, 40.0f);
+  }
+  check(s.shield == just_hit, "shield: it does not regenerate while the emitter is settling");
+
+  // Once it elapses, it does.
+  for (int i = 0; i < 60; i++) hf_ship_tick_shield(&s, HF_TICK_DT, 40.0f);
+  check(s.shield > just_hit, "shield: and it does once the delay is up");
+
+  // Emptying it outright is a different, worse thing.
+  hf_ship_damage(&s, g->ren, 0.0f, 0.0f, s.shield + 50.0f, 1.0f, 0.0f, &rng, HF_PEN_HEAVY);
+  check(s.shield <= 0.0f, "shield: enough damage empties it");
+  check(s.shield_state == HF_SHIELD_BROKEN, "shield: and breaks it outright");
+  check(s.shield_break > 0.0f, "shield: which throws a visible ring");
+  check(s.shield_delay > HF_SHIELD_REGEN_DELAY, "shield: a break takes longer to recover than a hit");
+  // Still visible while broken: the player has to be able to see it coming
+  // back, or the bar is the only clue and it is in the corner.
+  check(hf_ship_shield_visible(&s), "shield: a broken shield stays on screen while it reforms");
+
+  // And it does come back.
+  int guard = 0;
+  while (s.shield < s.shield_max && guard++ < 60 * HF_TICK_HZ) {
+    hf_ship_tick_shield(&s, HF_TICK_DT, 40.0f);
+  }
+  check(s.shield >= s.shield_max - 0.5f, "shield: it comes back to full");
+  check(s.shield_state == HF_SHIELD_UP, "shield: and returns to the up state");
+
+  hf_ship_detach(&s);
+  hf_ship_design_free(&d);
+}
+
+// Shockwaves are the one effect with consequences, so they get tested for the
+// consequences rather than for the ring.
+static void test_shockwaves(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 8, "idle", NULL)) {
+    check(false, "shock: the run starts");
+    return;
+  }
+
+  // A hull parked just outside the front's path, and one behind it.
+  hf_enemy *far = stage_duel(&b, g->ren, 500.0f, HF_SIZE_FIGHTER);
+  if (!far) {
+    check(false, "shock: a target can be staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  far->ship.vx = far->ship.vy = 0.0f;
+  const float far_x0 = far->ship.x, far_y0 = far->ship.y;
+
+  // The slot index, not the address: 120 ticks of simulation can kill the
+  // hull in that slot, and a pointer into the enemy pool then points at
+  // whatever claimed it next. Everything this test asserts on afterwards is
+  // either snapshotted here or re-read through the index with a liveness
+  // check.
+  const int far_idx = (int)(far - b.enemies.items);
+  const int staged_mods = far->ship.design->n_mods;
+  uint8_t staged_hp[HF_MOD_MAX];
+  memcpy(staged_hp, far->ship.hp, sizeof staged_hp);
+  // No shield and no armour on the staged hull: the pools soak a 25-damage
+  // front at that range entirely, and this test is about what the front does
+  // to a hull, not about what a shield does.
+  far->ship.shield = far->ship.armor = 0.0f;
+  // And the player's guns are switched off: what is being measured is the
+  // front, and a target that is also being shot for two seconds measures both
+  // at once.
+  b.n_weapons = 0;
+
+  // A round in flight between the player and the target: the front should
+  // sweep it away.
+  hf_proj proto;
+  memset(&proto, 0, sizeof proto);
+  proto.x = b.player.x + 120.0f;
+  proto.y = b.player.y;
+  proto.vx = 0.0f;
+  proto.vy = 0.0f;
+  proto.life = 30.0f;
+  proto.damage = 0.0f;
+  proto.from_player = 1;
+  proto.kind = HF_PROJ_BULLET;
+  hf_proj *live = hf_proj_spawn(&b.shots, &proto);
+  check(live != NULL, "shock: a round can be put in the air");
+
+  // Nothing large has died yet.
+  bool none_yet = true;
+  for (int i = 0; i < HF_SHOCK_MAX; i++) {
+    if (b.shocks[i].alive) none_yet = false;
+  }
+  check(none_yet, "shock: nothing is raised before anything large dies");
+
+  // Raise one at the player, big enough to reach the target.
+  hf_battle_raise_shockwave(&b, b.player.x, b.player.y, 700.0f, 25.0f, false);
+
+  bool swept_the_round = false;
+  for (int i = 0; i < 120; i++) {
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    if (live && !live->alive) swept_the_round = true;
+    if (i % 10 == 0) {
+    }
+  }
+
+  check(swept_the_round, "shock: the front sweeps incoming fire out of the air");
+
+  const hf_enemy *still = &b.enemies.items[far_idx];
+  const bool same_hull = still->alive && still->ship.design && still->ship.design->n_mods == staged_mods;
+  check(same_hull, "shock: the hull that was staged is still on the field");
+  if (same_hull) {
+    // The hull it passed over should have been shoved away from the centre.
+    const float dx = still->ship.x - far_x0, dy = still->ship.y - far_y0;
+    const float travelled = sqrtf(dx * dx + dy * dy);
+    check(travelled > 5.0f, "shock: the front shoves a hull it passes over");
+
+    // And it should have been hurt, once per front rather than once per tick.
+    // Measured in hit points rather than in kills: a 25-damage front at that
+    // range does not necessarily take a module off, and an assertion that it
+    // must would be asserting the wrong thing.
+    int lost_hp = 0;
+    for (int i = 0; i < staged_mods; i++) {
+      if (!still->ship.alive[i]) continue;
+      if (still->ship.hp[i] < staged_hp[i]) lost_hp++;
+    }
+    check(lost_hp >= 1, "shock: the front damages the hull it passes over");
+    check(staged_mods - still->ship.n_alive < 20, "shock: a hull is struck once by a front, not every tick");
+  }
+
+  // Small things dying do not move the battlefield.
+  hf_battle_free(&b, g->ren);
+
+  hf_battle c;
+  if (!hf_battle_init(&c, g->ren, 9, "idle", NULL)) {
+    check(false, "shock: the second run starts");
+    return;
+  }
+  int raised = 0;
+  // HF_SHOCK_MAX, not HF_ENEMY_MAX: copying the bound from the loop above read
+  // five hundred entries past the end of a sixteen-entry array.
+  for (int i = 0; i < HF_SHOCK_MAX; i++) {
+    if (c.shocks[i].alive) raised++;
+  }
+  check(raised == 0, "shock: a fresh run has no fronts in it");
+  hf_battle_free(&c, g->ren);
+}
+
+// Archetypes are what stop a faction's ships all being the same ship. The
+// tests are about that claim and about the constraint that keeps the
+// destruction model safe: architecture is decoration, never structure.
+static void test_archetypes(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 77, 0xa7c);
+
+  bool in_range = true, living_plain = true;
+  int seen[HF_FACTION_COUNT][HF_HULL_ARCHETYPE_COUNT];
+  memset(seen, 0, sizeof seen);
+
+  const int samples = 40;
+  for (int f = 0; f < HF_FACTION_COUNT; f++) {
+    for (int k = 0; k < samples; k++) {
+      hf_ship_design d;
+      if (!hf_ship_generate(&d, g->ren, &rng, (hf_faction)f, HF_SIZE_FRIGATE)) {
+        check(false, "archetypes: a hull is generated");
+        return;
+      }
+      if (d.archetype >= HF_HULL_ARCHETYPE_COUNT) in_range = false;
+      else seen[f][d.archetype]++;
+
+      // A grown thing has no architecture. If one ever rolls a tower, the
+      // organic faction has stopped being organic.
+      if (hf_faction_is_living((hf_faction)f) && d.archetype != HF_HULL_MONO) living_plain = false;
+      hf_ship_design_free(&d);
+    }
+  }
+  check(in_range, "archetypes: every roll lands on a real archetype");
+  check(living_plain, "archetypes: a living faction builds nothing, it grows");
+
+  // The point of the whole feature: a faction is not one shape.
+  int widest = 0;
+  for (int f = 0; f < HF_FACTION_COUNT; f++) {
+    int n = 0;
+    for (int a = 0; a < HF_HULL_ARCHETYPE_COUNT; a++) {
+      if (seen[f][a] > 0) n++;
+    }
+    if (n > widest) widest = n;
+  }
+  check(widest >= 3, "archetypes: a faction produces several distinct shapes");
+  printf("      (over %d hulls each: pirate %d shapes, hegemony %d, tri %d, ludd %d, remnant %d, swarm %d)\n",
+         samples,
+         (seen[HF_FACTION_PIRATE][0] > 0) + (seen[HF_FACTION_PIRATE][1] > 0) + (seen[HF_FACTION_PIRATE][2] > 0) +
+             (seen[HF_FACTION_PIRATE][3] > 0) + (seen[HF_FACTION_PIRATE][4] > 0) + (seen[HF_FACTION_PIRATE][5] > 0),
+         (seen[HF_FACTION_HEGEMONY][0] > 0) + (seen[HF_FACTION_HEGEMONY][1] > 0) + (seen[HF_FACTION_HEGEMONY][2] > 0) +
+             (seen[HF_FACTION_HEGEMONY][3] > 0) + (seen[HF_FACTION_HEGEMONY][4] > 0) + (seen[HF_FACTION_HEGEMONY][5] > 0),
+         (seen[HF_FACTION_TRI][0] > 0) + (seen[HF_FACTION_TRI][1] > 0) + (seen[HF_FACTION_TRI][2] > 0) +
+             (seen[HF_FACTION_TRI][3] > 0) + (seen[HF_FACTION_TRI][4] > 0) + (seen[HF_FACTION_TRI][5] > 0),
+         (seen[HF_FACTION_LUDD][0] > 0) + (seen[HF_FACTION_LUDD][1] > 0) + (seen[HF_FACTION_LUDD][2] > 0) +
+             (seen[HF_FACTION_LUDD][3] > 0) + (seen[HF_FACTION_LUDD][4] > 0) + (seen[HF_FACTION_LUDD][5] > 0),
+         (seen[HF_FACTION_REMNANT][0] > 0) + (seen[HF_FACTION_REMNANT][1] > 0) + (seen[HF_FACTION_REMNANT][2] > 0) +
+             (seen[HF_FACTION_REMNANT][3] > 0) + (seen[HF_FACTION_REMNANT][4] > 0) + (seen[HF_FACTION_REMNANT][5] > 0),
+         (seen[HF_FACTION_SWARM][0] > 0) + (seen[HF_FACTION_SWARM][1] > 0) + (seen[HF_FACTION_SWARM][2] > 0) +
+             (seen[HF_FACTION_SWARM][3] > 0) + (seen[HF_FACTION_SWARM][4] > 0) + (seen[HF_FACTION_SWARM][5] > 0));
+
+  // And the constraint that matters most: the structure is untouched by any of
+  // it, because every archetype is drawn over the grid rather than replacing
+  // it. If this ever fails, the destruction model needs a second code path and
+  // the whole design of the generator is wrong.
+  bool same_structure = true;
+  {
+    hf_rng a, b;
+    hf_rng_seed(&a, 5, 1);
+    hf_rng_seed(&b, 5, 1);
+    hf_ship_design x, y;
+    if (hf_ship_generate(&x, g->ren, &a, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER) &&
+        hf_ship_generate(&y, g->ren, &b, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER)) {
+      if (x.n_mods != y.n_mods || x.gw != y.gw || x.gh != y.gh) same_structure = false;
+      for (int i = 0; i < x.n_mods && same_structure; i++) {
+        if (x.mods[i].kind != y.mods[i].kind || x.mods[i].hp_max != y.mods[i].hp_max) same_structure = false;
+      }
+      hf_ship_design_free(&x);
+      hf_ship_design_free(&y);
+    }
+  }
+  check(same_structure, "archetypes: the same seed still builds the same module grid");
+}
+
+// The nine named hulls.
+//
+// Four claims, and each of them is one the feature would be worthless without:
+// they exist and are structurally real ships, they are the same ship every
+// time, they are distinct from each other, and their durability is still the
+// durability of their class rather than a side effect of how wide they were
+// drawn.
+static void test_named_hulls(hf_gfx *g) {
+  bool all_built = true, all_named = true, all_structured = true, distinct = true, big_enough = true;
+  long hp_total[HF_NAMED_MAX];
+  int mods[HF_NAMED_MAX];
+  float gwgh[HF_NAMED_MAX];
+
+  for (int i = 0; i < HF_NAMED_HULLS_N && i < HF_NAMED_MAX; i++) {
+    hf_ship_design d;
+    if (!hf_named_hull_generate(&d, g->ren, i)) {
+      all_built = false;
+      continue;
+    }
+    const hf_named_hull *spec = &HF_NAMED_HULLS[i];
+    if (!d.name || !d.class_line || strcmp(d.name, spec->name) != 0 || d.named != i) all_named = false;
+    if (d.name && (d.name[0] == '\0' || d.class_line[0] == '\0')) all_named = false;
+    if (d.size < HF_SIZE_DESTROYER) big_enough = false;
+
+    int cores = 0, engines = 0, guns = 0;
+    long hp = 0;
+    for (int m = 0; m < d.n_mods; m++) {
+      if (d.mods[m].flags & HF_MODF_CORE) cores++;
+      if (d.mods[m].kind == HF_CELL_ENGINE) engines++;
+      if (d.mods[m].kind == HF_CELL_WEAPON) guns++;
+      hp += d.mods[m].hp_max;
+    }
+    // The module table has to hold the whole grid, or part of the hull is
+    // drawn but cannot be shot off, which is the one failure this project
+    // cannot ship with.
+    if (d.n_mods < 20 || d.n_mods >= HF_MOD_MAX || cores < 2 || engines < 1 || guns < 3) all_structured = false;
+    hp_total[i] = hp;
+    mods[i] = d.n_mods;
+
+    // Distinct silhouettes: no two named hulls may share a grid and a profile,
+    // because two names for one shape is a name that means nothing.
+    for (int k = 0; k < i; k++) {
+      hf_ship_design o;
+      if (!hf_named_hull_generate(&o, g->ren, k)) continue;
+      bool same = (o.gw == d.gw && o.gh == d.gh);
+      for (int j = 0; j < d.gh && same; j++) {
+        if (fabsf(o.halfw[j] - d.halfw[j]) > 0.01f || fabsf(o.halfw_base[j] - d.halfw_base[j]) > 0.01f) same = false;
+      }
+      if (same && o.mark == d.mark && o.archetype == d.archetype) distinct = false;
+      hf_ship_design_free(&o);
+    }
+    gwgh[i] = (float)d.gw * 1000.0f + (float)d.gh;
+    hf_ship_design_free(&d);
+  }
+
+  check(all_built, "named hulls: every one builds");
+  check(all_named, "named hulls: every one carries its own name and type line");
+  check(all_structured, "named hulls: each has a core, engines, guns and a grid the table can hold");
+  check(distinct, "named hulls: no two of them are the same ship");
+  check(big_enough, "named hulls: every one is a destroyer or larger");
+
+  // No RNG at all: two builds of the same index have to agree module for
+  // module. This is the claim that a named ship is the same ship in every run,
+  // and it is checked rather than assumed because the whole feature is that a
+  // player recognises it.
+  {
+    hf_ship_design a, b;
+    bool identical = false;
+    if (hf_named_hull_generate(&a, g->ren, 2) && hf_named_hull_generate(&b, g->ren, 2)) {
+      identical = (a.n_mods == b.n_mods && a.gw == b.gw && a.gh == b.gh && a.seed == b.seed);
+      for (int m = 0; m < a.n_mods && identical; m++) {
+        if (a.mods[m].kind != b.mods[m].kind || a.mods[m].hp_max != b.mods[m].hp_max ||
+            a.mods[m].gx != b.mods[m].gx || a.mods[m].gy != b.mods[m].gy)
+          identical = false;
+      }
+      hf_ship_design_free(&a);
+      hf_ship_design_free(&b);
+    }
+    check(identical, "named hulls: the same ship every time, with no random stream involved");
+  }
+
+  // Durability sits on the class, not on the drawing.
+  //
+  // A drafted hull fills its grid and a rolled one does not, so the same grid
+  // size gives a named hull two to three times the modules. The table
+  // therefore authors a total rather than a multiplier, and this is the check
+  // that the totals landed where they were aimed: measured against freshly
+  // rolled hulls of the same faction and class, not against a constant that
+  // could drift away from the generator.
+  {
+    bool in_band = true;
+    hf_rng rng;
+    hf_rng_seed(&rng, 99, 0x11a5);
+    for (int i = 0; i < HF_NAMED_HULLS_N && i < HF_NAMED_MAX; i++) {
+      const hf_named_hull *spec = &HF_NAMED_HULLS[i];
+      if (hp_total[i] <= 0) continue;
+      long sum = 0;
+      int n = 0;
+      for (int k = 0; k < 12; k++) {
+        hf_ship_design d;
+        if (!hf_ship_generate(&d, g->ren, &rng, (hf_faction)spec->faction, (hf_size_class)spec->size)) continue;
+        for (int m = 0; m < d.n_mods; m++) sum += d.mods[m].hp_max;
+        n++;
+        hf_ship_design_free(&d);
+      }
+      if (n == 0) continue;
+      const float ratio = (float)hp_total[i] / ((float)sum / (float)n);
+      if (ratio < 0.60f || ratio > 1.70f) {
+        in_band = false;
+        printf("      (%s: %ld hp against %.0f for a rolled hull of its class, x%.2f)\n", spec->name, hp_total[i],
+               (double)((float)sum / (float)n), (double)ratio);
+      }
+    }
+    check(in_band, "named hulls: each is within a step of a rolled hull's durability for its class");
+  }
+
+  // And the destruction model still works on them, which is the constraint
+  // every art decision in this file is subordinate to.
+  {
+    hf_ship_design d;
+    if (hf_named_hull_generate(&d, g->ren, 2)) {
+      hf_ship s;
+      hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+      int kills = 0;
+      const long long v = chew_measured_void(g, &s, d.n_mods / 6, &kills);
+      const float cells = (kills > 0) ? (float)v / ((float)kills * (float)(HF_PX_PER_CELL * HF_PX_PER_CELL)) : 0.0f;
+      check(kills > 0 && cells > 0.30f && cells < 1.60f,
+            "named hulls: a destroyed module on a named hull opens about a cell");
+      printf("      (%s: %d modules, %ld hp, %d killed -> %.2f cells each)\n", d.name, d.n_mods, hp_total[2], kills,
+             (double)cells);
+      hf_ship_detach(&s);
+      hf_ship_design_free(&d);
+    }
+  }
+
+  // The roster has to point at real ships, and at four different ones.
+  {
+    bool bosses_ok = (HF_BOSSES_N == 4);
+    for (int i = 0; i < HF_BOSSES_N; i++) {
+      const hf_named_hull *h = hf_boss_hull(i);
+      if (!h) bosses_ok = false;
+      else if (HF_BOSSES[i].named < 0 || HF_BOSSES[i].named >= HF_NAMED_HULLS_N) bosses_ok = false;
+      for (int k = 0; k < i; k++) {
+        if (HF_BOSSES[k].named == HF_BOSSES[i].named) bosses_ok = false;
+      }
+      if (h && h->elite) bosses_ok = false; // a boss hull should not also be rank and file
+    }
+    check(bosses_ok, "named hulls: the four bosses are four different named ships");
+  }
+
+  printf("      (over %d named hulls: %d to %d modules, %ld to %ld hit points, drawn by hand)\n", HF_NAMED_HULLS_N,
+         mods[0], mods[HF_NAMED_HULLS_N - 1], hp_total[0], hp_total[HF_NAMED_HULLS_N - 1]);
+  (void)gwgh;
+}
+
+// The recordings, checked as far as they can be without hearing them.
+//
+// What can be verified: the files exist where the loader looks, they decode,
+// they are not silence, and their lengths are plausible for what they are
+// used for. What cannot: whether they sound good. That judgement is the
+// user's, and this test is written so it does not pretend otherwise.
+static void test_sound_assets(void) {
+  int files = 0, silent = 0;
+  long frames = 0;
+  hf_snd_probe_assets(&files, &frames, &silent);
+
+  check(files > 0, "sound: the recorded assets are found and decode");
+  check(silent == 0, "sound: none of them decoded to silence");
+
+  if (files > 0) {
+    const double seconds = (double)frames / 22050.0;
+    check(seconds > 2.0 && seconds < 20.0, "sound: they add up to a plausible amount of audio");
+    printf("      (%d recordings, %ld frames, about %.1f seconds of audio)\n", files, frames, seconds);
+  }
+
+  // A weapon sound has to be more than one sine wave, or the "rich procedural
+  // synthesis" claim is one sine wave with a comment on top.
+  {
+    int distinct = 0;
+    float last_rms = -1.0f;
+    for (int id = HF_SND_SHOT_AUTOCANNON; id <= HF_SND_SHOT_DRONE; id++) {
+      hf_snd_play((hf_snd_id)id);
+      const float peak = hf_snd_render_for_test(NULL, 0);
+      (void)peak;
+      // Render a block and measure it: two sounds that measure identically are
+      // two names for one sound.
+      static float buf[512 * 2];
+      hf_snd_render_for_test(buf, 512);
+      float sum = 0.0f;
+      for (int i = 0; i < 512 * 2; i++) sum += buf[i] * buf[i];
+      const float rms = sqrtf(sum / (float)(512 * 2));
+      if (rms > 0.0f && fabsf(rms - last_rms) > 1e-4f) distinct++;
+      last_rms = rms;
+    }
+    check(distinct >= 10, "sound: every weapon has its own voice, not a shared tone");
+  }
+
+  // Every sound id still has a synthesiser voice behind it, so a build with no
+  // assets beside it plays something rather than nothing. This is the property
+  // that makes the recordings an upgrade instead of a dependency.
+  bool all_fall_back = true;
+  for (int id = 0; id < HF_SND_COUNT; id++) {
+    if (!hf_snd_has_fallback((hf_snd_id)id)) all_fall_back = false;
+  }
+  check(all_fall_back, "sound: every recorded sound still has a synthesised fallback");
+}
+
+static void test_rng(void) {
+  hf_rng a, b, c;
+  hf_rng_seed(&a, 12345, 1);
+  hf_rng_seed(&b, 12345, 1);
+  hf_rng_seed(&c, 12345, 2);
+
+  bool same = true, differs = false;
+  for (int i = 0; i < 4096; i++) {
+    const uint32_t x = hf_rng_u32(&a), y = hf_rng_u32(&b), z = hf_rng_u32(&c);
+    if (x != y) same = false;
+    if (x != z) differs = true;
+  }
+  check(same, "rng: same seed reproduces the same stream");
+  check(differs, "rng: a different sequence diverges");
+
+  // Bounds matter because debris spread and wave timing both depend on them.
+  hf_rng_seed(&a, 99, 7);
+  bool in_range = true;
+  double sum = 0.0;
+  for (int i = 0; i < 100000; i++) {
+    const float v = hf_rng_range(&a, -3.0f, 5.0f);
+    if (v < -3.0f || v >= 5.0f) in_range = false;
+    sum += v;
+  }
+  check(in_range, "rng: range stays within bounds");
+  const double mean = sum / 100000.0;
+  check(mean > 0.9 && mean < 1.1, "rng: range is uniform enough (mean near 1.0)");
+
+  hf_rng_seed(&a, 5, 5);
+  bool unit = true;
+  for (int i = 0; i < 20000; i++) {
+    const float v = hf_rng_f(&a);
+    if (v < 0.0f || v >= 1.0f) unit = false;
+  }
+  check(unit, "rng: float stays in [0,1)");
+}
+
+static void test_world_determinism(void) {
+  hf_world a, b, c;
+  hf_world_init(&a, 4242);
+  hf_world_init(&b, 4242);
+  hf_world_init(&c, 4243);
+
+  // Long enough to cross the periodic damage events many times.
+  for (int i = 0; i < 900; i++) {
+    hf_world_tick(&a);
+    hf_world_tick(&b);
+    hf_world_tick(&c);
+  }
+  check(hf_world_hash(&a) == hf_world_hash(&b), "world: 900 ticks from one seed are identical");
+  check(hf_world_hash(&a) != hf_world_hash(&c), "world: a different seed diverges");
+  check(a.tick == 900 && b.tick == 900, "world: tick counter advances exactly once per tick");
+}
+
+static void test_font(hf_gfx *g) {
+  // 5 columns of ink plus 1 of tracking, and no trailing tracking on the last
+  // glyph. If this drifts, every right-aligned HUD element drifts with it.
+  check(hf_text_width(g->font, "A") == 5, "font: single glyph is 5px wide at scale 1");
+  check(hf_text_width(g->font, "AB") == 11, "font: two glyphs are 11px wide at scale 1");
+  check(hf_text_width(g->font, "") == 0, "font: empty string measures zero");
+  check(hf_font_height(g->font) == HF_GLYPH_H, "font: height matches the glyph box");
+  check(g->font_big && hf_text_width(g->font_big, "A") == 10, "font: scale 2 doubles the metrics");
+}
+
+static void test_frame_output(hf_gfx *g) {
+  // Clearing to a known colour and reading it back proves the whole shot path:
+  // clear, render target, pixel readback, PNG encoding.
+  const SDL_FColor want = hf_rgb(17, 34, 51);
+  hf_gfx_begin(g, want);
+  hf_gfx_end(g);
+
+  SDL_Surface *shot = SDL_RenderReadPixels(g->ren, NULL);
+  if (!shot) {
+    check(false, "frame: backbuffer is readable");
+    return;
+  }
+  Uint8 r = 0, gg = 0, b = 0, a = 0;
+  const bool read_ok = pixel_at(shot, g->w / 2, g->h / 2, &r, &gg, &b, &a);
+  SDL_DestroySurface(shot);
+
+  const bool colour_ok = read_ok && r == 17 && gg == 34 && b == 51;
+  check(colour_ok, "frame: cleared colour survives the round trip");
+
+  const char *path = "/tmp/hulkfall-selftest.png";
+  remove(path);
+  const bool wrote = hf_gfx_screenshot(g, path);
+  check(wrote, "frame: screenshot writes a file");
+
+  // Verify it really is a PNG (signature and a terminating IEND chunk) rather
+  // than just a file with the right name. The final 12 bytes are a zero-length
+  // IEND chunk: 4 length bytes, then the type, then its CRC — so the type sits
+  // at offset 0 of the last 8 bytes read here.
+  FILE *f = fopen(path, "rb");
+  if (f) {
+    unsigned char head[8] = {0}, tail[8] = {0};
+    const size_t hn = fread(head, 1, 8, f);
+    fseek(f, -8, SEEK_END);
+    const size_t tn = fread(tail, 1, 8, f);
+    fclose(f);
+    static const unsigned char SIG[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    check(hn == 8 && memcmp(head, SIG, 8) == 0, "frame: file starts with the PNG signature");
+    check(tn == 8 && memcmp(tail, "IEND", 4) == 0, "frame: file ends with an IEND chunk");
+  } else {
+    check(false, "frame: screenshot file is readable");
+  }
+  remove(path);
+}
+
+// ── the GPU-damage spike ─────────────────────────────────────────────────────
+// The spike compares a shader's picture of a wrecked hull against the C
+// renderer's, so what needs testing is not the shader (it is not in this binary)
+// but the *inputs* it is handed. Three ways this experiment can quietly become
+// meaningless, and one that already did:
+//
+//   * the rake stops doing damage, both pictures come out identical, and every
+//     pixel matching reads as a triumph;
+//   * the alpha-bearing PNG writer is refactored onto the RGB one and a hull
+//     silently loses its silhouette;
+//   * the baked hash table drifts from the renderer's own hashes, which puts a
+//     different hole in every plate while still looking plausible. This one
+//     actually happened — the glow behind a bite hashes off its own stream and
+//     was missing from the table entirely.
+// How many pixels of a sprite are not transparent — that is, how much of the
+// hull is still there. The companion to sprite_diff, which says how much moved
+// and cannot say how much survived.
+static long long sprite_opaque(hf_gfx *g, const hf_sprite *s) {
+  if (!s) return -1;
+  SDL_Texture *prev = SDL_GetRenderTarget(g->ren);
+  SDL_SetRenderTarget(g->ren, s->tex);
+  SDL_Surface *raw = SDL_RenderReadPixels(g->ren, NULL);
+  SDL_SetRenderTarget(g->ren, prev);
+  if (!raw) return -1;
+  SDL_Surface *surf = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888);
+  SDL_DestroySurface(raw);
+  if (!surf) return -1;
+
+  long long n = 0;
+  for (int y = 0; y < surf->h; y++) {
+    const Uint32 *row = (const Uint32 *)((const uint8_t *)surf->pixels + (size_t)y * (size_t)surf->pitch);
+    for (int x = 0; x < surf->w; x++) {
+      if ((row[x] >> 24) != 0) n++;
+    }
+  }
+  SDL_DestroySurface(surf);
+  return n;
+}
+
+static void test_spike(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 4242, 0xd1);
+  hf_ship_design d;
+  if (!hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER)) {
+    check(false, "spike: a destroyer can be generated to export");
+    return;
+  }
+
+  // HF_WHITE_F is not white — it is (0.925, 0.941, 0.973), and every hull in
+  // the game is blitted through it. The shader used to hardcode the resulting
+  // (236, 240, 248) in two places, which is the kind of number that looks like
+  // a mistake and is not one: "correcting" it to 255 darkens nothing visibly
+  // and silently breaks the match with the C renderer. It is exported now, and
+  // this fails loudly if anyone makes it white.
+  check(HF_WHITE_F.r != 1.0f || HF_WHITE_F.g != 1.0f || HF_WHITE_F.b != 1.0f,
+        "spike: the blit tint is exported, not assumed to be white");
+
+  const int n_before = d.n_mods;
+  hf_ship s;
+  hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+  hf_spike_rake(&s, g, &d, &rng, HF_SPIKE_KEEP);
+  check(s.n_alive < n_before, "spike: the rake takes modules off the hull");
+  check(s.n_alive > 0 && !s.destroyed, "spike: and leaves a hull to compare against");
+
+  // The control picture has to differ from the clean one, or the comparison the
+  // whole spike rests on is between two identical images.
+  //
+  // Counting *opaque* pixels rather than differing ones, because differing
+  // pixels turned out to say nothing here: soot and cavities reach every part of
+  // a hull this badly hurt, so the count of changed pixels is the whole
+  // silhouette whatever the rake did. What distinguishes "a wreck" from "a hull
+  // that was deleted" is how much of it is still there.
+  const long long silhouette = sprite_opaque(g, d.sprite);
+  const long long remains = sprite_opaque(g, s.damaged);
+  check(silhouette > 0, "spike: the clean hull has pixels in it");
+  check(remains < silhouette, "spike: the rake ate into the silhouette");
+  check(remains * 2 > silhouette, "spike: but left most of the hull standing");
+
+  const long long diff = sprite_diff(g, d.sprite, s.damaged);
+  check(diff > silhouette / 4, "spike: and changed far more than a few pixels");
+
+  // The tiers have to be spread, not all-or-nothing: the shader's soot, bites
+  // and splits are gated on tier, so a hull that is entirely pristine or
+  // entirely critical exercises one branch out of four and would let a wrong
+  // shader pass.
+  int tiers[4] = {0}, marks = 0;
+  for (int i = 0; i < d.n_mods; i++) {
+    if (s.alive[i]) tiers[s.dmg_vis[i] >> 6]++;
+    if (s.dmg_marks[i]) marks++;
+  }
+  check(tiers[0] > 0 && tiers[1] + tiers[2] + tiers[3] > 0,
+        "spike: the exported hull has both pristine and damaged plates");
+  check(marks > 0, "spike: and modules that have been hit from a known direction");
+
+  // The hash table, against the renderer's own hashes rather than against
+  // itself. Each stream is sampled at one slot, which is enough to catch a
+  // wrong constant or a missing stream.
+  {
+    uint8_t slot[HF_SPIKE_HASH_SLOTS];
+    hf_spike_hash_slots(&d, 7, slot);
+    const uint32_t h_bite = hf_mod_hash(d.seed ^ 0x1b873593ULL, 7 * 29);
+    const uint32_t h_split = hf_mod_hash(d.seed ^ 0x9e3779b9ULL, 7 * 13);
+    const uint32_t h_scar = hf_mod_hash(d.seed, 7);
+
+    check(slot[HF_SPIKE_SLOT_BORE] == hf_mod_hash(d.seed ^ 0x51ed2701ULL, 7 * 31) % 256u,
+          "spike: hash slot 0 is the bore's first segment");
+    check(slot[HF_SPIKE_SLOT_BORE + 3] == hf_mod_hash(d.seed ^ 0x51ed2701ULL, 7 * 31 + 3) % 256u,
+          "spike: and slot 3 is its fourth — the index advances, not just the seed");
+    check(slot[HF_SPIKE_SLOT_BITE] == hf_mod_hash(h_bite, 5) % 256u,
+          "spike: the bite stream hashes the bite seed, not the design seed");
+    check(slot[HF_SPIKE_SLOT_SPLIT_A] == hf_mod_hash(h_split, 7) % 256u, "spike: the first split angle");
+    check(slot[HF_SPIKE_SLOT_BEND_A] == (hf_mod_hash(h_split, 7) >> 8) % 200u,
+          "spike: the split's wander comes from the high byte, not the low one");
+    check(slot[HF_SPIKE_SLOT_SPLIT_RIB] == hf_mod_hash(h_split, 991) % 256u, "spike: the rib angle");
+    check(slot[HF_SPIKE_SLOT_SOOT] == hf_mod_hash(0x7a11c0deu ^ h_scar, 3) % 256u, "spike: the soot lobes");
+    check(slot[HF_SPIKE_SLOT_SOOT2] == hf_mod_hash(0x7a11c0deu ^ (h_scar ^ 0x5bd1e995u), 3) % 256u,
+          "spike: the fresh-stain lobes are a different stream from the soot");
+    // The one that was missing. A bite's glow hashes off h_split, which no
+    // other slot uses, so nothing else in the table would notice its absence.
+    check(slot[HF_SPIKE_SLOT_HEAT] == hf_mod_hash(0x7a11c0deu ^ (h_split ^ 0x2545f491u), 3) % 256u,
+          "spike: the glow behind a bite is in the table at all");
+
+    // The raw word, little-endian. Two callers use it undiluted — the flesh
+    // scar's weeping jitter and the hit-direction fallback — and leaving it out
+    // was worth 94 pixels on a living hull and nothing at all on a metal one.
+    const uint32_t raw = (uint32_t)slot[HF_SPIKE_SLOT_SCAR] | ((uint32_t)slot[HF_SPIKE_SLOT_SCAR + 1] << 8) |
+                         ((uint32_t)slot[HF_SPIKE_SLOT_SCAR + 2] << 16) |
+                         ((uint32_t)slot[HF_SPIKE_SLOT_SCAR + 3] << 24);
+    check(raw == h_scar, "spike: the raw scar hash is baked, little-endian");
+    check((raw >> 5) % 3u == (h_scar >> 5) % 3u, "spike: so the weeping jitter can be computed from it");
+    check(raw % 628u == h_scar % 628u, "spike: and so can the no-direction fallback");
+  }
+
+  hf_ship_detach(&s);
+  hf_ship_design_free(&d);
+
+  // Which channel the module index lands in. The shader reads one channel and
+  // the documentation names one channel, and the two disagreed the first time:
+  // `row[x] = m + 1` into an ARGB8888 surface puts the value in blue on a
+  // little-endian machine, and nothing here would have noticed — the picture
+  // would simply have come out wrong in a way that looked like a shader bug.
+  {
+    hf_rng r2;
+    hf_rng_seed(&r2, 99, 0x77);
+    hf_ship_design d2;
+    if (hf_ship_generate(&d2, g->ren, &r2, HF_FACTION_SWARM, HF_SIZE_FRIGATE)) {
+      SDL_Surface *map = hf_spike_module_map(&d2);
+      if (map) {
+        SDL_Surface *m = SDL_ConvertSurface(map, SDL_PIXELFORMAT_ABGR8888);
+        SDL_DestroySurface(map);
+        if (m) {
+          int checked = 0;
+          bool red_ok = true, others_clean = true;
+          for (int y = 0; y < m->h && checked < 40; y += 7) {
+            const uint8_t *row = (const uint8_t *)m->pixels + (size_t)y * (size_t)m->pitch;
+            for (int x = 0; x < m->w && checked < 40; x += 5) {
+              const int want = hf_ship_module_at_pixel(&d2, x, y);
+              const uint8_t expect = (uint8_t)(want < 0 ? 0 : want + 1);
+              if (row[x * 4 + 0] != expect) red_ok = false;
+              if (row[x * 4 + 1] || row[x * 4 + 2] || row[x * 4 + 3]) others_clean = false;
+              checked++;
+            }
+          }
+          check(checked > 0 && red_ok, "spike: the module map holds the index in red, as documented");
+          check(others_clean, "spike: and keeps the other three channels clear");
+          SDL_DestroySurface(m);
+        } else {
+          check(false, "spike: the module map converts to a known layout");
+        }
+      } else {
+        check(false, "spike: the module map is built");
+      }
+      hf_ship_design_free(&d2);
+    } else {
+      check(false, "spike: a second hull can be generated for the map check");
+    }
+  }
+
+  // The RGBA writer. What it exists for is the alpha channel, and the failure it
+  // prevents is being quietly replaced by the RGB one: a hull blitted without
+  // its alpha is a rectangle, and nothing else in the suite would say so.
+  {
+    const char *path = "/tmp/hulkfall-selftest-rgba.png";
+    remove(path);
+    SDL_Surface *surf = SDL_CreateSurface(4, 3, SDL_PIXELFORMAT_ARGB8888);
+    if (surf) {
+      check(hf_png_save_rgba(path, surf), "spike: the RGBA writer writes a file");
+      FILE *f = fopen(path, "rb");
+      if (f) {
+        unsigned char hdr[33] = {0};
+        const size_t got = fread(hdr, 1, sizeof hdr, f);
+        fclose(f);
+        // Signature, IHDR length and type, then width, height, bit depth and
+        // colour type. Type 6 is truecolour with alpha; type 2 is the RGB
+        // writer, which is exactly the substitution this is watching for.
+        static const unsigned char SIG[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+        check(got == sizeof hdr && memcmp(hdr, SIG, 8) == 0, "spike: it is a PNG");
+        check(got == sizeof hdr && memcmp(hdr + 12, "IHDR", 4) == 0, "spike: with an IHDR first");
+        check(got == sizeof hdr && hdr[24] == 8, "spike: eight bits a channel");
+        check(got == sizeof hdr && hdr[25] == 6, "spike: and an alpha channel, not the RGB writer");
+      } else {
+        check(false, "spike: the RGBA file is readable");
+      }
+      SDL_DestroySurface(surf);
+    } else {
+      check(false, "spike: a surface can be made for the RGBA writer");
+    }
+    remove(path);
+  }
+}
+
+static void test_spread_patterns(hf_gfx *g) {
+  hf_ship *owner = NULL;
+  hf_ship_design hull;
+  hf_rng setup;
+  hf_rng_seed(&setup, 99, 0x5eed);
+  if (!hf_ship_generate(&hull, g->ren, &setup, HF_FACTION_HEGEMONY, HF_SIZE_FRIGATE)) {
+    check(false, "spread: a test hull is generated");
+    return;
+  }
+  static hf_ship ship;
+  memset(&ship, 0, sizeof ship);
+  hf_ship_attach(&ship, &hull, 0.0f, 0.0f, 0.0f);
+  owner = &ship;
+
+  // Fires one volley of `id` into an empty pool and returns how many rounds it
+  // left there, with their angles read against the aim line.
+  const float aim_x = owner->x + 300.0f, aim_y = owner->y;
+  float ang[64];
+  float dist[64];
+  float spd[64];
+  int n = 0;
+
+  hf_rng rng;
+  hf_rng_seed(&rng, 4242, 0x51);
+
+  // ── a cone is a fan ──
+  {
+    hf_proj_pool pool;
+    hf_proj_pool_init(&pool);
+    hf_weapon w;
+    hf_weapon_init(&w, HF_WPN_FLAK);
+    bool fired = false;
+    hf_weapon_try_fire(&w, &pool, owner, aim_x, aim_y, 0.0f, 0.0f, true, &rng, &fired);
+    n = 0;
+    for (int i = 0; i < HF_PROJ_MAX && n < 64; i++) {
+      const hf_proj *p = &pool.items[i];
+      if (!p->alive) continue;
+      ang[n] = atan2f(p->vy, p->vx);
+      dist[n] = sqrtf((p->x - owner->x) * (p->x - owner->x) + (p->y - owner->y) * (p->y - owner->y));
+      n++;
+    }
+    const int want = hf_weapon_pellets(&w);
+    check(fired && n == want, "spread: a shotgun volley is the size the table says");
+
+    // The pellets have to be a fan: sorted by bearing, spanning most of the
+    // cone, with nothing bunched in the middle. The bug this replaces applied
+    // the cone twice, which is exactly a bunching in the middle.
+    float lo = ang[0], hi = ang[0];
+    for (int i = 1; i < n; i++) {
+      if (ang[i] < lo) lo = ang[i];
+      if (ang[i] > hi) hi = ang[i];
+    }
+    const float span = hi - lo;
+    const float want_span = 2.0f * HF_WEAPONS[HF_WPN_FLAK].spread_rad;
+    check(span > want_span * 0.80f && span < want_span * 1.15f,
+          "spread: a cone fans its pellets across the whole declared angle");
+    int inversions = 0;
+    for (int i = 1; i < n; i++) {
+      if (ang[i] < ang[i - 1]) inversions++;
+    }
+    check(inversions <= 2, "spread: a cone deals its pellets in order rather than at random");
+    printf("      (flak fan: %d pellets over %.3f rad, declared %.3f)\n", n, (double)span, (double)want_span);
+  }
+
+  // ── a ring covers every bearing ──
+  {
+    hf_proj_pool pool;
+    hf_proj_pool_init(&pool);
+    hf_weapon w;
+    hf_weapon_init(&w, HF_WPN_EV_SWARM_POD);
+    bool fired = false;
+    hf_weapon_try_fire(&w, &pool, owner, aim_x, aim_y, 0.0f, 0.0f, true, &rng, &fired);
+    n = 0;
+    for (int i = 0; i < HF_PROJ_MAX && n < 64; i++) {
+      if (!pool.items[i].alive) continue;
+      ang[n] = atan2f(pool.items[i].vy, pool.items[i].vx);
+      n++;
+    }
+    // Sort, then measure the largest gap: a ring's gaps are all about equal
+    // and a cone's are not.
+    for (int i = 1; i < n; i++) {
+      for (int j = i; j > 0 && ang[j] < ang[j - 1]; j--) {
+        const float t = ang[j];
+        ang[j] = ang[j - 1];
+        ang[j - 1] = t;
+      }
+    }
+    float worst = 0.0f;
+    for (int i = 0; i < n; i++) {
+      float gap = ang[(i + 1) % n] - ang[i];
+      if (i == n - 1) gap += 6.2831853f;
+      if (gap > worst) worst = gap;
+    }
+    const float even = 6.2831853f / (float)n;
+    check(n > 4 && worst < even * 1.25f, "spread: a ring leaves no bearing uncovered");
+    printf("      (swarm pod ring: %d rounds, widest gap %.3f rad of %.3f even)\n", n, (double)worst, (double)even);
+  }
+
+  // ── a lance is a queue carrying one blow ──
+  {
+    hf_proj_pool pool;
+    hf_proj_pool_init(&pool);
+    hf_weapon w;
+    hf_weapon_init(&w, HF_WPN_RAILGUN);
+    bool fired = false;
+    hf_weapon_try_fire(&w, &pool, owner, aim_x, aim_y, 0.0f, 0.0f, true, &rng, &fired);
+    n = 0;
+    float total = 0.0f;
+    bool ordered = true, one_barrel = true;
+    float last = -1.0f;
+    for (int i = 0; i < HF_PROJ_MAX && n < 64; i++) {
+      const hf_proj *p = &pool.items[i];
+      if (!p->alive) continue;
+      dist[n] = sqrtf((p->x - owner->x) * (p->x - owner->x) + (p->y - owner->y) * (p->y - owner->y));
+      spd[n] = sqrtf(p->vx * p->vx + p->vy * p->vy);
+      ang[n] = atan2f(p->vy, p->vx);
+      total += p->damage;
+      if (dist[n] < last - 0.01f) ordered = false;
+      if (n > 0 && fabsf(ang[n] - ang[0]) > 0.05f) one_barrel = false;
+      last = dist[n];
+      n++;
+    }
+    const int want = hf_weapon_pellets(&w);
+    const float whole = HF_WEAPONS[HF_WPN_RAILGUN].damage;
+    check(fired && n == want, "spread: a lance fires the whole queue at once");
+    check(ordered && one_barrel, "spread: the queue is strung out down one line, nose to tail");
+    check(spd[0] > spd[n - 1], "spread: the queue stretches in flight instead of staying rigid");
+    check(total > whole * 0.98f && total < whole * 1.02f,
+          "spread: a lance splits one blow between its rounds rather than multiplying it");
+    printf("      (railgun lance: %d rounds, %.1f total damage of %.1f, %.0f to %.0f units out)\n", n, (double)total,
+           (double)whole, (double)dist[0], (double)dist[n - 1]);
+  }
+
+  // ── streams walk, and scatter does not stop walking ──
+  {
+    // Eight volleys of each, and how many distinct bearings they landed on.
+    // A stream that is not walking would put every volley in the same place.
+    const hf_weapon_id ids[3] = {HF_WPN_AUTOCANNON, HF_WPN_PD_LASER, HF_WPN_PLASMA};
+    int distinct[3] = {0, 0, 0};
+    float speed_lo[3] = {1e9f, 1e9f, 1e9f}, speed_hi[3] = {0.0f, 0.0f, 0.0f};
+    for (int k = 0; k < 3; k++) {
+      hf_weapon w;
+      hf_weapon_init(&w, ids[k]);
+      float seen[8];
+      for (int v = 0; v < 8; v++) {
+        hf_proj_pool pool;
+        hf_proj_pool_init(&pool);
+        bool fired = false;
+        w.cd = 0.0f;
+        hf_weapon_try_fire(&w, &pool, owner, aim_x, aim_y, 0.0f, 0.0f, true, &rng, &fired);
+        bool fresh = true;
+        for (int i = 0; i < HF_PROJ_MAX; i++) {
+          const hf_proj *p = &pool.items[i];
+          if (!p->alive) continue;
+          const float a = atan2f(p->vy, p->vx);
+          const float sp = sqrtf(p->vx * p->vx + p->vy * p->vy);
+          if (sp < speed_lo[k]) speed_lo[k] = sp;
+          if (sp > speed_hi[k]) speed_hi[k] = sp;
+          for (int s = 0; s < v; s++) {
+            if (fabsf(seen[s] - a) < 1e-4f) fresh = false;
+          }
+          seen[v] = a;
+        }
+        if (fresh) distinct[k]++;
+      }
+    }
+    check(distinct[0] >= 6, "spread: a sweeping stream does not fire the same volley twice");
+    check(distinct[1] >= 6, "spread: a spiralling stream does not fire the same volley twice");
+    check(distinct[2] >= 6, "spread: a scattered weapon does not fire the same volley twice");
+    // And the crude one is the only one whose rounds disagree about speed.
+    const float spread_speed = speed_hi[2] / speed_lo[2];
+    check(spread_speed > 1.05f, "spread: a crude weapon's rounds do not even agree on speed");
+    check(speed_hi[0] / speed_lo[0] < 1.01f && speed_hi[1] / speed_lo[1] < 1.01f,
+          "spread: an aimed weapon's rounds all leave at the same speed");
+    printf("      (8 volleys: ac %d bearings, pd %d, plasma %d; plasma speed spread x%.3f)\n", distinct[0], distinct[1],
+           distinct[2], (double)spread_speed);
+  }
+
+  // ── the mount, and the same seed twice ──
+  {
+    check(hf_weapon_mount_jitter(HF_MOUNT_FIXED) < hf_weapon_mount_jitter(HF_MOUNT_TURRET) &&
+              hf_weapon_mount_jitter(HF_MOUNT_TURRET) < hf_weapon_mount_jitter(HF_MOUNT_OMNI),
+          "spread: accuracy is a property of the mount, and a fixed one is the accurate one");
+
+    // Same seed, same volley, byte for byte: a pattern drawn from anything but
+    // the passed-in stream would show up here.
+    uint64_t h[2];
+    for (int run = 0; run < 2; run++) {
+      hf_proj_pool pool;
+      hf_proj_pool_init(&pool);
+      hf_weapon w;
+      hf_weapon_init(&w, HF_WPN_MORTAR);
+      hf_rng same;
+      hf_rng_seed(&same, 77, 0x9a);
+      bool fired = false;
+      for (int v = 0; v < 6; v++) {
+        w.cd = 0.0f;
+        hf_weapon_try_fire(&w, &pool, owner, aim_x, aim_y, 0.0f, 0.0f, true, &same, &fired);
+      }
+      uint64_t acc = 1469598103934665603ULL;
+      for (int i = 0; i < HF_PROJ_MAX; i++) {
+        const hf_proj *p = &pool.items[i];
+        if (!p->alive) continue;
+        const uint32_t bits[3] = {(uint32_t)(p->x * 256.0f), (uint32_t)(p->y * 256.0f), (uint32_t)(p->drift * 4096.0f)};
+        for (int b = 0; b < 3; b++) {
+          acc ^= bits[b];
+          acc *= 1099511628211ULL;
+        }
+      }
+      h[run] = acc;
+    }
+    check(h[0] == h[1], "spread: one seed fires one volley, twice over");
+  }
+
+  // ── dispersion over distance ──
+  {
+    // A drifting round has to actually leave the line it was fired down, and
+    // it has to do it in proportion to how far it has flown.
+    hf_proj_pool pool;
+    hf_proj_pool_init(&pool);
+    hf_proj proto;
+    memset(&proto, 0, sizeof proto);
+    proto.x = 0.0f;
+    proto.y = 0.0f;
+    proto.vx = 400.0f;
+    proto.vy = 0.0f;
+    proto.life = 4.0f;
+    proto.drift = 0.2f; // radians per second
+    proto.alive = true;
+    hf_proj *live = hf_proj_spawn(&pool, &proto);
+    check(live != NULL, "spread: a drifting round goes into the pool");
+    float off_at[2] = {0.0f, 0.0f};
+    for (int i = 0; i < 240; i++) {
+      hf_proj_tick(&pool, NULL, NULL, HF_TICK_DT);
+      if (i == 59) off_at[0] = pool.items[0].y;
+      if (i == 239) off_at[1] = pool.items[0].y;
+    }
+    check(fabsf(off_at[0]) > 1.0f, "spread: a drifting round leaves the line it was fired down");
+    check(fabsf(off_at[1]) > fabsf(off_at[0]) * 3.0f,
+          "spread: and the further it flies the further off it is");
+    printf("      (drift 0.2 rad/s: %.1f units off at 1s, %.1f at 4s)\n", (double)off_at[0], (double)off_at[1]);
+  }
+
+  hf_ship_detach(&ship);
+  hf_ship_design_free(&hull);
+}
+
+
+// ── strike craft and the guns that exist to kill them ────────────────────────
+
+// A carrier parked in front of the player: the hull the whole feature hangs off.
+// Same shape as stage_duel, and for the same reason — the spawner reuses a freed
+// slot the moment one appears, so a staged hull that dies mid-test is replaced by
+// something else and the assertions then measure the wrong ship.
+static hf_enemy *stage_carrier(hf_battle *b, SDL_Renderer *ren, float distance) {
+  b->spawn_enabled = false;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &b->enemies.items[i];
+    if (e->ship.design) hf_ship_detach(&e->ship);
+    memset(e, 0, sizeof *e);
+  }
+  b->enemies.live = 0;
+
+  // The line cruiser: a boss hull, and the smallest ship in the game with two
+  // flight decks on it.
+  const int idx = HF_BOSS_DESIGN_BASE + 1;
+  if (idx >= b->n_designs) return NULL;
+  hf_enemy *e = hf_battle_spawn_enemy(b, ren, idx, distance);
+  if (!e) return NULL;
+  e->ship.x = b->player.x;
+  e->ship.y = b->player.y - distance;
+  e->ship.vx = e->ship.vy = 0.0f;
+  e->speed = 0.0f;
+  e->turn_rate = 0.0f;
+  e->contact_dps = 0.0f;
+  e->fire_rate = 0.0f;
+  return e;
+}
+
+static void test_strike_craft(hf_gfx *g) {
+  // ── who carries aircraft ──
+  {
+    int small = 0, small_decks = 0, capitals = 0, capital_decks = 0;
+    for (int f = 0; f < HF_FACTION_COUNT; f++) {
+      for (int s = 0; s < HF_SIZE_COUNT; s++) {
+        hf_rng rng;
+        hf_rng_seed(&rng, 9000u + (uint64_t)f * 31u + (uint64_t)s, 0xdec);
+        hf_ship_design d;
+        if (!hf_ship_generate(&d, g->ren, &rng, (hf_faction)f, (hf_size_class)s)) continue;
+        hf_ship sh;
+        hf_ship_attach(&sh, &d, 0.0f, 0.0f, 0.0f);
+        const int decks = hf_strike_decks(&sh);
+        if (s >= HF_SIZE_CAPITAL) {
+          capitals++;
+          capital_decks += decks;
+        } else if (s < HF_SIZE_CRUISER) {
+          small++;
+          small_decks += decks;
+        }
+        hf_ship_detach(&sh);
+        hf_ship_design_free(&d);
+      }
+    }
+    check(small > 0 && small_decks == 0, "strike: nothing below a cruiser carries a flight deck");
+    check(capitals > 0 && capital_decks >= capitals, "strike: every capital carries at least one");
+
+    // The player's own ladder reads the same table, so it is the class the player
+    // grows into that decides when they get aircraft.
+    bool ladder = true;
+    for (int i = 0; i < HF_PLAYER_SHIPS_N && ladder; i++) {
+      hf_rng rng;
+      hf_rng_seed(&rng, 4400u + (uint64_t)i, 0x9);
+      hf_ship_design d;
+      if (!hf_ship_generate(&d, g->ren, &rng, HF_PLAYER_SHIPS[i].faction, HF_SIZE_CRUISER)) {
+        ladder = false;
+        break;
+      }
+      hf_ship sh;
+      hf_ship_attach(&sh, &d, 0.0f, 0.0f, 0.0f);
+      if (hf_strike_decks(&sh) < 1) ladder = false;
+      hf_ship_detach(&sh);
+      hf_ship_design_free(&d);
+    }
+    check(ladder, "strike: every hull the player can grow into has a deck by the cruiser");
+  }
+
+  // ── a deck that has been shot off stops launching ──
+  {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 4242, "idle", NULL)) {
+      check(false, "strike: the run starts");
+      return;
+    }
+    // The player's own guns would chew the carrier while the test is looking at
+    // its deck, and this test is about the deck.
+    b.n_weapons = 0;
+    hf_enemy *carrier = stage_carrier(&b, g->ren, 700.0f);
+    if (!carrier) {
+      check(false, "strike: a carrier can be staged");
+      hf_battle_free(&b, g->ren);
+      return;
+    }
+    check(hf_strike_decks(&carrier->ship) > 0, "strike: the staged carrier has decks to lose");
+
+    b.strikes.due[1] = 0.0f;
+    for (int i = 0; i < 6; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    check(b.strikes.launched > 0, "strike: a carrier with a live deck launches aircraft");
+
+    // The wing already up is cleared, and the pool counters with it: the rest of
+    // this test is about whether more leave the deck, not about whether two
+    // aircraft can finish a fighter.
+    hf_strike_pool_init(&b.strikes);
+
+    // Shoot the decks off through the ordinary damage path. The point is not that
+    // a flag can be cleared — it is that the launches stop when the hull loses
+    // the module, which is the counterplay the feature is built on.
+    int shot_off = 0;
+    for (int i = 0; i < carrier->ship.design->n_mods; i++) {
+      if (carrier->ship.design->mods[i].kind != HF_CELL_HANGAR) continue;
+      for (int k = 0; k < 16 && carrier->ship.alive[i]; k++) {
+        const hf_module *m = &carrier->ship.design->mods[i];
+        const float cr = cosf(carrier->ship.rot), sr = sinf(carrier->ship.rot);
+        const float wx = carrier->ship.x + m->wx * cr - m->wy * sr;
+        const float wy = carrier->ship.y + m->wx * sr + m->wy * cr;
+        hf_hit_result hr = hf_ship_damage(&carrier->ship, g->ren, wx, wy, 500.0f, 0.0f, 1.0f, &b.rng, HF_PEN_HEAVY);
+        if (hr.n_chunks > 0) hf_ship_remove_chunks(&carrier->ship, g->ren, &hr);
+      }
+      if (!carrier->ship.alive[i]) shot_off++;
+    }
+    check(shot_off > 0 && hf_strike_decks(&carrier->ship) == 0, "strike: the deck can be shot off the hull");
+
+    const uint64_t after = b.strikes.launched;
+    for (int i = 0; i < 240; i++) {
+      b.strikes.due[1] = 0.0f; // ask for a launch on every single tick
+      hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    }
+    check(b.strikes.launched == after, "strike: and a carrier with no deck launches nothing at all");
+    hf_battle_free(&b, g->ren);
+  }
+
+  // ── a wing is bounded ──
+  {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 31337, "idle", NULL)) {
+      check(false, "strike: the run starts");
+      return;
+    }
+    b.n_weapons = 0;
+    // Unkillable for the length of this test: it is measuring the pool's ceiling,
+    // not whether a fighter can survive a wing it is not fighting back against.
+    b.player.shield_max = b.player.shield = 1.0e6f;
+    b.player.armor_max = b.player.armor = 1.0e6f;
+    hf_enemy *carrier = stage_carrier(&b, g->ren, 620.0f);
+    if (!carrier) {
+      check(false, "strike: a carrier can be staged");
+      hf_battle_free(&b, g->ren);
+      return;
+    }
+    for (int i = 0; i < 900; i++) {
+      b.strikes.due[1] = 0.0f; // fifteen seconds, asked for a launch every tick
+      hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    }
+    check(b.strikes.live_enemy > 0, "strike: a carrier keeps a wing in the air");
+    check(b.strikes.live_enemy <= HF_STRIKE_SIDE_MAX, "strike: and cannot flood the screen — the side cap holds");
+    check(b.strikes.live <= HF_STRIKE_MAX, "strike: the pool ceiling holds for both sides together");
+    hf_battle_free(&b, g->ren);
+  }
+
+  // ── a strike craft dies to point defence ──
+  {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 77, "idle", NULL)) {
+      check(false, "strike: the run starts");
+      return;
+    }
+    b.spawn_enabled = false;
+    for (int i = 0; i < HF_ENEMY_MAX; i++) {
+      if (b.enemies.items[i].ship.design) hf_ship_detach(&b.enemies.items[i].ship);
+      memset(&b.enemies.items[i], 0, sizeof b.enemies.items[i]);
+    }
+    b.enemies.live = 0;
+
+    // One mount, and it is a point-defence mount: a hull that has given up every
+    // other slot for the job, which is the trade the weapon exists to be.
+    b.n_weapons = 1;
+    hf_weapon_init(&b.weapons[0], HF_WPN_PD_LASER);
+
+    const int craft = hf_strike_spawn(&b.strikes, false, b.player.x + 240.0f, b.player.y, 0.0f);
+    check(craft >= 0 && b.strikes.live_enemy == 1, "strike: an aircraft can be put in the air, and the pool knows whose");
+    const uint64_t lost0 = b.strikes.lost;
+    for (int i = 0; i < 300 && b.strikes.items[craft].alive; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    check(!b.strikes.items[craft].alive && b.strikes.lost > lost0,
+          "point defence: a point-defence mount shoots an aircraft down");
+    hf_battle_free(&b, g->ren);
+  }
+
+  // ── the order a point-defence mount fires in ──
+  {
+    hf_strike_pool p;
+    hf_strike_pool_init(&p);
+    hf_proj_pool shots;
+    hf_proj_pool_init(&shots);
+    hf_fx_pool fx;
+    hf_fx_init(&fx);
+    hf_rng rng;
+    hf_rng_seed(&rng, 5150, 0x3d);
+
+    hf_proj missile;
+    memset(&missile, 0, sizeof missile);
+    missile.kind = HF_PROJ_MISSILE;
+    missile.from_player = 0;
+    missile.x = 120.0f;
+    missile.y = 0.0f;
+    missile.vx = -220.0f;
+    missile.life = 4.0f;
+    missile.radius = 4.0f;
+    missile.damage = 12.0f;
+
+    // An aircraft further away than the missile, and both inside the envelope.
+    // Closest is not the question point defence answers.
+    const int craft = hf_strike_spawn(&p, false, 280.0f, 0.0f, 0.0f);
+    hf_proj_spawn(&shots, &missile);
+
+    float ox = 0.0f, oy = 0.0f, ovx = 0.0f, ovy = 0.0f;
+    int pick = hf_strike_pd_pick(&p, &shots, true, 0.0f, 0.0f, 340.0f, &ox, &oy, &ovx, &ovy);
+    check(pick == HF_PD_CRAFT, "point defence: an aircraft is what a PD mount shoots at first");
+    check(fabsf(ox - 280.0f) < 0.5f, "point defence: and it shoots at the aircraft, not the nearer missile");
+
+    p.items[craft].alive = false;
+    p.live = p.live_enemy = 0;
+    pick = hf_strike_pd_pick(&p, &shots, true, 0.0f, 0.0f, 340.0f, &ox, &oy, &ovx, &ovy);
+    check(pick == HF_PD_ROUND, "point defence: with the air clear, the incoming missile is next");
+
+    // A bullet is not on the list at all. It crosses the envelope faster than a
+    // turret can traverse onto it, and that is what keeps ordinary gunfire worth
+    // carrying against a hull that mounts point defence.
+    hf_proj_pool_clear(&shots);
+    hf_proj bullet;
+    memset(&bullet, 0, sizeof bullet);
+    bullet.kind = HF_PROJ_BULLET;
+    bullet.from_player = 0;
+    bullet.x = 100.0f;
+    bullet.vx = -500.0f;
+    bullet.life = 2.0f;
+    bullet.radius = 3.0f;
+    bullet.damage = 9.0f;
+    hf_proj_spawn(&shots, &bullet);
+    pick = hf_strike_pd_pick(&p, &shots, true, 0.0f, 0.0f, 340.0f, &ox, &oy, &ovx, &ovy);
+    check(pick == HF_PD_NOTHING, "point defence: a bullet is not a target — it is far too fast to track");
+
+    // And the burst brings the missile down.
+    hf_proj_pool_clear(&shots);
+    hf_proj *live = hf_proj_spawn(&shots, &missile);
+    hf_strike_ctx sc = {.shots = &shots, .fx = &fx, .rng = &rng};
+    float ix = 0.0f, iy = 0.0f;
+    const int took = hf_strike_pd_intercept(&p, &sc, true, 0.0f, 0.0f, 340.0f, &ix, &iy);
+    check(took == 1 && live && !live->alive, "point defence: and a missile inside the envelope comes down");
+    check(p.intercepted == 1, "point defence: and the burst is counted, so the HUD and the tests can see it");
+
+    // A missile outside the envelope is somebody else's problem.
+    hf_proj_pool_clear(&shots);
+    missile.x = 900.0f;
+    live = hf_proj_spawn(&shots, &missile);
+    const int missed = hf_strike_pd_intercept(&p, &sc, true, 0.0f, 0.0f, 340.0f, &ix, &iy);
+    check(missed == 0 && live && live->alive, "point defence: and one outside it is left alone");
+  }
+
+  // ── with nothing in the air, the mount still shoots hulls ──
+  {
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 606, "idle", NULL)) {
+      check(false, "strike: the run starts");
+      return;
+    }
+    b.n_weapons = 1;
+    hf_weapon_init(&b.weapons[0], HF_WPN_PD_LASER);
+    hf_enemy *hull = stage_duel(&b, g->ren, 260.0f, HF_SIZE_FRIGATE);
+    if (!hull) {
+      check(false, "strike: a hull can be staged");
+      hf_battle_free(&b, g->ren);
+      return;
+    }
+    const uint64_t before = b.shots_fired;
+    for (int i = 0; i < 60; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    check(b.shots_fired > before, "point defence: with no aircraft and no missiles it still shoots the hull");
+    hf_battle_free(&b, g->ren);
+  }
+
+  // ── determinism ──
+  //
+  // Everything here goes through the run's own generator, so the same seed has to
+  // put the same wing in the same place. Two aircraft that drift apart between
+  // two identical runs would make every screenshot of this feature worthless.
+  {
+    uint64_t h[2] = {0, 0};
+    uint64_t air[2] = {0, 0};
+    for (int run = 0; run < 2; run++) {
+      hf_battle b;
+      if (!hf_battle_init(&b, g->ren, 2024, "idle", NULL)) break;
+      b.n_weapons = 1;
+      hf_weapon_init(&b.weapons[0], HF_WPN_PD_LASER);
+      stage_carrier(&b, g->ren, 560.0f);
+      for (int i = 0; i < 420; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+      uint64_t acc = 1469598103934665603ULL;
+      for (int i = 0; i < HF_STRIKE_MAX; i++) {
+        const hf_strike *c = &b.strikes.items[i];
+        if (!c->alive) continue;
+        const uint32_t bits[4] = {(uint32_t)(c->x * 256.0f), (uint32_t)(c->y * 256.0f), (uint32_t)(c->rot * 4096.0f),
+                                  (uint32_t)(c->hp * 64.0f)};
+        for (int k = 0; k < 4; k++) {
+          acc ^= bits[k];
+          acc *= 1099511628211ULL;
+        }
+      }
+      h[run] = acc;
+      air[run] = b.strikes.launched * 1000000ULL + b.strikes.lost * 1000ULL + b.strikes.intercepted;
+      hf_battle_free(&b, g->ren);
+    }
+    check(air[0] > 0, "strike: the determinism run actually put aircraft in the air");
+    check(h[0] == h[1] && air[0] == air[1], "strike: the same seed flies the same wing to the same place");
+  }
+}
+
+static int run_selftest(void) {
+  printf("hulkfall selftest\n");
+
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall-selftest", 640, 400, true)) {
+    fprintf(stderr, "hulkfall: selftest cannot start without a renderer\n");
+    return 1;
+  }
+
+  test_args();
+  test_rng();
+  test_world_determinism();
+  test_destruction(&g);
+  test_detachment(&g);
+  test_visible_damage(&g);
+  test_damage_reaches_artwork(&g);
+  test_structure_census(&g);
+  test_ballistics(&g);
+  test_magazine_and_spine(&g);
+  test_breakup(&g);
+  test_sandbox_determinism(&g);
+  test_weapons(&g);
+  test_projectile_reaches_target(&g);
+  test_kill_and_wreckage(&g);
+  test_battle_determinism(&g);
+  test_wave_plan();
+  test_boss(&g);
+  test_elites(&g);
+  test_loot_and_levels(&g);
+  test_cards(&g);
+  test_passives(&g);
+  test_special_weapons(&g);
+  test_meta_save();
+  test_meta_progress();
+  test_run_outcomes(&g);
+  test_sound();
+  test_ship_growth(&g);
+  test_rarity_and_luck();
+  test_evolution();
+  test_chest_screen(&g);
+  test_material(&g);
+  test_shields(&g);
+  test_shockwaves(&g);
+  test_strike_craft(&g);
+  test_archetypes(&g);
+  test_spread_patterns(&g);
+  test_named_hulls(&g);
+  test_sound_assets();
+  test_font(&g);
+  test_frame_output(&g);
+  test_spike(&g);
+
+  // Determinism is the property everything else leans on, so it is re-checked
+  // through the render path: two identical runs must agree byte for byte.
+  {
+    const char *p1 = "/tmp/hulkfall-det-a.png", *p2 = "/tmp/hulkfall-det-b.png";
+    bool same = false;
+    uint64_t h1 = 0, h2 = 0;
+
+    for (int run = 0; run < 2; run++) {
+      hf_world w;
+      hf_world_init(&w, 20250);
+      for (int i = 0; i < 300; i++) hf_world_tick(&w);
+      hf_render_reset();
+      hf_render_frame(&g, &w);
+      hf_gfx_end(&g);
+      const bool ok = hf_gfx_screenshot(&g, run == 0 ? p1 : p2);
+      if (!ok) {
+        check(false, "determinism: rendered frame is written");
+        break;
+      }
+      // Hash the file contents, not just the size.
+      FILE *f = fopen(run == 0 ? p1 : p2, "rb");
+      if (f) {
+        uint64_t h = 1469598103934665603ULL;
+        int ch;
+        while ((ch = fgetc(f)) != EOF) {
+          h ^= (uint8_t)ch;
+          h *= 1099511628211ULL;
+        }
+        fclose(f);
+        if (run == 0) h1 = h; else h2 = h;
+      }
+      if (run == 1) same = (h1 == h2);
+    }
+    check(same, "determinism: the same seed renders a byte-identical PNG");
+    remove(p1);
+    remove(p2);
+  }
+
+  hf_gfx_free(&g);
+
+  printf("hulkfall: %d failure(s)\n", s_failures);
+  return s_failures == 0 ? 0 : 1;
+}
+
+// ── bench ────────────────────────────────────────────────────────────────────
+
+static int run_bench(const hf_args *a) {
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall-bench", a->width, a->height, !a->live)) return 1;
+  hf_gfx_post_init(&g);
+  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
+
+  hf_meta meta;
+  if (a->fresh) hf_meta_reset(&meta);
+  else hf_meta_load(&meta);
+
+  hf_battle b;
+  if (!hf_battle_init(&b, g.ren, a->seed, a->bot, &meta)) {
+    fprintf(stderr, "hulkfall: bench could not start a run\n");
+    hf_gfx_free(&g);
+    return 1;
+  }
+
+  // Let the run reach a real workload before measuring: an empty arena says
+  // nothing about the cost of a busy one. --sim sets how far in to warm up, so
+  // the endgame waves can be measured and not just the opening.
+  const float warm_seconds = a->sim_seconds > 45.0f ? a->sim_seconds : 45.0f;
+  const int warm_ticks = (int)(warm_seconds * (float)HF_TICK_HZ);
+  for (int i = 0; i < warm_ticks; i++) hf_battle_tick(&b, g.ren, HF_TICK_DT);
+
+  // Simulation cost, with no drawing in the way.
+  const int tick_iters = 1800;
+  double t0 = hf_now();
+  for (int i = 0; i < tick_iters; i++) hf_battle_tick(&b, g.ren, HF_TICK_DT);
+  double t1 = hf_now();
+  const double us_per_tick = (t1 - t0) / (double)tick_iters * 1e6;
+
+  // And the whole frame.
+  const int frame_iters = 120;
+  hf_render_set_label("BENCH");
+  t0 = hf_now();
+  for (int i = 0; i < frame_iters; i++) {
+    hf_battle_tick(&b, g.ren, HF_TICK_DT);
+    hf_render_battle(&g, &b, NULL, 0);
+  }
+  t1 = hf_now();
+  const double ms_per_frame = (t1 - t0) / (double)frame_iters * 1e3;
+
+  // What one hit costs, since that is the number that decides whether the
+  // destruction model survives a crowded screen.
+  double us_per_hit = 0.0;
+#ifdef HF_PROFILE
+  // Hoisted out of the block below: the breakdown needs the same denominator
+  // the measurement used. Only exists in a profiling build.
+  int probe_hits = 0;
+#endif
+  {
+    hf_rng rng;
+    hf_rng_seed(&rng, 4242, 0xd1);
+    hf_ship_design d;
+    if (hf_ship_generate(&d, g.ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER)) {
+      hf_ship s;
+      hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+      const int n = 40;
+#ifdef HF_PROFILE
+      probe_hits = n;
+#endif
+#ifdef HF_PROFILE
+      // Reset here, not at the top. The warm-up above rebuilds artwork on
+      // every burning wreck, and counting that as part of a hit is what made
+      // the first run of this breakdown report a negative bookkeeping cost.
+      {
+        extern double hf_prof_rebuild_us, hf_prof_rebuild_max, hf_prof_geometry_us, hf_prof_chunk_us;
+        extern long hf_prof_rebuilds, hf_prof_hits, hf_prof_chunks;
+        hf_prof_rebuild_us = hf_prof_rebuild_max = hf_prof_geometry_us = hf_prof_chunk_us = 0.0;
+        hf_prof_rebuilds = hf_prof_hits = hf_prof_chunks = 0;
+      }
+#endif
+      double ta = hf_now();
+      for (int i = 0; i < n; i++) {
+        const float f = (float)i / (float)n;
+        const float lx = sinf(f * 12.0f) * d.cell * 1.4f;
+        const float ly = (f - 0.5f) * d.length * 0.8f;
+        hf_hit_result hr = hf_ship_damage(&s, g.ren, lx, ly, 30.0f, 0.0f, 1.0f, &rng, HF_PEN_LIGHT);
+        if (hr.n_chunks > 0) hf_ship_remove_chunks(&s, g.ren, &hr);
+      }
+      double tb = hf_now();
+      us_per_hit = (tb - ta) / (double)n * 1e6;
+      hf_ship_detach(&s);
+      hf_ship_design_free(&d);
+    }
+  }
+
+  printf("hulkfall bench @ %dx%d  renderer=%s%s\n", a->width, a->height, hf_gfx_render_driver(&g),
+         a->live ? "" : "  (headless: software rasteriser)");
+  printf("  workload     %d enemies, %d rounds in flight, %d wreck pieces, %d particles\n", b.enemies.live,
+         b.shots.live, b.debris.live, b.fx.live);
+  printf("  battle tick  %8.3f us/tick   (budget at 60Hz: 16666 us)\n", us_per_tick);
+  printf("  full frame   %8.3f ms/frame  (budget at 60Hz: 16.67 ms)\n", ms_per_frame);
+  printf("  one hit      %8.1f us/hit     (includes artwork rebuild)\n", us_per_hit);
+#ifdef HF_PROFILE
+  // Where the hit went.
+  //
+  // The categories have to be mutually exclusive or the breakdown stops
+  // meaning anything: artwork is drawn from inside both damage() and
+  // remove_chunks(), so counting it separately *and* leaving it inside those
+  // two made the "logic" line come out negative. Artwork is subtracted out of
+  // both, and what remains is genuinely pixel-free bookkeeping.
+  //
+  // Everything is divided by the number of hits *attempted*, not the number
+  // that landed: a ship that dies part way through the loop stops accepting
+  // hits, and dividing by the smaller number inflates every figure.
+  {
+    extern double hf_prof_rebuild_us, hf_prof_rebuild_max, hf_prof_geometry_us, hf_prof_chunk_us;
+    extern double hf_prof_pass_us[8];
+    extern long hf_prof_lines, hf_prof_fans, hf_prof_tris;
+    extern long hf_prof_rebuilds, hf_prof_hits, hf_prof_chunks;
+    const double per = probe_hits > 0 ? 1.0 / (double)probe_hits : 0.0;
+    const double dmg = hf_prof_geometry_us * per;
+    const double rem = hf_prof_chunk_us * per;
+    const double art = hf_prof_rebuild_us * per;
+    printf("  ├ artwork    %8.1f us/hit  (%ld rebuilds = %.2f/hit, worst %.0f us)\n", art,
+           hf_prof_rebuilds, (double)hf_prof_rebuilds * per, hf_prof_rebuild_max);
+    printf("  ├ logic      %8.1f us/hit  (graph, chunks, RNG — no pixels at all)\n", dmg + rem - art);
+    printf("  ├ damage()   %8.1f us/hit  (%ld of %d hits landed)\n", dmg, hf_prof_hits, probe_hits);
+    printf("  └ remove()   %8.1f us/hit  (%ld calls, chunks leaving the hull)\n", rem, hf_prof_chunks);
+
+    // Does the artwork cost scale with the sprite, or is it a fixed overhead?
+    //
+    // This is the question the whole spike turns on and it can be answered here
+    // even without a GPU. If the cost tracks pixel area, the work is *fill* —
+    // and fill is exactly what a GPU does instead of the CPU, so the number
+    // above describes this rasteriser rather than the design. If instead it is
+    // flat across hull sizes, the cost is per-draw-call bookkeeping that would
+    // stay on the CPU wherever the pixels are painted, and the design really is
+    // paying it.
+    printf("  artwork against hull size (the same rake on each):\n");
+    static const hf_size_class sizes[] = {HF_SIZE_FRIGATE, HF_SIZE_DESTROYER, HF_SIZE_CRUISER};
+    for (int si = 0; si < 3; si++) {
+      hf_rng r2;
+      hf_rng_seed(&r2, 4242, 0xd1);
+      hf_ship_design d2;
+      if (!hf_ship_generate(&d2, g.ren, &r2, HF_FACTION_HEGEMONY, sizes[si])) continue;
+      hf_ship s2;
+      hf_ship_attach(&s2, &d2, 0.0f, 0.0f, 0.0f);
+      hf_prof_rebuild_us = hf_prof_rebuild_max = 0.0;
+      hf_prof_rebuilds = 0;
+      memset(hf_prof_pass_us, 0, sizeof hf_prof_pass_us);
+      hf_prof_lines = hf_prof_fans = hf_prof_tris = 0;
+      hf_spike_rake(&s2, &g, &d2, &r2, HF_SPIKE_KEEP);
+      const double px = (double)d2.sprite_w * (double)d2.sprite_h;
+      const double each = hf_prof_rebuilds ? hf_prof_rebuild_us / (double)hf_prof_rebuilds : 0.0;
+      const double per = hf_prof_rebuilds ? 1.0 / (double)hf_prof_rebuilds : 0.0;
+      printf("    %-10s %3dx%-3d = %6.0f px  %4ld rebuilds  %7.1f us each\n", hf_size_name(sizes[si]),
+             d2.sprite_w, d2.sprite_h, px, hf_prof_rebuilds, each);
+      static const char *names[5] = {"blit hull", "scars", "charred rims", "erase bores", "splits+heat"};
+      for (int p = 0; p < 5; p++) {
+        printf("        %-12s %7.1f us  %5.1f%%\n", names[p], hf_prof_pass_us[p] * per,
+               each > 0.0 ? 100.0 * hf_prof_pass_us[p] * per / each : 0.0);
+      }
+      printf("        primitives   %ld lines, %ld fans (%ld triangles) = %.0f a rebuild\n", hf_prof_lines,
+             hf_prof_fans, hf_prof_tris,
+             hf_prof_rebuilds ? (double)(hf_prof_lines + hf_prof_fans) / (double)hf_prof_rebuilds : 0.0);
+      hf_ship_detach(&s2);
+      hf_ship_design_free(&d2);
+    }
+  }
+#endif
+  if (!a->live) {
+    printf("  note: the software rasteriser is several times slower than the GPU the game\n"
+           "        ships on. Re-run with --live for a number that means something.\n");
+  }
+
+  hf_battle_free(&b, g.ren);
+  hf_gfx_free(&g);
+  return 0;
+}
+
+// ── entry ────────────────────────────────────────────────────────────────────
+
+int main(int argc, char **argv) {
+  hf_args a;
+  if (!hf_args_parse(&a, argc, argv)) return 2;
+
+  switch (a.mode) {
+    case HF_MODE_SHOT:
+    case HF_MODE_PLAY:
+      return run_battle(&a);
+    case HF_MODE_PARADE:
+      return a.shot_path ? run_parade_shot(&a) : run_parade_play(&a);
+    case HF_MODE_SELFTEST:
+      return run_selftest();
+    case HF_MODE_BENCH:
+      return run_bench(&a);
+    case HF_MODE_SHIP_PREVIEW:
+      return run_preview(&a);
+    case HF_MODE_SANDBOX:
+      return run_sandbox(&a);
+    case HF_MODE_HANGAR:
+      return run_hangar(&a);
+    case HF_MODE_SPIKE_EXPORT: {
+      // Headless, and deliberately not the live renderer: this reads pixels back
+      // out of render targets, which is the one thing that has to behave the
+      // same every run for the shader comparison to mean anything.
+      hf_gfx sg;
+      if (!hf_gfx_init(&sg, "hulkfall-spike", a.width, a.height, true)) return 1;
+      hf_faction fac = HF_FACTION_HEGEMONY;
+      hf_size_class sz = HF_SIZE_DESTROYER;
+      if (a.spike_faction && !hf_faction_from_name(a.spike_faction, &fac)) {
+        fprintf(stderr, "hulkfall: unknown faction '%s'\n", a.spike_faction);
+        hf_gfx_free(&sg);
+        return 2;
+      }
+      if (a.spike_size && !hf_size_from_name(a.spike_size, &sz)) {
+        fprintf(stderr, "hulkfall: unknown size '%s'\n", a.spike_size);
+        hf_gfx_free(&sg);
+        return 2;
+      }
+      const bool ok = hf_spike_export(&sg, a.spike_dir, a.seed, fac, sz);
+      hf_gfx_free(&sg);
+      return ok ? 0 : 1;
+    }
+    case HF_MODE_ICON: {
+      hf_gfx ig;
+      if (!hf_gfx_init(&ig, "hulkfall-icon", a.width, a.height, true)) return 1;
+      hf_render_icon(&ig, a.seed);
+      const bool ok = hf_gfx_screenshot(&ig, a.shot_path);
+      if (ok) printf("hulkfall: wrote %s (icon)\n", a.shot_path);
+      hf_gfx_free(&ig);
+      return ok ? 0 : 1;
+    }
+  }
+  fprintf(stderr, "hulkfall: unhandled mode\n");
+  return 2;
+}

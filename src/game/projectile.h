@@ -1,0 +1,104 @@
+// projectile.h — everything that flies and hits something.
+//
+// A flat ring-buffer pool, for the same reason the particle pool is one: fire
+// arrives in bursts, the ceiling is known, and a pool that never allocates
+// keeps the frame time flat. When it saturates the oldest shot is recycled —
+// it was going to expire in a few hundred milliseconds anyway.
+#ifndef HF_PROJ_H
+#define HF_PROJ_H
+
+#include "engine/core.h"
+#include "engine/gfx.h"
+#include "game/fx.h"
+
+#define HF_PROJ_MAX 2048
+
+typedef enum {
+  HF_PROJ_BULLET = 0, // straight and fast: an autocannon round
+  HF_PROJ_SLUG,       // drawn as a streak and passes through hulls
+  HF_PROJ_SHELL,      // slow, and bursts on impact
+  HF_PROJ_MISSILE,    // steers toward its target
+  HF_PROJ_KIND_COUNT
+} hf_proj_kind;
+
+// What a round looks like in flight, beyond its kind.
+//
+// Kind alone stopped being enough once a dozen weapons had to be told apart
+// with no HUD: an ion lance, a plasma bolt and a point-defence needle are all
+// "a bullet" to the collision code and nothing like each other to the eye. The
+// style rides on the round because the round is the only thing that still
+// knows which weapon fired it — and it is deliberately not a weapon id, so the
+// renderer does not have to own a copy of the weapon table to draw a tracer.
+typedef enum {
+  HF_PROJ_STYLE_PLAIN = 0,
+  HF_PROJ_STYLE_NEEDLE, // thin, very fast, barely there
+  HF_PROJ_STYLE_LANCE,  // a long streak with a bright head
+  HF_PROJ_STYLE_BLOOM,  // plasma: a ball of light that swells as it flies
+  HF_PROJ_STYLE_ARC,    // ion: a filamented bolt, not a streak
+  HF_PROJ_STYLE_CHARGE, // a mine: dark, blinking, waiting
+  HF_PROJ_STYLE_DRONE,  // an escort's gun: small, cool, green
+  HF_PROJ_STYLE_COUNT
+} hf_proj_style;
+
+typedef struct {
+  bool alive;
+  float x, y;
+  // Where it was at the start of this tick. Collision is tested along the
+  // segment, not at the end point: a shell travelling 25 units a tick steps
+  // clean over a hull that is only 8 units across, which is why the first
+  // version of this had guns that fired constantly and hit almost nothing.
+  float px, py;
+  float vx, vy;
+  float life;
+  float damage;
+  float radius;   // collision radius against a hull
+  float blast;    // area-of-effect radius; 0 means a single point hit
+  float homing;   // turn rate in radians per second; 0 means none
+  float spin;     // visual roll, for missiles
+  // Radians per second the heading turns. Drawn once at spawn from the
+  // volley's seeded stream, so a drifting round is still a deterministic one:
+  // dispersion is decided when the gun fires, not when the round flies.
+  float drift;
+  int8_t pierce;  // how many more hulls it can pass through
+  int8_t from_player;
+  // How many times this round has been turned away by a hull. Zero for
+  // everything the weapons table fires; the collision layer is what sets it,
+  // because only that layer knows what the round met. It lives here rather
+  // than in the battle layer's own state because a round that has bounced
+  // stops being somebody's round — it is tested against its own side — so the
+  // flag has to travel with the projectile, not with the pool.
+  int8_t bounced;
+  uint8_t kind;
+  uint8_t style;  // hf_proj_style
+  int16_t target; // enemy index a homing round is chasing, or -1
+  SDL_FColor color;
+} hf_proj;
+
+typedef struct {
+  hf_proj items[HF_PROJ_MAX];
+  int live;
+  int cursor;
+  uint64_t fired;
+} hf_proj_pool;
+
+void hf_proj_pool_init(hf_proj_pool *p);
+void hf_proj_pool_clear(hf_proj_pool *p);
+
+// Takes a copy of the prototype and returns the live slot, or NULL if the
+// pool refused it. Callers that need to remember the slot (a homing round
+// whose target dies) should keep the pointer rather than the index.
+hf_proj *hf_proj_spawn(hf_proj_pool *p, const hf_proj *proto);
+
+// Moves and ages every round, turning the ones that carry a drift and leaving
+// whatever the round leaves behind — missile exhaust, the smoke a shell drags,
+// the light a plasma bolt sheds.
+//
+// `fx` may be NULL, in which case rounds fly exactly as they always did.
+// The trails are emitted in this pass rather than in one of their own because
+// this loop already visits every live round: a separate pass had to find them
+// first, and finding them meant walking the whole 2048-slot pool every tick
+// that anything at all was in the air. That measured as most of the cost of an
+// otherwise empty tick, which is a silly price for smoke.
+void hf_proj_tick(hf_proj_pool *p, hf_fx_pool *fx, hf_rng *rng, float dt);
+
+#endif // HF_PROJ_H

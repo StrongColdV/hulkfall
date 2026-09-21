@@ -1,0 +1,51 @@
+; Godot project for hulkfall.
+;
+; This is a port, not a rewrite. hulkfall's simulation is C, it is already
+; deterministic, and it is already covered by 224 self-tests, so it runs here
+; unchanged as a GDExtension (see ext/). What Godot replaces is the layer the
+; original could not have: rendering.
+;
+; The original draws through SDL_Renderer, which has no shaders, so its glow is
+; assembled by hand — render the world to a texture, downsample it twice, and
+; add the small copies back. Godot has a real GPU renderer, which is the whole
+; reason for the move: real bloom, real additive light, real shaders for the
+; starfield, and a frame budget that does not have to be argued over.
+
+config_version=5
+
+[application]
+
+config/name="Hulkfall"
+config/description="Top-down roguelite with a real ship-destruction model."
+run/main_scene="res://scenes/Battle.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+config/icon="res://icon.svg"
+boot_splash/show_image=false
+
+[debug]
+
+gdscript/warnings/untyped_declaration=0
+gdscript/warnings/unsafe_property_access=0
+gdscript/warnings/unsafe_method_access=0
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+; A fixed render target. `viewport` keeps the world at exactly 1600x900 whatever
+; size the window manager hands back, and `keep` letterboxes rather than
+; distorting, so a screenshot is the same image regardless of the compositor's
+; mood. With the `expand` mode the visible area changed with the window, the
+; world appeared to zoom in and out between runs, and two frames of the same
+; seed were not comparable.
+window/stretch/mode="viewport"
+window/stretch/aspect="keep"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+; The glow is the point of the port, so the environment that carries it is a
+; project-wide default rather than something a scene has to remember to add.
+environment/defaults/default_clear_color=Color(0.02, 0.02, 0.035, 1)
+anti_aliasing/quality/msaa_2d=1
+textures/canvas_textures/default_texture_filter=1

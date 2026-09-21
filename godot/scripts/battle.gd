@@ -1,0 +1,1049 @@
+# battle.gd — drives the simulation and draws the world.
+#
+# The split of responsibility is the whole architecture of this port:
+#
+#   C (via HulkfallSim)   owns the truth — positions, damage, spawning, balance.
+#   This script           owns everything the player sees and touches.
+#
+# Nothing here decides anything about the game. It asks the simulation for a
+# flat description of the scene once per tick, and draws it. That is what keeps
+# the port honest: the 224 self-tests in the C tree still test the game, and a
+# rendering bug cannot quietly become a gameplay bug.
+#
+# The snapshot is read straight out of two packed arrays by index, with no
+# intermediate objects. Building a Dictionary per ship per frame would be
+# simpler to read and would allocate thousands of times a second; at 60 Hz with
+# a few hundred entities that is the difference between a frame budget and a
+# frame problem. The section layout is documented in ext/hf_bridge.h and the
+# constants below mirror it exactly.
+class_name HulkfallBattle
+extends Node2D
+
+# The snapshot layout, re-exported from the generated HfLayout.
+# Values live in C (ext/hf_bridge.h); scripts/hf_layout.gd is generated from it;
+# these aliases keep the short names this file reads better with. A name that
+# disagrees with C is now a parse error rather than a silently wrong offset.
+const L := preload("res://scripts/hf_layout.gd")
+const HF_TICK_HZ := L.HF_TICK_HZ
+const HF_TICK_DT := L.HF_TICK_DT
+const SNAP_VERSION := L.HF_SNAP_VERSION
+const SH_HEADER := L.HF_SNAP_HEADER
+const SH_CAMERA := L.HF_SNAP_CAMERA
+const SH_STATS := L.HF_SNAP_STATS
+const SH_SHIP := L.HF_SNAP_SHIP
+const SH_SHOT := L.HF_SNAP_SHOT
+const SH_FX := L.HF_SNAP_FX
+const SH_DEBRIS := L.HF_SNAP_DEBRIS
+const SH_SHOCK := L.HF_SNAP_SHOCK
+const SH_SHOTFX := L.HF_SNAP_SHOTFX
+const SH_DRONE := L.HF_SNAP_DRONE
+const SH_LOOT := L.HF_SNAP_LOOT
+const H_N_SHIPS := L.HF_SH_N_SHIPS
+const H_N_SHOTS := L.HF_SH_N_SHOTS
+const H_N_FX := L.HF_SH_N_FX
+const H_N_DEBRIS := L.HF_SH_N_DEBRIS
+const H_N_SHOCKS := L.HF_SH_N_SHOCKS
+const H_N_SHOTFX := L.HF_SH_N_SHOTFX
+const H_N_DRONES := L.HF_SH_N_DRONES
+const H_N_LOOT := L.HF_SH_N_LOOT
+const H_OUTCOME := L.HF_SH_OUTCOME
+const H_PAUSED := L.HF_SH_PAUSED
+const H_LEVEL := L.HF_SH_LEVEL
+const H_GROWTH := L.HF_SH_GROWTH
+const H_LEVEL_TIME := L.HF_SH_LEVEL_TIME
+const H_BOSS_ALIVE := L.HF_SH_BOSS_ALIVE
+const H_ORGANIC := L.HF_SH_ORGANIC
+const CAM := L.HF_SNAP_HEADER
+const ST := L.HF_SNAP_HEADER + L.HF_SNAP_CAMERA
+const C_X := L.HF_SC_X
+const C_Y := L.HF_SC_Y
+const C_ZOOM := L.HF_SC_ZOOM
+const C_SHAKE := L.HF_SC_SHAKE
+const C_FLASH := L.HF_SC_FLASH
+const C_TIME := L.HF_SC_TIME
+const C_RUN_TIME := L.HF_SC_RUN_TIME
+const C_BANNER := L.HF_SC_BANNER
+const S_HULL := L.HF_SS_HULL_FRAC
+const S_SHIELD := L.HF_SS_SHIELD_FRAC
+const S_SHIELD_STATE := L.HF_SS_SHIELD_STATE
+const S_ARMOR := L.HF_SS_ARMOR_FRAC
+const S_LEVEL := L.HF_SS_LEVEL
+const S_XP := L.HF_SS_XP_FRAC
+const S_KILLS := L.HF_SS_KILLS
+const S_MODS := L.HF_SS_MODS_DESTROYED
+const S_CHUNKS := L.HF_SS_CHUNKS
+const S_BOSSES := L.HF_SS_BOSSES
+const S_SURVIVED := L.HF_SS_SURVIVED
+const S_PHASE_POWER := L.HF_SS_PHASE_POWER
+const S_N_WEAPONS := L.HF_SS_N_WEAPONS
+const S_PENDING := L.HF_SS_PENDING_LEVELS
+const S_CHESTS := L.HF_SS_CHESTS
+const S_ELITES := L.HF_SS_ELITES
+const SH_X := L.HF_SSH_X
+const SH_Y := L.HF_SSH_Y
+const SH_ROT := L.HF_SSH_ROT
+const SH_SCALE := L.HF_SSH_SCALE
+const SH_TINT_R := L.HF_SSH_TINT_R
+const SH_TINT_G := L.HF_SSH_TINT_G
+const SH_TINT_B := L.HF_SSH_TINT_B
+const SH_TINT_A := L.HF_SSH_TINT_A
+const SH_SHIELD_STATE := L.HF_SSH_SHIELD_STATE
+const SH_SHIELD_FRAC := L.HF_SSH_SHIELD_FRAC
+const SH_HULL_FRAC := L.HF_SSH_HULL_FRAC
+const SH_FLASH := L.HF_SSH_FLASH
+const SH_BURN := L.HF_SSH_BURN
+const SH_SPAWN := L.HF_SSH_SPAWN_ANIM
+const SH_RADIUS := L.HF_SSH_RADIUS
+const SH_VX := L.HF_SSH_VX
+const SH_VY := L.HF_SSH_VY
+const SH_LENGTH := L.HF_SSH_LENGTH
+const SH_BEAM := L.HF_SSH_BEAM
+const SH_WORLD_PER_PX := L.HF_SSH_WORLD_PER_PX
+const SH_SHIELD_BREAK := L.HF_SSH_SHIELD_BREAK
+const SH_SHIELD_MAX := L.HF_SSH_SHIELD_MAX
+const SI_STRIDE := L.HF_SHIP_INT_STRIDE
+const SI_SPRITE := L.HF_SSI_SPRITE
+const SI_FLAGS := L.HF_SSI_FLAGS
+const SI_TIER := L.HF_SSI_TIER
+const SI_DESIGN := L.HF_SSI_DESIGN
+const SI_FACTION := L.HF_SSI_FACTION
+const SI_SIZE := L.HF_SSI_SIZE
+const SI_MATERIAL := L.HF_SSI_MATERIAL
+const SI_MODS := L.HF_SSI_MODS_ALIVE
+const SHIPF_PLAYER := L.HF_SHIPF_PLAYER
+const SHIPF_BOSS := L.HF_SHIPF_BOSS
+const SHIPF_ELITE := L.HF_SHIPF_ELITE
+const SHIPF_ORGANIC := L.HF_SHIPF_ORGANIC
+const SHIPF_FIRING := L.HF_SHIPF_FIRING
+const SP_X := L.HF_SP_X
+const SP_Y := L.HF_SP_Y
+const SP_PX := L.HF_SP_PX
+const SP_PY := L.HF_SP_PY
+const SP_VX := L.HF_SP_VX
+const SP_VY := L.HF_SP_VY
+const SP_R := L.HF_SP_R
+const SP_G := L.HF_SP_G
+const SP_B := L.HF_SP_B
+const SP_A := L.HF_SP_A
+const SP_RADIUS := L.HF_SP_RADIUS
+const SP_LIFE := L.HF_SP_LIFE
+const SP_KIND := L.HF_SP_KIND
+const SP_SPIN := L.HF_SP_SPIN
+const SPI_STRIDE := L.HF_SHOT_INT_STRIDE
+const SPI_FROM_PLAYER := L.HF_SPI_FROM_PLAYER
+const SPI_KIND := L.HF_SPI_KIND
+const SPI_STYLE := L.HF_SPI_STYLE
+
+# What a round looks like in flight. Seven looks rather than one, because an ion
+# bolt, a plasma bolt and a point-defence needle are all "a bullet" to the
+# collision code and nothing alike to the eye.
+const PS_PLAIN := L.HF_PROJ_STYLE_PLAIN
+const PS_NEEDLE := L.HF_PROJ_STYLE_NEEDLE
+const PS_LANCE := L.HF_PROJ_STYLE_LANCE
+const PS_BLOOM := L.HF_PROJ_STYLE_BLOOM
+const PS_ARC := L.HF_PROJ_STYLE_ARC
+const PS_CHARGE := L.HF_PROJ_STYLE_CHARGE
+const PS_DRONE := L.HF_PROJ_STYLE_DRONE
+# And what it is, for anything that declared no style.
+const PK_BULLET := L.HF_PROJ_BULLET
+const PK_SLUG := L.HF_PROJ_SLUG
+const PK_SHELL := L.HF_PROJ_SHELL
+const PK_MISSILE := L.HF_PROJ_MISSILE
+const SF_X := L.HF_SF_X
+const SF_Y := L.HF_SF_Y
+const SF_VX := L.HF_SF_VX
+const SF_VY := L.HF_SF_VY
+const SF_R := L.HF_SF_R
+const SF_G := L.HF_SF_G
+const SF_B := L.HF_SF_B
+const SF_A := L.HF_SF_A
+const SF_SIZE := L.HF_SF_SIZE
+const SF_LIFE := L.HF_SF_LIFE
+const SFI_KIND := L.HF_SFI_KIND
+const SFI_STRIDE := L.HF_FX_INT_STRIDE
+const FX_SPARK := L.HF_FX_SPARK
+const FX_SMOKE := L.HF_FX_SMOKE
+const FX_EMBER := L.HF_FX_EMBER
+const FX_FLASH := L.HF_FX_FLASH
+const FX_BLOOD := L.HF_FX_BLOOD
+const FX_ICHOR := L.HF_FX_ICHOR
+const SD_X := L.HF_SD_X
+const SD_Y := L.HF_SD_Y
+const SD_ROT := L.HF_SD_ROT
+const SD_SCALE := L.HF_SD_SCALE
+const SD_LIFE := L.HF_SD_LIFE
+const SD_LIFE_MAX := L.HF_SD_LIFE_MAX
+const SD_BURN := L.HF_SD_BURN
+const SD_W := L.HF_SD_W
+const SD_H := L.HF_SD_H
+const SDI_STRIDE := L.HF_DEBRIS_INT_STRIDE
+const SK_X := L.HF_SK_X
+const SK_Y := L.HF_SK_Y
+const SK_RADIUS := L.HF_SK_RADIUS
+const SK_MAX_RADIUS := L.HF_SK_MAX_RADIUS
+const SK_LIFE := L.HF_SK_LIFE
+const SK_LIFE_MAX := L.HF_SK_LIFE_MAX
+const SK_FLESH := L.HF_SK_FLESH
+const SK_DAMAGE := L.HF_SK_DAMAGE
+const SX_X0 := L.HF_SX_X0
+const SX_Y0 := L.HF_SX_Y0
+const SX_X1 := L.HF_SX_X1
+const SX_Y1 := L.HF_SX_Y1
+const SX_R := L.HF_SX_R
+const SX_G := L.HF_SX_G
+const SX_B := L.HF_SX_B
+const SX_A := L.HF_SX_A
+const SX_WIDTH := L.HF_SX_WIDTH
+const SX_LIFE := L.HF_SX_LIFE
+const SXI_STRIDE := L.HF_SHOTFX_INT_STRIDE
+const SL_X := L.HF_SL_X
+const SL_Y := L.HF_SL_Y
+const SL_R := L.HF_SL_R
+const SL_G := L.HF_SL_G
+const SL_B := L.HF_SL_B
+const SLI_STRIDE := L.HF_LOOT_INT_STRIDE
+
+# hangar-launched strike craft
+const H_N_STRIKE := L.HF_SH_N_STRIKE
+const SH_STRIKE := L.HF_SNAP_STRIKE
+const ST_X := L.HF_ST_X
+const ST_Y := L.HF_ST_Y
+const ST_VX := L.HF_ST_VX
+const ST_VY := L.HF_ST_VY
+const ST_ROT := L.HF_ST_ROT
+const ST_HP := L.HF_ST_HP
+const ST_LIFE := L.HF_ST_LIFE
+const ST_CLEAR := L.HF_ST_CLEAR
+const STI_STRIDE := L.HF_SNAP_STRIKE_INT_STRIDE
+const STI_FROM_PLAYER := L.HF_STI_FROM_PLAYER
+const SIZE_CRUISER := L.HF_SIZE_CRUISER
+const SH_RIPPLE := L.HF_SNAP_RIPPLE
+const SR_LX := L.HF_SR_LX
+const SR_LY := L.HF_SR_LY
+const SR_AGE := L.HF_SR_AGE
+const SR_POWER := L.HF_SR_POWER
+
+# ── nodes ──
+#
+# The scene is built here rather than in a .tscn. A hand-written scene file is
+# three hundred lines of resource ids that nothing type-checks, and the first
+# time a sub-resource id is wrong the failure is a blank screen with no message.
+# Building it in code means the structure of the game is one readable function,
+# and every node is created with the properties it needs already set.
+var world: Node2D
+var glow_behind: Node2D
+var ships_layer: Node2D
+var glow_front: Node2D
+var camera: Camera2D
+var sky: ColorRect
+var hud: Control
+var hud_layer: CanvasLayer
+var screens: Control
+var screens_layer: CanvasLayer
+var hangar: Control
+var run_index := 0
+var audio: Node
+
+# ── simulation ──
+# Typed so GDScript reaches the methods through ptrcall rather than the
+# Variant path: same result, a fraction of the cost, several times a frame.
+var sim: HulkfallSim
+var floats := PackedFloat32Array()
+var ints := PackedInt32Array()
+var caps := PackedInt32Array()
+var meta_buf := PackedInt32Array()
+var sprite_buf := PackedByteArray()
+
+var accumulator := 0.0
+var running := false
+var manual := false
+
+# Screenshot mode. When set, the simulation is advanced once to the requested
+# moment and then held, so the frame that gets saved is exactly that moment.
+var shot_path := ""
+var shot_at := 20.0
+var _glow := true
+var _show_world := true
+var _show_hud := true
+var _hide_behind := false
+var _hide_front := false
+var _hide_ships := false
+var sky_gain := 1.0
+var zoom_gain := 1.0
+# What a screenshot run waits for before it freezes. `cards`, `chest` and `over`
+# wait for a screen; `shield`, `shield-low`, `shield-break` and `shield-rise`
+# wait for a state of the player's bubble, which lasts a fraction of a second
+# and so cannot be reached by guessing a second.
+var hold := ""
+# True when the session should open on the carrier rather than mid-fight.
+var start_in_hangar := true
+# Set once the command line has been read; a screenshot run must not open a menu
+# over the frame it was asked for.
+var shot_path_is_set := false
+
+var seed_value := 7
+var bot := "duel"
+var icons_path := ""
+var shields_path := ""
+# A named shield pose for a screenshot, or "" for the live shield. See
+# `_shield_pose` for the set; this is a development view, like `--icons`.
+var pose_name := ""
+# Development view: fill the frame with one round of every weapon look the table
+# can produce. Same reason --icons and --shields exist — the styles are otherwise
+# only ever visible a few at a time, in whatever a run happens to be doing.
+var stage_styles := false
+
+func _parse_args() -> void:
+	var args := OS.get_cmdline_user_args()
+	for i in args.size():
+		if args[i] == "--seed" and i + 1 < args.size():
+			seed_value = int(args[i + 1])
+		elif args[i] == "--bot" and i + 1 < args.size():
+			bot = args[i + 1]
+		elif args[i] == "--shot" and i + 1 < args.size():
+			shot_path = args[i + 1]
+		elif args[i] == "--shot-at" and i + 1 < args.size():
+			shot_at = float(args[i + 1])
+		elif args[i] == "--hold" and i + 1 < args.size():
+			hold = args[i + 1]
+		elif args[i] == "--zoom" and i + 1 < args.size():
+			# Presentation only: a magnified camera, for frames where the thing
+			# being looked at is a hundred pixels across. The simulation is not
+			# touched, so the frame is still the frame that second produced.
+			zoom_gain = float(args[i + 1])
+		elif args[i] == "--styles":
+			stage_styles = true
+		elif args[i] == "--no-glow":
+			_glow = false
+		elif args[i] == "--sky-gain" and i + 1 < args.size():
+			sky_gain = float(args[i + 1])
+		elif args[i] == "--no-world":
+			_show_world = false
+		elif args[i] == "--no-hud":
+			_show_hud = false
+		elif args[i] == "--no-behind":
+			_hide_behind = true
+		elif args[i] == "--no-front":
+			_hide_front = true
+		elif args[i] == "--no-ships-layer":
+			_hide_ships = true
+		elif args[i] == "--icons" and i + 1 < args.size():
+			# Development only: draw every module icon on one sheet and quit.
+			# The icons are what the card screen is judged by, and judging 33 of
+			# them one card at a time is 33 runs.
+			icons_path = args[i + 1]
+		elif args[i] == "--shields" and i + 1 < args.size():
+			# Development only: draw the shield bubble's states side by side.
+			shields_path = args[i + 1]
+		elif args[i] == "--pose" and i + 1 < args.size():
+			# Development only: pose the player's shield before the shot, so each
+			# of the bubble's states can be photographed in a live fight.
+			pose_name = args[i + 1]
+var _freeze := false
+var _shot_grace := 3
+var _probe_i := PackedInt32Array()
+var _probe_f := PackedFloat32Array()
+
+# Int mirror sections start where the matching float section starts, but packed
+# with their own strides. They are laid out in the same order as the float
+# sections that produce them, so the offsets are a running sum.
+var i_ships := 0
+var i_shots := 0
+var i_fx := 0
+var i_debris := 0
+var i_shotfx := 0
+var i_loot := 0
+
+# Texture cache: one texture per sprite handle, re-uploaded only when the
+# simulation says the pixels behind it moved. A hull's artwork changes when it
+# is hit, which is often enough that re-uploading every frame would be wasteful
+# and rare enough that re-uploading on demand is free.
+var textures := {}
+var tex_version := {}
+var tex_seen := {}
+var frame := 0
+
+# Scratch for the draw pass, reused so a frame allocates nothing.
+var _rect := Rect2()
+
+func _ready() -> void:
+	add_to_group("battle")
+	# Options are read before anything is built: the scene's construction
+	# depends on them, and a flag that is parsed after the thing it configures
+	# has already been created is a flag that silently does nothing.
+	_parse_args()
+	# Recorded here rather than at the point of use: the carrier decides whether
+	# to open from this flag, and a screenshot run must not put a menu over the
+	# frame it was asked to render.
+	shot_path_is_set = shot_path != ""
+	_build_scene()
+
+	# The icon sheet is a development view with no simulation behind it: it draws
+	# the icon set, saves a frame and exits.
+	if icons_path != "":
+		_icon_sheet()
+		return
+	# The shield sheet likewise: it draws the bubble's states from posed values.
+	if shields_path != "":
+		_shield_sheet()
+		return
+
+	sim = HulkfallSim.new()
+	caps.resize(4)
+	if sim.snapshot_caps(caps) != 4:
+		push_error("hulkfall: the native library does not report snapshot caps")
+		return
+	if int(caps[2]) != SNAP_VERSION:
+		push_error("hulkfall: snapshot version %d but this script speaks %d" % [caps[2], SNAP_VERSION])
+		return
+
+	floats.resize(int(caps[0]))
+	ints.resize(int(caps[1]))
+	meta_buf.resize(4)
+	_probe_i.resize(128)
+	_probe_f.resize(8)
+
+	if not sim.start(seed_value, bot, 1600):
+		push_error("hulkfall: simulation failed to start: %s" % sim.last_error())
+		return
+	running = true
+	# Interactive when someone is actually playing, or when a screenshot asked to
+	# be held on a modal screen. Never otherwise.
+	screens.bind(self, shot_path == "" or hold != "")
+	hangar.bind(self)
+	# A screenshot run has no one to hear it, and building the bank would cost
+	# seconds per capture for nothing.
+	if shot_path == "":
+		audio.bind(self)
+
+	# A played session opens on the carrier, not mid-fight: the first decision a
+	# run asks for is which hull to take and what to spend. A screenshot run does
+	# not, unless it explicitly asked for the carrier -- it was asked for a frame
+	# of the game, and covering that frame with a menu is not that frame.
+	if hold == "hangar" or (start_in_hangar and not shot_path_is_set):
+		hangar.open()
+
+	# Screenshot mode fast-forwards the simulation to the requested second in a
+	# single frame, using the same fixed step the game uses, and then stops
+	# advancing it. Because the simulation is deterministic, the frozen frame is
+	# the frame the game would have been showing at that second — which is what
+	# makes a screenshot evidence rather than a picture. It is the same
+	# guarantee the C binary's `--shot` mode gives.
+	if shot_path != "":
+		var ticks := int(shot_at * HF_TICK_HZ)
+		if pose_name != "":
+			# A posed shield frame: run to the requested second, then set the
+			# bubble's fields and freeze. See _pose_run.
+			ticks = _pose_run(ticks)
+		elif hold != "":
+			# Step until the screen we want is actually up, rather than until a
+			# guessed second. Because set_interactive makes the run stop on it,
+			# this terminates on its own the moment the screen appears.
+			var cap := HF_TICK_HZ * 900.0
+			ticks = 0
+			while ticks < cap:
+				sim.step(HF_TICK_DT)
+				ticks += 1
+				if hold == "cards":
+					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+						break
+				# Run the whole thing out, to reach the summary screen. The
+				# ending is the one frame a run only ever shows once, so it is
+				# the one most worth looking at.
+				elif hold == "over":
+					if sim.outcome() != 0:
+						break
+					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+						sim.card_choose(0)
+				# Waiting for a chest means answering every card on the way: the
+				# run is interactive, so the first card would otherwise stop it
+				# for good and the chest would never be reached.
+				elif hold == "chest":
+					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+						sim.card_choose(0)
+					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
+						break
+				else:
+					# A shield moment, which is not a screen: it is a state of a
+					# hull that lasts a fraction of a second, so waiting for one
+					# has to look at the world. Cards and chests on the way are
+					# answered, because a run held on a shield has no one to
+					# answer them — and a chest left open would freeze the run on
+					# a chest screen, which is precisely the mistake a first
+					# version of this made.
+					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+						sim.card_choose(0)
+					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
+						sim.chest_confirm(0)
+					elif _shield_hold_reached(ticks):
+						break
+			# A chest reveal is deliberately slow, so a frame captured the
+			# instant it opens shows an empty screen. Let it finish before
+			# freezing: the reveal is the thing worth looking at.
+			if hold == "chest":
+				for i in 240:
+					sim.step(HF_TICK_DT)
+			print("hulkfall: held on '%s' at %d ticks (%.1fs)" % [hold, ticks, ticks / HF_TICK_HZ])
+		else:
+			for i in ticks:
+				sim.step(HF_TICK_DT)
+		_freeze = true
+		print("hulkfall: screenshot at t=%.1fs, %d ticks" % [shot_at, ticks])
+
+# ── the icon sheet (development only) ────────────────────────────────────────
+
+# Builds the contact sheet of every module icon, saves it and quits. There is no
+# simulation behind it: it is a view for judging the icon set as a set, which is
+# the one thing a card screenshot cannot show.
+func _icon_sheet() -> void:
+	# On its own canvas layer: a Control parented to this Node2D would inherit
+	# the world camera's transform, which is wherever the run left it.
+	var layer := CanvasLayer.new()
+	layer.name = "IconSheetLayer"
+	layer.layer = 50
+	add_child(layer)
+	var sheet := Control.new()
+	sheet.name = "IconSheet"
+	sheet.set_anchors_preset(Control.PRESET_FULL_RECT)
+	sheet.set_script(load("res://scripts/icon_sheet.gd"))
+	layer.add_child(sheet)
+	# Textures and the glow need a frame or two before the viewport is worth
+	# reading, exactly as in shot mode.
+	for i in 3:
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var err := img.save_png(icons_path)
+	if err != OK:
+		printerr("hulkfall: could not write %s (%d)" % [icons_path, err])
+	else:
+		print("hulkfall: wrote %s (%dx%d)" % [icons_path, img.get_width(), img.get_height()])
+	get_tree().quit(0)
+
+# ── posed shield frames (development only) ───────────────────────────────────
+#
+# The four bubble states are transient properties of a live fight, and waiting
+# for each one to happen is not evidence. A ripple lives four tenths of a second
+# and a break less than one, so a `--hold` loop almost never lands on either;
+# worse, the shield spends nearly the whole run at full charge, because it
+# regenerates faster than a bot loses it — and when the moment does arrive, a
+# card or a chest screen can open over it, which is exactly what a hold loop
+# then captures.
+#
+# So `--pose <state>` runs to the requested second like any other shot and then
+# sets the fields the damage code sets: charge, state, break timer, hit bloom
+# and a list of ripples with chosen ages. `hf_bridge_debug_shield` does the
+# writing; the drawing is the ordinary `_draw_shield`. The world around the
+# bubble is the real one, at the real second, of the real seed — so what the
+# frame shows is a state the game could have been in, posed rather than waited
+# for. The comparison of all of them at once is `--shields`.
+func _pose_run(ticks: int) -> int:
+	for i in ticks:
+		sim.step(HF_TICK_DT)
+	# A chest reveal can still be on screen at the second chosen, and a bubble
+	# behind a modal screen is not evidence. The run is not interactive here, so
+	# nothing is waiting on an answer: stepping past it is enough.
+	var guard := 0
+	while guard < 600:
+		sim.snapshot(floats, ints, int(caps[0]), int(caps[1]))
+		if not _modal_open():
+			break
+		sim.step(HF_TICK_DT)
+		ticks += 1
+		guard += 1
+	var p := _shield_pose()
+	if not sim.debug_shield(p, p.size()):
+		push_warning("hulkfall: no live player hull to pose a shield on")
+	else:
+		print("hulkfall: posed shield '%s' at %.1fs" % [pose_name, ticks / HF_TICK_HZ])
+	return ticks
+
+func _modal_open() -> bool:
+	if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+		return true
+	return sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0
+
+# The poses, as the bridge wants them: { frac, state, break, hit, n_ripples,
+# then n × {lx, ly, age, power} }. Ripoffs are in the hull's own frame, which is
+# what makes them turn with the ship; the direction is all that matters to the
+# drawing, which pushes each one out to the bubble's rim.
+func _shield_pose() -> PackedFloat32Array:
+	match pose_name:
+		"hit":
+			return PackedFloat32Array([0.62, 1, 0.0, 0.9, 1, -0.95, -0.30, 0.18, 0.9])
+		"ripples":
+			return PackedFloat32Array([0.88, 0, 0.0, 0.0, 3,
+					-0.90, -0.40, 0.10, 1.0, 0.80, -0.60, 0.45, 0.8, 0.20, 1.00, 0.75, 0.5])
+		"low":
+			return PackedFloat32Array([0.26, 0, 0.0, 0.0, 1, 0.40, -0.90, 0.30, 0.6])
+		"critical":
+			return PackedFloat32Array([0.09, 1, 0.0, 0.9, 1, -0.60, -0.80, 0.12, 0.8])
+		"break":
+			return PackedFloat32Array([0.0, 2, 0.8, 0.0, 0])
+		"broken":
+			return PackedFloat32Array([0.0, 2, 0.0, 0.0, 0])
+		"rise":
+			return PackedFloat32Array([0.34, 3, 0.0, 0.0, 0])
+	return PackedFloat32Array([1.0, 0, 0.0, 0.0, 0]) # "up", and the default
+
+# ── the shield sheet (development only) ──────────────────────────────────────
+
+# Draws every bubble state side by side with the same function the game uses.
+func _shield_sheet() -> void:
+	var layer := CanvasLayer.new()
+	layer.name = "ShieldSheetLayer"
+	layer.layer = 50
+	add_child(layer)
+	var sheet := Control.new()
+	sheet.name = "ShieldSheet"
+	sheet.set_anchors_preset(Control.PRESET_FULL_RECT)
+	sheet.set_script(load("res://scripts/shield_sheet.gd"))
+	layer.add_child(sheet)
+	# The world layer's radial brush, so the sheet's glows are drawn with the
+	# same falloff the bubble uses in the game rather than an approximation.
+	sheet.set("soft", glow_front.get("soft"))
+	for i in 3:
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var err := img.save_png(shields_path)
+	if err != OK:
+		printerr("hulkfall: could not write %s (%d)" % [shields_path, err])
+	else:
+		print("hulkfall: wrote %s (%dx%d)" % [shields_path, img.get_width(), img.get_height()])
+	get_tree().quit(0)
+
+# ── held shield frames ───────────────────────────────────────────────────────
+#
+# A shield ripple lives about four tenths of a second, and the emitter breaking
+# is over in less than one, so a still taken at an arbitrary second is very
+# unlikely to contain either: the C side pushes a ripple on the hit and it is
+# gone long before the next screenshot is chosen. `--hold shield` waits for the
+# state instead of guessing the second, which is the same idea as `--hold cards`
+# applied to the world rather than to a screen.
+#
+# Nothing here is faked. The condition is read out of the snapshot, and the run
+# reaches it by stepping the ordinary deterministic 60 Hz clock, so the frame
+# that comes out is a frame the game would really have shown. The variants are
+# the four things the bubble has to say: `shield` a fresh hit, `shield-low` a
+# worn emitter, `shield-break` the moment it goes down, `shield-rise` it coming
+# back.
+func _shield_hold_reached(ticks: int) -> bool:
+	# Give the run time to meet something. An untouched shield at t=2s is not
+	# evidence of anything.
+	if ticks < HF_TICK_HZ * 12:
+		return false
+	# A bubble behind a modal screen is not evidence, so a screen on top of the
+	# moment disqualifies the moment rather than being captured with it.
+	if _modal_open():
+		return false
+	sim.snapshot(floats, ints, int(caps[0]), int(caps[1]))
+	var n_ships := int(floats[H_N_SHIPS])
+	var ships_at := SH_HEADER + SH_CAMERA + SH_STATS
+	var rip_at := ripple_at(floats)
+	for s in n_ships:
+		if ints[s * SI_STRIDE + SI_FLAGS] & SHIPF_PLAYER == 0:
+			continue
+		var b := ships_at + s * SH_SHIP
+		if floats[b + SH_SHIELD_MAX] <= 0.0:
+			return false
+		var state := int(floats[b + SH_SHIELD_STATE])
+		var frac := floats[b + SH_SHIELD_FRAC]
+		match hold:
+			"shield-break":
+				return floats[b + SH_SHIELD_BREAK] >= 0.8
+			"shield-rise":
+				return state == 3 and frac >= 0.12
+			"shield-low":
+				return state != 2 and frac <= 0.45 and frac >= 0.12
+			_:
+				return state != 2 and frac < 0.99 and _ripple_peak(rip_at + s * SH_RIPPLE) >= 0.15
+	return false
+
+# The strongest ripple currently mid-flight on a hull. A ripple that has just
+# landed has barely expanded and one at the end of its life is nearly gone, so
+# the window worth capturing is the middle of it.
+func _ripple_peak(base: int) -> float:
+	var best := 0.0
+	for r in 4:
+		var o := base + r * SH_RIPPLE
+		var age := floats[o + SR_AGE]
+		var power := floats[o + SR_POWER]
+		if age >= 1.0 or power <= 0.0 or age < 0.10 or age > 0.55:
+			continue
+		best = maxf(best, power)
+	return best
+
+# Where the ripple section begins: after the loot section, which is the last of
+# the sections whose size the header counts. Every reader of ripples goes
+# through here, so there is one copy of the running sum rather than three.
+func ripple_at(f: PackedFloat32Array) -> int:
+	var at := SH_HEADER + SH_CAMERA + SH_STATS
+	at += int(f[H_N_SHIPS]) * SH_SHIP
+	at += int(f[H_N_SHOTS]) * SH_SHOT
+	at += int(f[H_N_FX]) * SH_FX
+	at += int(f[H_N_DEBRIS]) * SH_DEBRIS
+	at += int(f[H_N_SHOCKS]) * SH_SHOCK
+	at += int(f[H_N_SHOTFX]) * SH_SHOTFX
+	at += int(f[H_N_DRONES]) * SH_DRONE
+	at += int(f[H_N_LOOT]) * SH_LOOT
+	return at
+
+# The renderer, assembled.
+#
+# The glow is a WorldEnvironment rather than anything in this script: Godot's
+# Forward+ renderer will bloom whatever crosses its brightness threshold, on the
+# GPU, at whatever resolution it likes. The original had to render the world to
+# a texture, downsample it twice and add the copies back on the CPU to get a
+# fraction of the same effect — which is the single biggest reason for the port.
+func _build_scene() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_CANVAS
+	env.glow_enabled = _glow
+	env.glow_intensity = 1.05
+	env.glow_strength = 1.0
+	env.glow_bloom = 0.22
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	# Only genuinely bright things bloom. Set low enough that the hull lighting
+	# glows too and the whole frame turns to soup; the threshold is doing the
+	# same job the additive blend did for the hand-rolled version — black
+	# contributes nothing — but here it can be tuned rather than faked.
+	env.glow_hdr_threshold = 0.92
+	env.glow_hdr_scale = 2.0
+	env.set_glow_level(1, 0.4)
+	env.set_glow_level(2, 0.8)
+	env.set_glow_level(3, 1.0)
+	env.set_glow_level(4, 0.8)
+	env.set_glow_level(5, 0.4)
+	var we := WorldEnvironment.new()
+	we.name = "Glow"
+	we.environment = env
+	add_child(we)
+
+	# The sky is its own canvas layer far behind everything, so it is not
+	# affected by the camera's shake and does not have to be redrawn per frame.
+	var sky_layer := CanvasLayer.new()
+	sky_layer.name = "Sky"
+	sky_layer.layer = -100
+	add_child(sky_layer)
+	sky = ColorRect.new()
+	sky.name = "SkyRect"
+	sky.set_anchors_preset(Control.PRESET_FULL_RECT)
+	sky.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = load("res://shaders/sky.gdshader")
+	sky.material = sky_mat
+	sky_layer.add_child(sky)
+
+	world = Node2D.new()
+	world.name = "World"
+	world.visible = _show_world
+	add_child(world)
+
+	glow_behind = _make_layer("GlowBehind", 0, true)
+	ships_layer = _make_layer("Ships", 1, false)
+	glow_front = _make_layer("GlowFront", 2, true)
+	glow_behind.visible = not _hide_behind
+	ships_layer.visible = not _hide_ships
+	glow_front.visible = not _hide_front
+
+	camera = Camera2D.new()
+	camera.name = "Camera2D"
+	world.add_child(camera)
+	camera.make_current()
+
+	hud_layer = CanvasLayer.new()
+	hud_layer.name = "HUD"
+	hud_layer.visible = _show_hud
+	hud_layer.layer = 100
+	add_child(hud_layer)
+	hud = Control.new()
+	hud.name = "Hud"
+	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.set_script(load("res://scripts/hud.gd"))
+	hud.battle = self
+	hud_layer.add_child(hud)
+
+	# The modal screens sit above the interface and below nothing: while a card
+	# or a chest is up, it owns the frame.
+	screens_layer = CanvasLayer.new()
+	screens_layer.name = "Screens"
+	screens_layer.layer = 200
+	add_child(screens_layer)
+	screens = Control.new()
+	screens.name = "Modals"
+	screens.set_anchors_preset(Control.PRESET_FULL_RECT)
+	screens.set_script(load("res://scripts/screens.gd"))
+	screens_layer.add_child(screens)
+
+	# The carrier lives on the same layer as the modal screens and above them:
+	# between runs it is the whole interface, and while a run is on it is not
+	# there at all.
+	hangar = Control.new()
+	hangar.name = "Hangar"
+	hangar.set_script(load("res://scripts/hangar.gd"))
+	screens_layer.add_child(hangar)
+
+	# Audio is a plain node rather than an autoload: it has nothing to do until
+	# there is a simulation to listen to, and it needs the snapshot offsets.
+	audio = Node.new()
+	audio.name = "Audio"
+	audio.set_script(load("res://scripts/audio.gd"))
+	add_child(audio)
+
+func _make_layer(node_name: String, which: int, additive: bool) -> Node2D:
+	var node := Node2D.new()
+	node.name = node_name
+	node.set_script(load("res://scripts/draw_layer.gd"))
+	node.battle = self
+	node.layer = which
+	if additive:
+		var mat := CanvasItemMaterial.new()
+		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+		node.material = mat
+	world.add_child(node)
+	return node
+
+func _exit_tree() -> void:
+	if sim and running:
+		sim.stop()
+
+# True while a screenshot run is holding the simulation still. Anything that
+# animates from wall-clock time rather than out of the snapshot has to stop with
+# it, or the same shot taken twice is two different images and the whole claim
+# of shot mode — same seed, same PNG — stops being true.
+func frozen() -> bool:
+	return _freeze
+
+func _process(delta: float) -> void:
+	if not running:
+		return
+
+	# The simulation runs at its own fixed rate no matter what the frame rate
+	# does. That is not a detail: the C side is deterministic at exactly 60 Hz,
+	# and stepping it by a variable frame time would make the same seed produce
+	# a different run on a different machine.
+	if not _freeze:
+		accumulator += min(delta, 0.25)
+		var steps := 0
+		while accumulator >= HF_TICK_DT and steps < 8:
+			sim.step(HF_TICK_DT)
+			accumulator -= HF_TICK_DT
+			steps += 1
+		sample_input()
+
+	sim.snapshot(floats, ints, int(caps[0]), int(caps[1]))
+	frame += 1
+
+	var n_ships := int(floats[H_N_SHIPS])
+	var n_shots := int(floats[H_N_SHOTS])
+	var n_fx := int(floats[H_N_FX])
+	var n_debris := int(floats[H_N_DEBRIS])
+	var n_shotfx := int(floats[H_N_SHOTFX])
+	var n_loot := int(floats[H_N_LOOT])
+
+	i_ships = 0
+	i_shots = i_ships + n_ships * SI_STRIDE
+	i_fx = i_shots + n_shots * SPI_STRIDE
+	i_debris = i_fx + n_fx * 1
+	i_shotfx = i_debris + n_debris * SDI_STRIDE
+	i_loot = i_shotfx + n_shotfx * SXI_STRIDE
+
+	_sync_sprites()
+	_update_camera()
+	_update_sky()
+
+	ships_layer.queue_redraw()
+	glow_behind.queue_redraw()
+	glow_front.queue_redraw()
+	hud.refresh(floats, ints)
+
+	if shot_path != "":
+		_maybe_save_shot()
+
+# The run is over and the summary is on screen; ENTER takes the player back to
+# the carrier to spend what it earned. Without this the only way out of a
+# finished run is to close the game.
+func _unhandled_input(event: InputEvent) -> void:
+	if hangar == null or hangar.is_open():
+		return
+	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	if outcome_reached() and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
+		hangar.open()
+		get_viewport().set_input_as_handled()
+
+func restart_run() -> void:
+	if sim.is_running():
+		sim.stop()
+	textures.clear()
+	tex_version.clear()
+	tex_seen.clear()
+	frame = 0
+	accumulator = 0.0
+	run_index += 1
+	if not sim.start_meta(seed_value + run_index, bot, 1600):
+		push_error("hulkfall: run failed to start: %s" % sim.last_error())
+		return
+	running = true
+	_freeze = false
+	_shot_grace = 3
+
+func outcome_reached() -> bool:
+	return running and floats.size() > HulkfallBattle.H_OUTCOME and int(floats[HulkfallBattle.H_OUTCOME]) != 0
+
+# Waits a few frames before saving: the sprite textures are uploaded during the
+# first update, and the glow needs a frame to settle. Saving on frame one would
+# produce an image of a working game mid-setup and make it look broken.
+func _maybe_save_shot() -> void:
+	_shot_grace -= 1
+	if _shot_grace > 0:
+		return
+	if stage_styles:
+		# Through the simulation, so the rounds are the same ones the C build
+		# stages and the two frames are comparable shape for shape.
+		stage_styles = false
+		var placed := sim.stage_weapon_styles()
+		print("hulkfall: staged %d weapon looks" % placed)
+		sim.snapshot(floats, ints, int(caps[0]), int(caps[1]))
+		_sync_sprites()
+		ships_layer.queue_redraw()
+		glow_behind.queue_redraw()
+		glow_front.queue_redraw()
+		await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var err := img.save_png(shot_path)
+	if err != OK:
+		printerr("hulkfall: could not write %s (%d)" % [shot_path, err])
+	else:
+		print("hulkfall: wrote %s (%dx%d)" % [shot_path, img.get_width(), img.get_height()])
+	_freeze = true
+	shot_path = ""
+	get_tree().quit(0)
+
+# Walking the sprite table and re-uploading whatever moved. Only handles a ship
+# is actually wearing are touched, so this is a handful of comparisons per frame
+# and a texture upload only when something was shot.
+func _sync_sprites() -> void:
+	var n_ships := int(floats[H_N_SHIPS])
+	for s in n_ships:
+		var base := SH_HEADER + SH_CAMERA + SH_STATS + s * SH_SHIP
+		_touch_sprite(ints[i_ships + s * SI_STRIDE + SI_SPRITE])
+	var n_debris := int(floats[H_N_DEBRIS])
+	for d in n_debris:
+		_touch_sprite(ints[i_debris + d * SDI_STRIDE])
+	if frame % 180 == 0:
+		_prune_textures()
+
+func _touch_sprite(handle: int) -> void:
+	tex_seen[handle] = frame
+	if handle <= 0:
+		return
+	if not sim.sprite_meta(handle, meta_buf):
+		return
+	var version := int(meta_buf[2])
+	if tex_version.get(handle, -1) == version and textures.has(handle):
+		return
+	var w := int(meta_buf[0])
+	var h := int(meta_buf[1])
+	if w <= 0 or h <= 0:
+		return
+	sprite_buf.resize(w * h * 4)
+	if not sim.sprite_pixels(handle, sprite_buf):
+		return
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, sprite_buf)
+	if img == null:
+		return
+	var tex: ImageTexture = textures.get(handle)
+	if tex == null:
+		textures[handle] = ImageTexture.create_from_image(img)
+	else:
+		tex.update(img)
+	tex_version[handle] = version
+
+func _prune_textures() -> void:
+	var dead := []
+	for handle in textures:
+		if frame - int(tex_seen.get(handle, -100000)) > 300:
+			dead.append(handle)
+	for handle in dead:
+		textures.erase(handle)
+		tex_version.erase(handle)
+		tex_seen.erase(handle)
+
+func _update_camera() -> void:
+	camera.position = Vector2(floats[CAM + C_X], floats[CAM + C_Y])
+	# The camera's own offset carries the shake, so the world moves under a
+	# steady interface rather than the interface shaking with it.
+	var shake := floats[CAM + C_SHAKE]
+	if shake > 0.001:
+		var phase := floats[CAM + C_TIME] * 47.0
+		camera.offset = Vector2(sin(phase * 1.7), cos(phase * 2.3)) * shake * 26.0
+	else:
+		camera.offset = Vector2.ZERO
+	var z := floats[CAM + C_ZOOM] * zoom_gain
+	camera.zoom = Vector2(z, z)
+
+func _update_sky() -> void:
+	var mat := sky.material as ShaderMaterial
+	if mat == null:
+		return
+	mat.set_shader_parameter("cam_pos", Vector2(floats[CAM + C_X], floats[CAM + C_Y]))
+	mat.set_shader_parameter("t", floats[CAM + C_TIME])
+	mat.set_shader_parameter("view_size", get_viewport_rect().size)
+	mat.set_shader_parameter("sky_gain", sky_gain)
+
+# ── input ────────────────────────────────────────────────────────────────────
+#
+# Real mouse aim and strafing, which the original never had: it printed MOUSE
+# AIM on the HUD and then flew the ship with a bot. The ship's nose follows the
+# pointer and WASD moves it independently, so the two are decoupled exactly the
+# way a twin-stick shooter decouples them.
+#
+# The moment the player touches anything, the bot is switched off for the rest
+# of the run. Before that, the run flies itself, which is what makes an
+# unattended window behave like the deterministic headless runs the balance
+# numbers were measured on.
+func sample_input() -> void:
+	var thrust := Vector2.ZERO
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		thrust.y -= 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		thrust.y += 1.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		thrust.x -= 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		thrust.x += 1.0
+
+	var firing := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_SPACE)
+
+	if not manual:
+		if thrust != Vector2.ZERO or firing:
+			manual = true
+			sim.reset_input()
+		else:
+			return
+
+	var mouse := get_global_mouse_position()
+	sim.set_input(thrust.x, thrust.y, mouse.x, mouse.y, firing)
+
+# ── drawing ──────────────────────────────────────────────────────────────────
+
+func ship_texture(handle: int) -> Texture2D:
+	return textures.get(handle)
+
+# Draws a hull. `center` is in world units, `rot` in degrees, and the sprite is
+# scaled so that one of its pixels is `world_per_px` world units — the same
+# relationship the C renderer uses, so a ship is the same size on screen as it
+# was before the port.
+func draw_ship(c: CanvasItem, tex: Texture2D, center: Vector2, rot_deg: float, world_per_px: float, tint: Color) -> void:
+	if tex == null:
+		return
+	var w := tex.get_width() * world_per_px
+	var h := tex.get_height() * world_per_px
+	c.draw_set_transform(center, deg_to_rad(rot_deg), Vector2.ONE)
+	_rect = Rect2(-w * 0.5, -h * 0.5, w, h)
+	c.draw_texture_rect(tex, _rect, false, tint)
+	c.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

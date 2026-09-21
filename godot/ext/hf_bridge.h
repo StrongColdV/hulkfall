@@ -1,0 +1,509 @@
+// hf_bridge.h — the seam between hulkfall's simulation and Godot.
+//
+// The whole port rests on one idea: the simulation is already written, already
+// deterministic and already tested, so it is not rewritten. It runs exactly as
+// it does in the standalone binary — same fixed 60 Hz tick, same seeded RNG —
+// inside an SDL *software* renderer that has no window and never presents
+// anything. That renderer exists only because the hull artwork is baked with
+// SDL's drawing primitives, and baking is what makes a ship a ship.
+//
+// What crosses into Godot is not a framebuffer. It is a description of the
+// scene — where everything is, what it is, and which baked sprite it wears —
+// plus the baked sprites themselves, as raw pixels. Godot then draws all of it
+// with its own renderer, which is the entire point of the exercise: real
+// shaders, real glow, real additive light, on hardware, instead of the
+// accumulate-and-downsample trick a shader-less SDL_Renderer forces.
+//
+// Two rules keep the seam honest:
+//
+//   * Nothing here draws. Not one call into render.c.
+//   * Everything here is plain data. No Godot types reach this file, so the
+//     bridge can be compiled and exercised without Godot at all.
+#ifndef HF_BRIDGE_H
+#define HF_BRIDGE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "engine/gfx.h"
+#include "engine/snd.h"
+#include "game/battle.h"
+
+// ── the snapshot ─────────────────────────────────────────────────────────────
+//
+// A frame is sent as two flat arrays of numbers rather than as objects. Godot
+// is on the other side of a C ABI: every object would be a heap allocation, a
+// refcount and a type check, several hundred times a frame. Numbers are a
+// struct copy. The arrays are preallocated by the caller and filled in place,
+// so a frame costs no allocation at all on either side.
+
+// Bumped whenever the layout below changes, so a stale script fails loudly
+// instead of reading floats as if they were something else.
+#define HF_SNAP_VERSION 7
+
+// The float buffer is written in this order, and the reader walks it in the
+// same order: header, camera, stats, ships (count in the header), shots, fx,
+// debris, shocks, shotfx, drones, loot, and finally one ripple record per ship.
+// Every section after the stats is a running sum of counts × strides, so the
+// order here is the layout.
+
+// Floats per section. The header carries the counts, so the reader can walk
+// the buffer without knowing how many of anything there were.
+#define HF_SNAP_HEADER 17
+#define HF_SNAP_CAMERA 8
+#define HF_SNAP_STATS 16
+#define HF_SNAP_SHIP 22
+#define HF_SNAP_SHOT 14
+#define HF_SNAP_FX 10
+#define HF_SNAP_DEBRIS 9
+#define HF_SNAP_SHOCK 8
+#define HF_SNAP_SHOTFX 10
+#define HF_SNAP_DRONE 6
+#define HF_SNAP_LOOT 5
+// One shield ripple: where it landed in the hull's own frame, how far through
+// its life it is, and how hard. A fixed stride with no count, because the
+// section carries HF_SHIELD_RIPPLES records for every ship in the ship section
+// — a ship with no shield simply has all of them faded.
+#define HF_SNAP_RIPPLE 4
+
+// header[i]
+enum {
+  HF_SH_VERSION = 0,
+  HF_SH_N_SHIPS,
+  HF_SH_N_SHOTS,
+  HF_SH_N_FX,
+  HF_SH_N_DEBRIS,
+  HF_SH_N_SHOCKS,
+  HF_SH_N_SHOTFX,
+  HF_SH_N_DRONES,
+  HF_SH_N_LOOT,
+  HF_SH_OUTCOME,     // hf_run_outcome
+  HF_SH_PAUSED,      // 1 while a card or chest screen owns the frame
+  HF_SH_LEVEL,       // index into HF_LEVELS
+  HF_SH_GROWTH,      // how many bosses have been killed
+  HF_SH_LEVEL_TIME,  // seconds into the current level
+  HF_SH_BOSS_ALIVE,  // -1, or the index of a living boss
+  HF_SH_ORGANIC,     // 1 when the level's ships are alive
+  HF_SH_N_STRIKE,
+};
+
+// camera[i]
+enum { HF_SC_X = 0, HF_SC_Y, HF_SC_ZOOM, HF_SC_SHAKE, HF_SC_FLASH, HF_SC_TIME, HF_SC_RUN_TIME, HF_SC_BANNER };
+
+// stats[i] — everything the interface needs that is not the world itself.
+enum {
+  HF_SS_HULL_FRAC = 0,
+  HF_SS_SHIELD_FRAC,
+  HF_SS_SHIELD_STATE, // hf_shield_state
+  HF_SS_ARMOR_FRAC,
+  HF_SS_LEVEL, // character level
+  HF_SS_XP_FRAC,
+  HF_SS_KILLS,
+  HF_SS_MODS_DESTROYED,
+  HF_SS_CHUNKS,
+  HF_SS_BOSSES,
+  HF_SS_SURVIVED,
+  HF_SS_PHASE_POWER,
+  HF_SS_N_WEAPONS,
+  HF_SS_PENDING_LEVELS,
+  HF_SS_CHESTS,
+  HF_SS_ELITES,
+};
+
+// ship[i], plus an integer mirror in the int array carrying the sprite handle
+// and the flags. Keeping the handle in the int array means it can never lose
+// precision to a float, which matters because it is an index.
+enum {
+  HF_SSH_X = 0,
+  HF_SSH_Y,
+  HF_SSH_ROT, // degrees, nose towards -Y in sprite space
+  HF_SSH_SCALE,
+  HF_SSH_TINT_R,
+  HF_SSH_TINT_G,
+  HF_SSH_TINT_B,
+  HF_SSH_TINT_A,
+  HF_SSH_SHIELD_STATE,
+  HF_SSH_SHIELD_FRAC,
+  HF_SSH_HULL_FRAC,
+  HF_SSH_FLASH,
+  HF_SSH_BURN,
+  HF_SSH_SPAWN_ANIM,
+  HF_SSH_RADIUS, // half the hull's length, in world units
+  HF_SSH_VX,
+  HF_SSH_VY,
+  HF_SSH_LENGTH,
+  HF_SSH_BEAM,         // seconds since it last fired, for a muzzle glow that decays
+  HF_SSH_WORLD_PER_PX, // Godot draws the sprite at this many world units per pixel
+  HF_SSH_SHIELD_BREAK, // decays from 1 on the tick the emitter goes down
+  HF_SSH_SHIELD_MAX,   // 0 for a hull with no emitter: it has no bubble to draw
+};
+// int mirror, same index as the float record
+enum {
+  HF_SSI_SPRITE = 0, // handle into the sprite table
+  HF_SSI_FLAGS,      // HF_SHIPF_*
+  HF_SSI_TIER,       // hf_tier
+  HF_SSI_DESIGN,
+  HF_SSI_FACTION,
+  HF_SSI_SIZE,       // hf_size_class
+  HF_SSI_MATERIAL,
+  HF_SSI_MODS_ALIVE,
+  HF_SSI_INT_STRIDE,
+};
+#define HF_SHIP_INT_STRIDE 8
+
+#define HF_SHIPF_PLAYER 0x01
+#define HF_SHIPF_BOSS 0x02
+#define HF_SHIPF_ELITE 0x04
+#define HF_SHIPF_ORGANIC 0x08
+#define HF_SHIPF_FIRING 0x10
+
+// shot[i]
+enum {
+  HF_SP_X = 0,
+  HF_SP_Y,
+  HF_SP_PX,
+  HF_SP_PY,
+  HF_SP_VX,
+  HF_SP_VY,
+  HF_SP_R,
+  HF_SP_G,
+  HF_SP_B,
+  HF_SP_A,
+  HF_SP_RADIUS,
+  HF_SP_LIFE,
+  HF_SP_KIND,
+  // The round's visual roll. Not decoration: three of the styles animate off it
+  // — plasma breathes, ion crackles, a mine blinks — and it is what makes them
+  // pulse at a fixed rate rather than flickering with the frame rate. The C
+  // renderer reads it straight off the projectile; without it here the Godot
+  // build can only draw a still round.
+  HF_SP_SPIN,
+};
+#define HF_SHOT_INT_STRIDE 4
+enum {
+  HF_SPI_FROM_PLAYER = 0,
+  HF_SPI_KIND,
+  HF_SPI_DAMAGE,
+  // What the round looks like in flight (hf_proj_style), which is a different
+  // question from what it does.
+  //
+  // Kind says how the collision layer treats it: a slug, a shell, a missile.
+  // Style says what the weapon that fired it declared itself to be, and it is
+  // deliberately not a weapon id — the renderer draws seven distinct looks
+  // without owning a copy of the weapon table. An ion bolt, a plasma bolt and a
+  // point-defence needle are all "a bullet" to the collision code and nothing
+  // alike to the eye, and telling them apart is most of what a player reads in
+  // a fight.
+  HF_SPI_STYLE,
+};
+
+// fx[i]
+enum {
+  HF_SF_X = 0,
+  HF_SF_Y,
+  HF_SF_VX,
+  HF_SF_VY,
+  HF_SF_R,
+  HF_SF_G,
+  HF_SF_B,
+  HF_SF_A,
+  HF_SF_SIZE,
+  HF_SF_LIFE, // 1 at birth, 0 at death
+};
+#define HF_FX_INT_STRIDE 1
+enum { HF_SFI_KIND = 0 };
+
+// debris[i] — a piece cut out of a hull, carrying that hull's own pixels.
+enum {
+  HF_SD_X = 0,
+  HF_SD_Y,
+  HF_SD_ROT,
+  HF_SD_SCALE, // world units per sprite pixel
+  HF_SD_LIFE,
+  HF_SD_LIFE_MAX,
+  HF_SD_BURN,
+  HF_SD_W,
+  HF_SD_H,
+};
+#define HF_DEBRIS_INT_STRIDE 1
+
+// shock[i] — a blast front. Not decoration: it damages, pushes and sweeps.
+enum { HF_SK_X = 0, HF_SK_Y, HF_SK_RADIUS, HF_SK_MAX_RADIUS, HF_SK_LIFE, HF_SK_LIFE_MAX, HF_SK_FLESH, HF_SK_DAMAGE };
+
+// shotfx[i] — a beam traced for one instant, or an arc between two hulls.
+enum {
+  HF_SX_X0 = 0,
+  HF_SX_Y0,
+  HF_SX_X1,
+  HF_SX_Y1,
+  HF_SX_R,
+  HF_SX_G,
+  HF_SX_B,
+  HF_SX_A,
+  HF_SX_WIDTH,
+  HF_SX_LIFE,
+};
+#define HF_SHOTFX_INT_STRIDE 1
+enum { HF_SXI_KIND = 0 }; // hf_shotfx_kind
+
+// drone[i]
+enum { HF_SDR_X = 0, HF_SDR_Y, HF_SDR_ANGLE, HF_SDR_RADIUS, HF_SDR_FIRE_READY, HF_SDR_RESERVED };
+
+// strike[i] — a hangar-launched craft. Player and enemy share the pool; the
+// flag in the integer mirror is what tells them apart.
+enum {
+  HF_ST_X = 0,
+  HF_ST_Y,
+  HF_ST_VX,
+  HF_ST_VY,
+  HF_ST_ROT,
+  HF_ST_HP,   // fraction of full, so the renderer can dim a damaged craft
+  HF_ST_LIFE, // fuel left, 0..1
+  HF_ST_CLEAR // 1 while it is still flying straight off the deck
+};
+enum { HF_STI_FROM_PLAYER = 0, HF_STI_RESERVED };
+
+// loot[i] — salvage on the floor, waiting to be collected.
+enum { HF_SL_X = 0, HF_SL_Y, HF_SL_R, HF_SL_G, HF_SL_B };
+#define HF_LOOT_INT_STRIDE 2
+enum { HF_SLI_KIND = 0, HF_SLI_VALUE };
+
+// ripple[i] — a disturbance travelling across a shield bubble, carried in the
+// hull's own frame so the reader rotates it with the ship rather than the
+// snapshot baking a rotation that is one tick stale. `age` runs 0 at the
+// impact to 1 when it has faded, and `power` is how much the shield absorbed,
+// so a heavy round draws a brighter ring than a light one. A record with
+// age >= 1 is simply not drawn.
+enum { HF_SR_LX = 0, HF_SR_LY, HF_SR_AGE, HF_SR_POWER };
+
+// The most of each thing a single snapshot can carry. A reader allocates for
+// these and never has to grow anything mid-frame.
+#define HF_SNAP_MAX_SHIPS (HF_ENEMY_MAX + 1)
+#define HF_SNAP_MAX_SHOTS HF_PROJ_MAX
+#define HF_SNAP_MAX_FX HF_FX_MAX
+#define HF_SNAP_MAX_DEBRIS HF_DEBRIS_MAX
+#define HF_SNAP_MAX_SHOCKS HF_SHOCK_MAX
+#define HF_SNAP_MAX_SHOTFX HF_SHOTFX_MAX
+#define HF_SNAP_MAX_DRONES HF_DRONE_MAX
+// Strike craft, both sides. A flat record per craft: the renderer needs where
+// it is and which way it points, and nothing else about it.
+#define HF_SNAP_STRIKE 8
+#define HF_SNAP_MAX_STRIKE 32
+#define HF_SNAP_STRIKE_INT_STRIDE 2
+
+#define HF_SNAP_MAX_LOOT 512
+
+#define HF_SNAP_FLOAT_CAP                                                                                             \
+  (HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS + HF_SNAP_MAX_SHIPS * HF_SNAP_SHIP +                                \
+   HF_SNAP_MAX_SHOTS * HF_SNAP_SHOT + HF_SNAP_MAX_FX * HF_SNAP_FX + HF_SNAP_MAX_DEBRIS * HF_SNAP_DEBRIS +              \
+   HF_SNAP_MAX_SHOCKS * HF_SNAP_SHOCK + HF_SNAP_MAX_SHOTFX * HF_SNAP_SHOTFX + HF_SNAP_MAX_DRONES * HF_SNAP_DRONE +     \
+   HF_SNAP_MAX_LOOT * HF_SNAP_LOOT + HF_SNAP_MAX_SHIPS * HF_SNAP_RIPPLE + HF_SNAP_MAX_STRIKE * HF_SNAP_STRIKE)
+#define HF_SNAP_INT_CAP                                                                                               \
+  (HF_SNAP_MAX_SHIPS * HF_SHIP_INT_STRIDE + HF_SNAP_MAX_SHOTS * HF_SHOT_INT_STRIDE + HF_SNAP_MAX_FX * HF_FX_INT_STRIDE + \
+   HF_SNAP_MAX_DEBRIS * HF_DEBRIS_INT_STRIDE + HF_SNAP_MAX_SHOTFX * HF_SHOTFX_INT_STRIDE +                             \
+   HF_SNAP_MAX_LOOT * HF_LOOT_INT_STRIDE + HF_SNAP_MAX_STRIKE * HF_SNAP_STRIKE_INT_STRIDE)
+
+// ── the sprite table ─────────────────────────────────────────────────────────
+//
+// Godot needs the baked artwork as pixels. Every drawable in the simulation
+// owns a slice of that table, addressed by a handle that is stable for as long
+// as the thing it belongs to exists, so Godot can keep one texture per handle
+// and only re-upload when the version moves.
+//
+// Handles are allocated by *slot*, not by pointer. A freed SDL texture can be
+// reallocated at the same address, so keying textures on pointers would
+// eventually show one ship wearing another's artwork — a bug that would appear
+// once in a long run and be almost impossible to reproduce. Slotting makes
+// reuse explicit: the version changes, and the texture is re-uploaded.
+#define HF_SPRITE_NONE 0
+#define HF_SPRITE_DESIGN_BASE 1
+#define HF_SPRITE_PLAYER_BASE 512
+#define HF_SPRITE_ENEMY_BASE 1024
+#define HF_SPRITE_DEBRIS_BASE 2048
+#define HF_SPRITE_MAX 3072
+
+typedef struct {
+  bool used;
+  const hf_sprite *spr; // identity, for change detection only
+  int w, h;
+  // What its owner knows about its own artwork. For a ship this is the number
+  // of living modules: the one thing that changes exactly when the pixels do.
+  int hint;
+  uint64_t version; // bumps whenever the pixels change
+} hf_sprite_slot;
+
+typedef struct {
+  // The simulation, running exactly as the standalone binary runs it.
+  hf_gfx gfx;
+  hf_battle battle;
+  bool running;
+
+  // A sprite table is rebuilt every frame from whatever is alive; entries are
+  // then diffed against the previous frame to decide what to re-upload.
+  hf_sprite_slot slots[HF_SPRITE_MAX];
+  bool slot_dirty[HF_SPRITE_MAX]; // pixels changed since the last upload
+  uint64_t frame;
+
+  // The saved record, loaded on first use and written back when it changes.
+  hf_meta meta;
+  bool meta_loaded;
+
+  // Reused across frames so a snapshot allocates nothing.
+  float *f32;
+  int32_t *i32;
+  int f32_n, i32_n;
+} hf_bridge;
+
+bool hf_bridge_start(hf_bridge *br, uint64_t seed, const char *bot, int width, int height);
+// Starts a run with the player's saved progress applied. Kept separate from the
+// plain start so a screenshot run is still a fair measurement.
+bool hf_bridge_start_ex(hf_bridge *br, uint64_t seed, const char *bot, int width, int height, bool use_meta);
+void hf_bridge_stop(hf_bridge *br);
+void hf_bridge_step(hf_bridge *br, float dt);
+// Development only: replaces everything in flight with one round of every
+// weapon look the table can produce, and returns how many were placed.
+int hf_bridge_stage_weapon_styles(hf_bridge *br);
+void hf_bridge_stop(hf_bridge *br);
+void hf_bridge_step(hf_bridge *br, float dt);
+
+// Fills the caller's arrays and returns the number of floats actually written.
+// `f32_cap` and `i32_cap` are element counts, not bytes.
+int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int i32_cap);
+
+// Sprite access. `meta` receives {w, h, version_lo, version_hi} and the return
+// value is false when the handle is not live this frame.
+bool hf_bridge_sprite_meta(hf_bridge *br, int handle, int32_t meta[4]);
+// Copies the sprite's pixels out as RGBA8, top-left origin, `out` sized
+// w*h*4 from a previous sprite_meta call.
+bool hf_bridge_sprite_pixels(hf_bridge *br, int handle, uint8_t *out);
+
+// Reads a design's pristine artwork directly, for the hangar and for previews
+// where no ship instance exists yet.
+bool hf_bridge_design_sprite(hf_bridge *br, int design_idx, int32_t meta[4], uint8_t *out);
+
+// ── between runs ─────────────────────────────────────────────────────────────
+//
+// The hangar is the screen that spends what the last run earned. Everything it
+// needs already exists in meta.h; what it needs from here is a flat description
+// and a way to act on it.
+//
+// The record is loaded once when the bridge starts and written back when
+// something is bought, rather than being read and written per frame. A file
+// write per frame would be a file write per frame.
+
+// ints out: { scrap_lo, scrap_hi, runs, wins, best_kills, best_time_s,
+//             selected_ship, n_tracks, n_ships, hull, shield, damage, speed,
+//             salvage, headstart, module_mul_milli, shield_mul_milli,
+//             damage_mul_milli, speed_mul_milli, xp_mul_milli }
+#define HF_UI_META_HEADER 20
+int hf_bridge_meta_state(hf_bridge *br, int32_t *out, int cap);
+
+// Per track: { level, max_level, cost, per_level_milli, affordable }
+#define HF_UI_TRACK_STRIDE 5
+int hf_bridge_meta_track(hf_bridge *br, int index, int32_t *out, int cap);
+int hf_bridge_meta_track_name(int index, char *out, int cap);
+int hf_bridge_meta_track_desc(int index, char *out, int cap);
+
+// Per ship: { unlocked, cost, selected, faction, size, n_start_weapons }
+#define HF_UI_SHIP_STRIDE 6
+int hf_bridge_meta_ship(hf_bridge *br, int index, int32_t *out, int cap);
+int hf_bridge_meta_ship_name(int index, char *out, int cap);
+int hf_bridge_meta_ship_desc(int index, char *out, int cap);
+
+// Returns 1 when something was bought. Both write the record back, so a hangar
+// visit that spends scrap survives being closed.
+int hf_bridge_meta_buy_track(hf_bridge *br, int index);
+int hf_bridge_meta_buy_ship(hf_bridge *br, int index);
+void hf_bridge_meta_select_ship(hf_bridge *br, int index);
+void hf_bridge_meta_save(hf_bridge *br);
+
+// The hull a run should start with, so the hangar's choice reaches the battle.
+int hf_bridge_meta_selected_ship(hf_bridge *br);
+
+// ── sound ────────────────────────────────────────────────────────────────────
+//
+// The mixer is used for its design, not its output: Godot renders each sound
+// once through it and then plays them itself. That keeps every weapon's voice
+// and the recorded samples exactly as they were in the standalone build, while
+// the window gets one audio engine rather than two.
+
+#define HF_SND_MAX_FRAMES (HF_SND_RATE * 3) // three seconds is longer than any sound here
+
+int hf_bridge_sound_count(void);
+// Renders sound `id` into interleaved stereo floats. Returns the number of
+// frames written, which is 0 for an unknown id.
+int hf_bridge_sound_render(hf_bridge *br, int id, float *out, int frames);
+// Takes the events since the last call, as five floats each:
+// { id, x, y, gain, positional }. Returns the number of *events*.
+#define HF_SND_EVENT_STRIDE 5
+#define HF_SND_EVENT_CAP (HF_SND_CAPTURE_MAX * HF_SND_EVENT_STRIDE)
+int hf_bridge_sound_events(hf_bridge *br, float *out, int cap);
+
+// ── the modal screens ────────────────────────────────────────────────────────
+//
+// A card choice and a chest reveal both stop the world. They are not part of
+// the per-frame snapshot because they are only on screen for a moment and are
+// small: the interface asks for them while they are up, and for nothing the
+// rest of the time.
+//
+// Until something asks for them, the run resolves both itself from its own
+// seeded stream — which is what keeps a headless run reproducible. A live
+// window calls hf_bridge_set_interactive(true) and the run then waits for a
+// choice instead, so the same code serves both.
+
+// ints out: { choosing, n_cards, level, pending_levels, hp_or_0 }
+#define HF_UI_CARD_CAP (HF_UI_CARD_HEADER + HF_UI_CARD_MAX * HF_UI_CARD_STRIDE)
+#define HF_UI_CARD_HEADER 5
+// Per card: { kind, id, level, slot, rgb_r, rgb_g, rgb_b, rarity, max_level }
+#define HF_UI_CARD_STRIDE 9
+#define HF_UI_CARD_MAX HF_CARD_CHOICES
+
+int hf_bridge_card_state(hf_bridge *br, int32_t *out, int cap);
+void hf_bridge_card_choose(hf_bridge *br, int index);
+// Copies the card's display name into `out`, NUL-terminated. Returns the length
+// or -1 if there is no such card.
+int hf_bridge_card_name(hf_bridge *br, int index, char *out, int cap);
+int hf_bridge_card_desc(hf_bridge *br, int index, char *out, int cap);
+
+// floats out: { open_t, open_flash }
+#define HF_UI_CHEST_FHEADER 2
+// ints out: { opening, done, choosing, slot, n_items, evolved, evolved_from,
+//             evolved_to, evolved_slot, n_chests }
+#define HF_UI_CHEST_IHEADER 10
+#define HF_UI_CHEST_ICAP (HF_UI_CHEST_IHEADER + HF_UI_CHEST_MAX_ITEMS * HF_UI_CHEST_STRIDE)
+#define HF_UI_CHEST_FCAP HF_UI_CHEST_FHEADER
+
+// Per item: the same stride as a card, minus slot.
+#define HF_UI_CHEST_STRIDE 9
+#define HF_UI_CHEST_MAX_ITEMS HF_CHEST_MAX_ITEMS
+
+int hf_bridge_chest_state(hf_bridge *br, float *fo, int fcap, int32_t *io, int icap);
+int hf_bridge_chest_item_name(hf_bridge *br, int index, char *out, int cap);
+void hf_bridge_chest_confirm(hf_bridge *br, int choice);
+
+// Turns the run's own card and chest resolution off, so a window can answer
+// them. Idempotent.
+void hf_bridge_set_interactive(hf_bridge *br, bool on);
+
+// ── posing a shield, for screenshots ─────────────────────────────────────────
+//
+// The four bubble states are transient properties of a live fight, and waiting
+// for each one to happen is not evidence: a ripple lives four tenths of a
+// second, a break less than one, and the shield spends almost the whole run at
+// full charge because it regenerates faster than anything shoots it down. It
+// also cannot be waited for safely — a card or a chest screen can open over the
+// moment it finally does, which is exactly what a `--hold` loop captures.
+//
+// So the fields the damage code sets are set directly instead: charge, state,
+// break timer, hit bloom and a list of ripples with chosen ages. Nothing about
+// the drawing changes — the same `_draw_shield` runs — so a frame produced this
+// way is a frame the game could have shown, with the world around it untouched.
+//
+// `pose` layout: { frac, state, break_level, hit, n_ripples, then n × {lx, ly,
+// age, power} }. Applies to the player's hull, which is the only one in the
+// game with an emitter. Returns false when there is no live player to pose.
+bool hf_bridge_debug_shield(hf_bridge *br, const float *pose, int n);
+
+const char *hf_bridge_last_error(void);
+
+#endif // HF_BRIDGE_H

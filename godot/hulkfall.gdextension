@@ -1,0 +1,20 @@
+; Describes the native library to Godot.
+;
+; entry_symbol names the one C function Godot calls; everything else the
+; extension exposes is registered from inside it.
+;
+; compatibility_minimum is the oldest runtime this build may be loaded into.
+; The header in ext/gdextension_interface.h is generated from Godot 4.7.2's own
+; interface description (see tools/gen_gdextension_header.py), so the version
+; here and the version it was generated from are meant to move together.
+
+[configuration]
+
+entry_symbol = "hf_gdextension_init"
+compatibility_minimum = "4.4"
+reloadable = false
+
+[libraries]
+
+linux.debug.x86_64 = "res://ext/libhulkfall_godot.so"
+linux.release.x86_64 = "res://ext/libhulkfall_godot.so"

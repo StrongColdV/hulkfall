@@ -1,0 +1,309 @@
+// battle.h — the run itself.
+//
+// This is the layer that owns everything and decides the order of a tick. The
+// order matters and is deliberate:
+//
+//   input -> player -> enemies -> rebuild the spatial index -> projectiles ->
+//   collisions -> weapons -> debris and particles -> camera
+//
+// The index is rebuilt after the enemies have moved and before anything
+// queries it, so nothing ever asks about a stale position. Weapons fire last
+// so that a gun's cooldown and its target are both from the same tick the
+// player is looking at.
+//
+// Everything is driven by the run seed and the tick counter. The interactive
+// game and a headless `--shot` therefore run the same code down the same path,
+// which is what makes a screenshot a test rather than a picture.
+#ifndef HF_BATTLE_H
+#define HF_BATTLE_H
+
+#include "engine/core.h"
+#include "engine/gfx.h"
+#include "engine/spatial.h"
+#include "game/damage.h"
+#include "game/debris.h"
+#include "game/enemy.h"
+#include "game/fx.h"
+#include "game/meta.h"
+#include "game/progress.h"
+#include "game/waves.h"
+#include "game/projectile.h"
+#include "game/strike.h"
+#include "game/weapons.h"
+
+// How many distinct hulls the enemy roster is built from: five factions at
+// three sizes each, then the four boss hulls, then the named hulls.
+//
+// The named hulls are in the table because an elite at the larger sizes is one
+// of them: an elite that is a specific ship with its own silhouette is worth
+// more to the player than a rolled hull with three times the hit points, and
+// it costs nothing extra to bake nine more designs at load.
+#define HF_BATTLE_DESIGNS 32
+// The rolled hulls stop here; the boss hulls are generated at this fixed base
+// so that boss N always maps to design HF_BOSS_DESIGN_BASE + N.
+#define HF_BOSS_DESIGN_BASE 15
+// And the named hulls at this one, so that named hull N is always
+// HF_NAMED_DESIGN_BASE + N. Nothing picks them by index for ordinary spawns:
+// `pick_design` never looks past HF_BOSS_DESIGN_BASE.
+#define HF_NAMED_DESIGN_BASE (HF_BOSS_DESIGN_BASE + 4)
+#define HF_ENEMY_HASH_BUCKETS 2048
+#define HF_SPATIAL_CELL 160.0f
+
+// Debris budgeting. Every chunk that detaches needs its own texture cut out of
+// the parent's artwork, which is by far the most expensive thing in the frame.
+// Far-away wreckage is therefore demoted to particles: it is indistinguishable
+// at that size, and it keeps texture churn proportional to what is on screen
+// rather than to how much has died.
+#define HF_DEBRIS_MIN_MODS 2
+#define HF_DEBRIS_NEAR 900.0f
+
+// A shockwave.
+//
+// When something large enough dies it pushes a ring outward that is not only
+// decoration: it shoves hulls off their line, kills light ships outright, and
+// sweeps incoming fire out of the air. That turns a big kill into a tactical
+// event — the moment a dreadnought goes up is the moment to stop running.
+#define HF_SHOCK_MAX 16
+
+typedef struct {
+  bool alive;
+  float x, y;
+  float radius;
+  float prev_radius; // for the swept test: a ring hits each thing once
+  float max_radius;
+  float speed;
+  float damage;
+  float push;
+  float life, life_max;
+  bool flesh;
+} hf_shock;
+
+// Orbiting escorts from the drone bay.
+#define HF_DRONE_MAX 8
+typedef struct {
+  bool alive;
+  float angle;
+  float cd;
+  float radius;
+  float speed;
+} hf_drone;
+
+// Short-lived visuals for weapons that are not projectiles: a beam that was
+// traced for one instant, or an arc that jumped between hulls. They exist to
+// be drawn, and are gone in a fraction of a second.
+#define HF_SHOTFX_MAX 96
+typedef enum { HF_SHOTFX_BEAM = 0, HF_SHOTFX_ARC } hf_shotfx_kind;
+typedef struct {
+  bool alive;
+  float x0, y0, x1, y1;
+  float life, life_max;
+  float width;
+  uint8_t kind;
+  SDL_FColor color;
+} hf_shotfx;
+
+// How a run ended. A roguelite needs both endings to be real: surviving the
+// full length has to be a win, or the only way to finish is to die.
+typedef enum {
+  HF_RUN_ACTIVE = 0,
+  HF_RUN_DEAD,
+  HF_RUN_WON,
+} hf_run_outcome;
+
+// The run's full length comes from the level table, not from a constant here:
+// two levels of fifteen and five minutes, defined in waves.c.
+float hf_run_length(void);
+
+typedef struct {
+  uint64_t seed;
+  hf_rng rng;
+  uint64_t tick;
+  float time;
+
+  hf_ship_design player_design;
+  hf_ship_design designs[HF_BATTLE_DESIGNS];
+  int n_designs;
+
+  hf_ship player;
+  hf_weapon weapons[HF_WEAPON_SLOTS];
+  int n_weapons;
+
+  hf_enemy_pool enemies;
+  hf_proj_pool shots;
+  hf_loot_pool loot;
+  hf_chest_pool chests;
+  hf_shock shocks[HF_SHOCK_MAX];
+  int shock_cursor;
+  hf_shotfx shotfx[HF_SHOTFX_MAX];
+  int shotfx_cursor;
+  hf_drone drones[HF_DRONE_MAX];
+  int n_drones;
+  // Strike craft, both sides, in one pool with an owner flag. Launched from a
+  // hull's living hangar modules, which is why this is not an array of escorts:
+  // see strike.h.
+  hf_strike_pool strikes;
+  hf_debris_pool debris;
+  hf_fx_pool fx;
+  hf_spatial hash;
+  int *query_buf;
+  int query_cap;
+
+  float cam_x, cam_y, zoom;
+  float shake, flash;
+
+  // Input for this tick: thrust axis, and the point in the world the nose is
+  // being asked to point at. The aim point is an input rather than something
+  // derived, because a person aims with the mouse and a bot aims at where its
+  // target is going to be — and the ship cannot tell the difference.
+  float in_x, in_y;
+  float aim_x, aim_y;
+  bool aim_valid;
+  bool firing_hold; // player asked to hold fire (unused for now, but wired)
+  const char *bot;
+
+  int spawn_cd;
+
+  // Which level the run is in, and the wave plan in force within it.
+  int level_index;
+  float level_time;
+  const hf_level_def *level_def;
+  bool organic_level; // the level's enemies are living ships
+  float level_banner; // 1 when a level begins, decaying: drives the title card
+
+  // Growth. Each boss killed makes the player's hull one class larger.
+  int growth_step;
+  float growth_flash;
+
+  const char *phase_name;
+  float phase_power;
+  int boss_phase_seen; // highest boss index already spawned
+  int boss_enemy;      // enemy slot holding the living boss, or -1
+
+  // The hull the guns are concentrating on.
+  //
+  // Without this every weapon re-picked the nearest enemy on every shot, the
+  // nearest enemy changed several times a second, and the damage spread itself
+  // thinly across the whole swarm: measured at 7644 rounds fired for 32 kills,
+  // with modules clearly being destroyed the whole time. Concentrating fire is
+  // what turns damage into kills.
+  int focus_enemy;
+  float focus_time;
+  // Lets a caller take manual control of the field: a test that wants an empty
+  // arena, or a scripted encounter later on.
+  bool spawn_enabled;
+
+  // Statistics the HUD reports and the tests assert on.
+  uint64_t kills;
+  uint64_t mods_destroyed;
+  // Modules left one hit from failing. Counted because it is the only number
+  // that says whether the visible-damage model is actually being seen.
+  uint64_t mods_critical;
+  // Rounds heavy plate turned away, and rounds that stopped dead in it.
+  uint64_t ricochets;
+  uint64_t non_penned;
+  uint64_t chunks_detached;
+  uint64_t shots_fired;
+  uint64_t enemy_shots;
+  uint64_t elites_spawned;
+  uint64_t bosses_killed;
+  float run_time;
+  // Frozen at the moment the player's last core module dies. A kill count
+  // without it cannot tell a good run from a short one.
+  float survived_time;
+
+  // ── progression ──
+  uint8_t passives[HF_PAS_COUNT];
+  hf_stats stats;
+  hf_stats stats_prev; // kept so a change can be applied as a ratio
+  int level;
+  float xp, xp_next;
+  int pending_levels;  // levels earned but not yet spent on a card
+  bool choosing;       // the run is paused on the card screen
+  hf_card cards[HF_CARD_CHOICES];
+  // When false the run picks its own cards from the seeded stream, which is
+  // what keeps a headless run reproducible. A live window sets it true.
+  bool interactive;
+  uint64_t levels_gained;
+  uint64_t chests_opened;
+
+  // ── the chest screen ──
+  //
+  // A chest is the genre's slot machine, so it gets the whole frame and it
+  // takes its time. The reveal is deliberately slower than it needs to be:
+  // the suspense is the reward, and a chest that resolved instantly would be
+  // a shopping list.
+  bool opening;
+  float open_t;
+  hf_chest_loot open_loot;
+  int open_shown;     // how many items have locked in
+  bool open_done;     // all revealed; waiting on a keypress
+  float open_flash;   // 1 on each lock, decaying
+  int open_slot;      // which slot the player is choosing, when choosing
+  bool open_choosing; // the weapon needs a home and there is a choice to make
+  uint8_t pending_weapon;
+  float pickup_radius;
+  // Set when the run stops. Without this the escort drones kept fighting after
+  // the player died, the spawner kept spawning, and a "20 minute run" that
+  // ended at 59 seconds still reported 392 kills.
+  uint8_t outcome;
+  float outcome_at;   // run time at which it ended
+  bool outcome_banked; // the scrap has been awarded and written down
+  // Whether banking a run also writes the record to disk. A live run does; a
+  // headless one has to be able to produce a truthful summary screen without
+  // touching a real player's progress file.
+  bool persist_meta;
+  float outcome_fade;  // 0..1, the summary screen easing in
+
+  // What the carrier contributed to this run, so the summary can say so.
+  hf_meta_bonus bonus;
+  int ship_index;
+} hf_battle;
+
+// `meta` may be NULL, which means a clean run with no permanent upgrades and
+// the default hull. Every balance measurement uses NULL, so a measurement is
+// about the game rather than about how long the machine has been playing.
+bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *bot, const hf_meta *meta);
+
+// Banks the finished run's scrap and writes the record. Safe to call more than
+// once: the second call does nothing, which matters because the summary screen
+// is drawn for many frames.
+uint64_t hf_battle_bank_run(hf_battle *b, hf_meta *meta);
+void hf_battle_free(hf_battle *b, SDL_Renderer *ren);
+
+// Fills the projectile pool with one round of every (style, kind) pair the
+// weapon table can produce, laid out so one frame shows all of them. Called by
+// the C shot path and, through the bridge, by the Godot build — the comparison
+// only means something if both are drawing the same rounds in the same places.
+int hf_battle_stage_weapon_styles(hf_battle *b);
+void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt);
+
+// Spawns one enemy of a chosen design on a ring around the player.
+hf_enemy *hf_battle_spawn_enemy(hf_battle *b, SDL_Renderer *ren, int design_idx, float radius);
+
+// Picks the nearest living enemy to a point, or -1. Uses the spatial index.
+int hf_battle_nearest_enemy(const hf_battle *b, float x, float y, float max_range);
+
+// Raises a blast front. Exposed so the tests can drive one on demand, and so
+// anything added later — a boss's death throes, a mine — goes through the same
+// path as a dying cruiser.
+void hf_battle_raise_shockwave(hf_battle *b, float x, float y, float radius, float damage, bool flesh);
+
+// Rebuilds the player's hull one class larger, keeping the weapons and the
+// build. Called when a boss dies; also the whole point of killing one.
+void hf_battle_grow_player(hf_battle *b, SDL_Renderer *ren);
+
+// Pops a chest: rolls its contents and puts the reveal on screen.
+void hf_battle_open_chest(hf_battle *b, int chest_index);
+
+// Confirms the chest screen. While a new weapon is waiting for a slot this
+// chooses where it goes.
+void hf_battle_confirm_chest(hf_battle *b, int choice);
+
+// True while the run is stopped for a chest, a card screen or an ending.
+static inline bool hf_battle_paused(const hf_battle *b) { return b->choosing || b->opening || b->outcome != HF_RUN_ACTIVE; }
+
+// Takes one of the three offered cards. This is the only decision the player
+// makes besides where to fly, so it is also the only input the run accepts.
+void hf_battle_choose(hf_battle *b, int card_index);
+
+#endif // HF_BATTLE_H

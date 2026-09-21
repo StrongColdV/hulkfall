@@ -1,0 +1,189 @@
+// hf_bridge_check.c — exercises the bridge without Godot.
+//
+// The bridge deliberately knows nothing about Godot: it takes numbers in and
+// gives numbers out. That makes it testable on its own, which matters because
+// when a port goes wrong the question is always *which side* went wrong. This
+// answers it for the C side — it starts a run, steps it, pulls a snapshot and
+// dumps a sprite as a PNG, so the pixels Godot will receive can be looked at
+// before Godot is involved at all.
+//
+//   make check
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "engine/png.h"
+#include "engine/snd.h"
+#include "hf_bridge.h"
+
+static uint8_t *read_whole_sprite(hf_bridge *br, int handle, int *w, int *h) {
+  int32_t meta[4];
+  if (!hf_bridge_sprite_meta(br, handle, meta) || meta[0] <= 0) return NULL;
+  *w = meta[0];
+  *h = meta[1];
+  uint8_t *px = malloc((size_t)(*w) * (*h) * 4);
+  if (!px) return NULL;
+  if (!hf_bridge_sprite_pixels(br, handle, px)) {
+    free(px);
+    return NULL;
+  }
+  return px;
+}
+
+int main(int argc, char **argv) {
+  const uint64_t seed = argc > 1 ? strtoull(argv[1], NULL, 10) : 7;
+  const float seconds = argc > 2 ? strtof(argv[2], NULL) : 20.0f;
+  const char *bot = argc > 3 ? argv[3] : "duel";
+
+  hf_bridge br;
+  if (!hf_bridge_start(&br, seed, bot, 1600, 900)) {
+    fprintf(stderr, "start failed: %s\n", hf_bridge_last_error());
+    return 1;
+  }
+
+  static float f32[HF_SNAP_FLOAT_CAP];
+  static int32_t i32[HF_SNAP_INT_CAP];
+
+  const int ticks = (int)(seconds * HF_TICK_HZ);
+  int last_floats = 0, last_ints = 0;
+  int ships = 0, shots = 0, fx = 0, debris = 0;
+  int sprites_seen = 0;
+  int max_sprite_w = 0, max_sprite_h = 0;
+
+  for (int t = 0; t < ticks; t++) {
+    hf_bridge_step(&br, HF_TICK_DT);
+    last_floats = hf_bridge_snapshot(&br, f32, HF_SNAP_FLOAT_CAP, i32, HF_SNAP_INT_CAP);
+    last_ints = br.i32_n;
+    ships = (int)f32[HF_SH_N_SHIPS];
+    shots = (int)f32[HF_SH_N_SHOTS];
+    fx = (int)f32[HF_SH_N_FX];
+    debris = (int)f32[HF_SH_N_DEBRIS];
+  }
+
+  // Count the live sprites and find the biggest, which is the one whose
+  // readback is most likely to expose a stride bug.
+  for (int h = 1; h < HF_SPRITE_MAX; h++) {
+    int32_t meta[4];
+    if (!hf_bridge_sprite_meta(&br, h, meta)) continue;
+    sprites_seen++;
+    if (meta[0] > max_sprite_w) max_sprite_w = meta[0];
+    if (meta[1] > max_sprite_h) max_sprite_h = meta[1];
+  }
+
+  printf("bridge check\n");
+  printf("  seed          %llu  bot %s  %.0fs\n", (unsigned long long)seed, bot, seconds);
+  printf("  snapshot      %d floats, %d ints (caps %d / %d)\n", last_floats, last_ints, HF_SNAP_FLOAT_CAP,
+         HF_SNAP_INT_CAP);
+  printf("  scene         %d ships, %d shots, %d particles, %d wreck pieces\n", ships, shots, fx, debris);
+  const int stats = HF_SNAP_HEADER + HF_SNAP_CAMERA;
+  printf("  run           time %.1fs  outcome %d  level %d  kills %.0f\n", br.battle.run_time,
+         (int)f32[HF_SH_OUTCOME], (int)f32[HF_SH_LEVEL], f32[stats + HF_SS_KILLS]);
+  printf("  player        hull %.2f  shield %.2f  state %d  lvl %.0f  boss %.0f\n", f32[stats + HF_SS_HULL_FRAC],
+         f32[stats + HF_SS_SHIELD_FRAC], (int)f32[stats + HF_SS_SHIELD_STATE], f32[stats + HF_SS_LEVEL],
+         f32[stats + HF_SS_BOSSES]);
+  printf("  sprites       %d live, largest %dx%d\n", sprites_seen, max_sprite_w, max_sprite_h);
+
+  // Sample the first ship record so the reader's offsets can be eyeballed
+  // against the writer's.
+  const int ships_at = HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS;
+  if (ships > 0) {
+    printf("  ship[0]       sprite %d flags 0x%02x tier %d design %d size %d mat %d mods %d\n", i32[HF_SSI_SPRITE],
+           i32[HF_SSI_FLAGS], i32[HF_SSI_TIER], i32[HF_SSI_DESIGN], i32[HF_SSI_SIZE], i32[HF_SSI_MATERIAL],
+           i32[HF_SSI_MODS_ALIVE]);
+    printf("  ship[0]       pos %.0f,%.0f rot %.1f scale %.4f hull %.2f\n", f32[ships_at + HF_SSH_X],
+           f32[ships_at + HF_SSH_Y], f32[ships_at + HF_SSH_ROT], f32[ships_at + HF_SSH_WORLD_PER_PX],
+           f32[ships_at + HF_SSH_HULL_FRAC]);
+  }
+
+  // Prove the pixel path: read a live sprite back and write it as a PNG, so the
+  // artwork can be inspected rather than assumed.
+  int handle = 0;
+  for (int h = 1; h < HF_SPRITE_MAX; h++) {
+    int32_t meta[4];
+    if (!hf_bridge_sprite_meta(&br, h, meta) || meta[0] <= 0) continue;
+    if (meta[0] == max_sprite_w) {
+      handle = h;
+      break;
+    }
+  }
+  if (handle) {
+    int w = 0, h = 0;
+    uint8_t *px = read_whole_sprite(&br, handle, &w, &h);
+    if (!px) {
+      printf("  sprite read   FAILED: %s\n", hf_bridge_last_error());
+    } else {
+      // Count the opaque pixels: a sprite that read back as all-zero would
+      // still be a valid PNG, and would look like a rendering bug in Godot
+      // rather than a readback bug here.
+      long opaque = 0;
+      for (long i = 0; i < (long)w * h; i++) {
+        if (px[i * 4 + 3] > 0) opaque++;
+      }
+      SDL_Surface *surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, px, w * 4);
+      if (surf) {
+        hf_png_save("bridge-sprite.png", surf);
+        SDL_DestroySurface(surf);
+      }
+      printf("  sprite read   handle %d  %dx%d  %ld opaque px (%.1f%%)\n", handle, w, h, opaque,
+             100.0 * (double)opaque / ((double)w * h));
+      printf("                wrote bridge-sprite.png\n");
+      free(px);
+    }
+  }
+
+  // ── sound ──
+  //
+  // Nobody here can hear anything, so the claims are the ones that can be
+  // checked: every event has a sound behind it, and no sound is silent. That
+  // second one matters — a mixer that "initialises without error" and produces
+  // silence is the exact failure mode audio has and screenshots do not.
+  static float pcm[HF_SND_MAX_FRAMES * 2];
+  const int n_snd = hf_bridge_sound_count();
+  int silent = 0, total_frames = 0, shortest = HF_SND_MAX_FRAMES, longest = 0;
+  for (int id = 0; id < n_snd; id++) {
+    const int frames = hf_bridge_sound_render(&br, id, pcm, HF_SND_MAX_FRAMES);
+    if (frames <= 0) {
+      silent++;
+      continue;
+    }
+    float peak = 0.0f;
+    for (int i = 0; i < frames * 2; i++) {
+      const float v = pcm[i] < 0.0f ? -pcm[i] : pcm[i];
+      if (v > peak) peak = v;
+    }
+    if (peak < 0.001f) silent++;
+    total_frames += frames;
+    if (frames < shortest) shortest = frames;
+    if (frames > longest) longest = frames;
+  }
+  printf("  sound         %d events, %d silent, %d frames total (%.2fs shortest, %.2fs longest)\n", n_snd, silent,
+         total_frames, (double)shortest / HF_SND_RATE, (double)longest / HF_SND_RATE);
+
+  // Re-run a short stretch with capture on, to prove the event stream a host
+  // would play is actually populated.
+  static float ev[HF_SND_EVENT_CAP];
+  hf_snd_capture(true);
+  int captured = 0, loudest_at = -1;
+  float loudest = 0.0f;
+  for (int t = 0; t < 600; t++) {
+    hf_bridge_step(&br, HF_TICK_DT);
+    const int n = hf_bridge_sound_events(&br, ev, HF_SND_EVENT_CAP);
+    for (int i = 0; i < n; i++) {
+      captured++;
+      if (ev[i * HF_SND_EVENT_STRIDE + 3] > loudest) {
+        loudest = ev[i * HF_SND_EVENT_STRIDE + 3];
+        loudest_at = (int)ev[i * HF_SND_EVENT_STRIDE];
+      }
+    }
+  }
+  printf("  sound events  %d captured over 10s, loudest gain %.2f (id %d)\n", captured, loudest, loudest_at);
+  if (captured == 0) {
+    printf("  FAIL: the mixer produced no events; a window would play nothing\n");
+  }
+  if (silent > 0) {
+    printf("  FAIL: %d sounds render as silence\n", silent);
+  }
+
+  hf_bridge_stop(&br);
+  return 0;
+}

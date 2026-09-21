@@ -1,0 +1,69 @@
+// enemy.h — the things that come at you.
+//
+// Milestone 3 needs targets, so this is the minimum that makes the guns worth
+// watching: a pool of hostile hulls that fly at the player and shoot back.
+// Milestone 4 grows it into factions, elites and bosses; the shape here is
+// chosen so that growth is additive rather than a rewrite.
+#ifndef HF_ENEMY_H
+#define HF_ENEMY_H
+
+#include "engine/core.h"
+#include "game/damage.h"
+#include "game/projectile.h"
+
+#define HF_ENEMY_MAX 512
+
+typedef enum {
+  HF_AI_SEEK = 0, // straight at the player, contact damage
+  HF_AI_KITE,     // holds a long standoff and snipes
+  HF_AI_ORBIT,    // circles fast, hard to hit, fires often
+  HF_AI_BRAWL,    // closes to medium range and holds there, pounding away
+  HF_AI_COUNT
+} hf_ai_kind;
+
+// What tier of threat this is. Elites are ordinary hulls made dangerous; a
+// boss is an event with its own health bar.
+typedef enum {
+  HF_TIER_NORMAL = 0,
+  HF_TIER_ELITE,
+  HF_TIER_BOSS,
+} hf_tier;
+
+typedef struct {
+  bool alive;
+  hf_ship ship;
+  uint8_t design_idx;
+  uint8_t ai;
+  float speed;        // world units per second
+  float turn_rate;    // radians per second
+  float standoff;     // preferred distance, for the non-ramming behaviours
+  float fire_cd;      // seconds until it can shoot again
+  float fire_rate;    // seconds between shots; <= 0 means it never shoots
+  float shot_damage;
+  float contact_dps;  // damage per second while touching the player
+  float contact_cd;   // seconds until it can ram again
+  float xp;           // salvage it will be worth
+  float spawn_anim;   // 1 when it appears, decays to 0
+  uint8_t tier;       // hf_tier
+  uint8_t boss_index; // which entry of HF_BOSSES, when tier is boss
+  float max_hull;     // module count at spawn, for the boss health bar
+} hf_enemy;
+
+typedef struct {
+  hf_enemy items[HF_ENEMY_MAX];
+  int live;
+  uint64_t spawned;
+  uint64_t killed;
+} hf_enemy_pool;
+
+void hf_enemy_pool_init(hf_enemy_pool *p);
+
+// Claims a free slot, or recycles the one furthest from the player when the
+// pool is full — the enemy the player is least likely to notice leaving.
+hf_enemy *hf_enemy_claim(hf_enemy_pool *p, float px, float py);
+
+// Steers, thrusts, and shoots. `player` may be NULL, in which case the enemy
+// just drifts.
+void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *shots, hf_rng *rng);
+
+#endif // HF_ENEMY_H

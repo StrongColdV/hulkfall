@@ -1,0 +1,2387 @@
+// battle.c — see battle.h for the tick order and why it is that order.
+#include "battle.h"
+
+#include "engine/snd.h"
+#include "game/waves.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define HF_PLAYER_ACCEL 900.0f
+#define HF_PLAYER_MAX_SPEED 260.0f
+#define HF_PLAYER_DRAG 3.2f
+#define HF_PLAYER_TURN 7.0f
+#define HF_PLAYER_SHIELD 140.0f
+#define HF_PLAYER_ARMOR 160.0f
+// Points of shield per second once the delay has elapsed. Fast enough that
+// disengaging for a few seconds is worth doing, slow enough that it is not a
+// way to ignore damage.
+#define HF_PLAYER_SHIELD_REGEN 11.0f
+
+// Enemy population and how it grows. Milestone 4 replaces this curve with a
+// real wave timeline; for now it only has to make the guns worth watching.
+#define HF_ENEMY_TARGET_BASE 22
+#define HF_ENEMY_TARGET_PER_MIN 34
+#define HF_ENEMY_TARGET_CAP 150
+#define HF_SPAWN_RING_MIN 780.0f
+#define HF_SPAWN_RING_MAX 1050.0f
+#define HF_SPAWN_INTERVAL 0.34f
+
+// ── setup ────────────────────────────────────────────────────────────────────
+
+// Enemy stat lines. Each is a role as much as a stat block: the seeker exists
+// to be run from, the kiter to be chased, the orbiter to be led.
+// Sets the role and the numbers, and touches nothing else. It used to memset
+// the whole enemy first, which silently wiped the hull that hf_battle_spawn_enemy
+// had just attached — the swarm existed, moved, and was invisible.
+static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_size_class size, hf_rng *rng) {
+  e->design_idx = (uint8_t)design_idx;
+  e->spawn_anim = 1.0f;
+
+  const bool big = size >= HF_SIZE_DESTROYER;
+  switch (faction) {
+    case HF_FACTION_PIRATE:
+      e->ai = HF_AI_SEEK;
+      e->speed = big ? 120.0f : 175.0f;
+      e->turn_rate = 2.6f;
+      e->fire_rate = big ? 1.5f : 0.0f;
+      e->shot_damage = 9.0f;
+      e->contact_dps = big ? 42.0f : 30.0f;
+      break;
+    case HF_FACTION_HEGEMONY:
+      e->ai = HF_AI_SEEK;
+      e->speed = big ? 96.0f : 140.0f;
+      e->turn_rate = 1.9f;
+      e->fire_rate = 1.1f;
+      e->shot_damage = 13.0f;
+      e->contact_dps = 34.0f;
+      break;
+    case HF_FACTION_TRI:
+      e->ai = HF_AI_KITE;
+      e->speed = big ? 190.0f : 285.0f;
+      e->turn_rate = 3.4f;
+      e->standoff = 340.0f;
+      e->fire_rate = 0.85f;
+      e->shot_damage = 11.0f;
+      e->contact_dps = 22.0f;
+      break;
+    case HF_FACTION_LUDD:
+      e->ai = HF_AI_SEEK;
+      e->speed = big ? 84.0f : 118.0f;
+      e->turn_rate = 1.5f;
+      e->fire_rate = 2.1f;
+      e->shot_damage = 7.0f;
+      e->contact_dps = 46.0f;
+      break;
+    case HF_FACTION_REMNANT:
+    default:
+      e->ai = HF_AI_ORBIT;
+      e->speed = big ? 200.0f : 300.0f;
+      e->turn_rate = 4.0f;
+      e->standoff = 240.0f;
+      e->fire_rate = 1.3f;
+      e->shot_damage = 10.0f;
+      e->contact_dps = 28.0f;
+      break;
+  }
+  e->xp = 1.5f + 4.0f * (float)size;
+  e->fire_cd = hf_rng_range(rng, 0.2f, 1.4f);
+}
+
+bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *bot, const hf_meta *meta) {
+  memset(b, 0, sizeof *b);
+  b->seed = seed;
+  b->bot = bot ? bot : "idle";
+  hf_rng_seed(&b->rng, seed, 0xba771e);
+
+  if (meta) {
+    hf_meta_bonus_of(meta, &b->bonus);
+    b->ship_index = (int)meta->selected_ship;
+  } else {
+    // A clean run: multipliers of one and the default hull.
+    hf_meta_bonus_of(NULL, &b->bonus);
+    b->ship_index = 0;
+  }
+  if (b->ship_index < 0 || b->ship_index >= HF_PLAYER_SHIPS_N) b->ship_index = 0;
+
+  hf_debris_pool_init(&b->debris);
+  hf_fx_init(&b->fx);
+  hf_proj_pool_init(&b->shots);
+  hf_strike_pool_init(&b->strikes);
+  hf_enemy_pool_init(&b->enemies);
+  hf_loot_pool_init(&b->loot);
+  hf_chest_pool_init(&b->chests);
+  hf_stats_recompute(&b->stats, b->passives);
+  b->stats_prev = b->stats;
+  b->level = 1;
+  b->xp = 0.0f;
+  b->xp_next = 12.0f;
+  b->pickup_radius = b->stats.pickup_radius;
+
+  b->query_cap = HF_ENEMY_MAX;
+  b->query_buf = malloc((size_t)b->query_cap * sizeof(int));
+  if (!b->query_buf) return false;
+  if (!hf_spatial_init(&b->hash, HF_SPATIAL_CELL, HF_ENEMY_HASH_BUCKETS, HF_ENEMY_MAX)) return false;
+
+  // The player's hull comes from the roster, so the hangar's choice means
+  // something. Each is generated with its own faction's silhouette, which is
+  // what makes two starting ships look different and not merely shoot
+  // different.
+  {
+    const hf_player_ship *ps = &HF_PLAYER_SHIPS[b->ship_index];
+    if (!hf_ship_generate(&b->player_design, ren, &b->rng, ps->faction, ps->size)) return false;
+  }
+  hf_ship_attach(&b->player, &b->player_design, 0.0f, 0.0f, 0.0f);
+  b->player.shield_max = HF_PLAYER_SHIELD;
+  b->player.armor_max = HF_PLAYER_ARMOR;
+  b->player.shield = HF_PLAYER_SHIELD;
+  b->player.armor = HF_PLAYER_ARMOR;
+
+  // The starting kit is deliberately thin: two guns and four empty slots. The
+  // rest of the arsenal arrives as cards, which is what makes the card screen
+  // the most important thing in the run rather than a footnote to it.
+  // The opening hand comes from the chosen hull. The flywheel of this genre is
+  // kill -> salvage -> level -> a better gun -> more kills, and it has to be
+  // able to start: with too thin an opening the measured result was a cautious
+  // pilot who fought for five minutes, killed four things and never reached
+  // level two.
+  {
+    const hf_player_ship *ps = &HF_PLAYER_SHIPS[b->ship_index];
+    b->n_weapons = 0;
+    for (int i = 0; i < ps->n_start && b->n_weapons < HF_WEAPON_SLOTS; i++) {
+      if (ps->start[i] >= HF_WPN_COUNT) continue;
+      hf_weapon_init(&b->weapons[b->n_weapons], ps->start[i]);
+      b->n_weapons++;
+    }
+    if (b->n_weapons == 0) {
+      hf_weapon_init(&b->weapons[b->n_weapons], HF_WPN_AUTOCANNON);
+      b->n_weapons = 1;
+    }
+  }
+
+  // The enemy roster: every faction at three sizes, then one capital per boss.
+  b->n_designs = 0;
+  {
+    // The small hulls are what the player spends the run killing, so they come
+    // first and there are three of them.
+    static const hf_size_class sizes[3] = {HF_SIZE_FIGHTER, HF_SIZE_FRIGATE, HF_SIZE_DESTROYER};
+    for (int f = 0; f < HF_FACTION_COUNT && b->n_designs < HF_BOSS_DESIGN_BASE; f++) {
+      for (int s = 0; s < 3 && b->n_designs < HF_BOSS_DESIGN_BASE; s++) {
+        if (hf_ship_generate(&b->designs[b->n_designs], ren, &b->rng, (hf_faction)f, sizes[s])) b->n_designs++;
+      }
+    }
+    // Boss hulls: the named ships, one per roster entry, generated at the
+    // fixed base index so that boss N always maps to design
+    // HF_BOSS_DESIGN_BASE + N. These take no random stream at all, so a boss
+    // is the same ship in every run of every seed.
+    for (int i = 0; i < HF_BOSSES_N && HF_BOSS_DESIGN_BASE + i < HF_BATTLE_DESIGNS; i++) {
+      const int idx = HF_BOSS_DESIGN_BASE + i;
+      if (idx >= b->n_designs) b->n_designs = idx + 1;
+      const hf_named_hull *h = hf_boss_hull(i);
+      if (!h || !hf_named_hull_generate(&b->designs[idx], ren, HF_BOSSES[i].named)) return false;
+    }
+    // And the rest of the named hulls, for the elite slots.
+    for (int i = 0; i < HF_NAMED_HULLS_N && HF_NAMED_DESIGN_BASE + i < HF_BATTLE_DESIGNS; i++) {
+      const int idx = HF_NAMED_DESIGN_BASE + i;
+      if (idx >= b->n_designs) b->n_designs = idx + 1;
+      if (!hf_named_hull_generate(&b->designs[idx], ren, i)) return false;
+    }
+    // A failure to fill any of the small slots would leave holes in the table.
+    for (int i = 0; i < HF_BOSS_DESIGN_BASE; i++) {
+      if (!b->designs[i].sprite) return false;
+    }
+  }
+  if (b->n_designs == 0) return false;
+  b->boss_enemy = -1;
+  b->boss_phase_seen = -1;
+
+  // The carrier's contribution: modest multipliers, and a few levels already
+  // banked. Applied through the same scaling path an in-run upgrade uses, so
+  // there is exactly one place where a hull gets tougher.
+  if (b->bonus.module_mul != 1.0f || b->bonus.shield_mul != 1.0f) {
+    hf_ship_scale(&b->player, b->bonus.module_mul, b->bonus.shield_mul, b->bonus.shield_mul);
+  }
+  for (int i = 0; i < b->bonus.headstart_levels; i++) {
+    b->pending_levels++;
+    b->levels_gained++;
+  }
+  if (b->bonus.headstart_levels > 0) {
+    // The banked levels are spent immediately, from the run's own stream, so a
+    // head start is still deterministic.
+    b->level += b->bonus.headstart_levels;
+    hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
+    b->choosing = true;
+  }
+
+  b->zoom = 1.35f;
+  b->cam_x = 0.0f;
+  b->cam_y = 0.0f;
+  b->spawn_cd = 0;
+  b->spawn_enabled = true;
+  b->persist_meta = true;
+  return true;
+}
+
+void hf_battle_free(hf_battle *b, SDL_Renderer *ren) {
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    if (b->enemies.items[i].ship.design) hf_ship_detach(&b->enemies.items[i].ship);
+  }
+  hf_ship_detach(&b->player);
+  hf_ship_design_free(&b->player_design);
+  for (int i = 0; i < b->n_designs; i++) hf_ship_design_free(&b->designs[i]);
+  hf_debris_pool_free(&b->debris, ren);
+  hf_spatial_free(&b->hash);
+  free(b->query_buf);
+  b->query_buf = NULL;
+  b->n_designs = 0;
+}
+
+// ── spawning ─────────────────────────────────────────────────────────────────
+
+hf_enemy *hf_battle_spawn_enemy(hf_battle *b, SDL_Renderer *ren, int design_idx, float radius) {
+  if (design_idx < 0 || design_idx >= b->n_designs) return NULL;
+
+  hf_enemy *e = hf_enemy_claim(&b->enemies, b->player.x, b->player.y);
+  if (!e) return NULL;
+
+  const float ang = hf_rng_range(&b->rng, 0.0f, 6.2831853f);
+  const float x = b->player.x + cosf(ang) * radius;
+  const float y = b->player.y + sinf(ang) * radius;
+
+  hf_ship_design *d = &b->designs[design_idx];
+  hf_ship_attach(&e->ship, d, x, y, hf_rng_range(&b->rng, 0.0f, 6.2831853f));
+  configure_enemy(e, design_idx, d->faction, d->size, &b->rng);
+  e->ship.x = x;
+  e->ship.y = y;
+  b->enemies.spawned++;
+  return e;
+}
+
+// ── lookups ──────────────────────────────────────────────────────────────────
+
+int hf_battle_nearest_enemy(const hf_battle *b, float x, float y, float max_range) {
+  hf_battle *m = (hf_battle *)b;
+  const int n = hf_spatial_query(&b->hash, x, y, max_range, m->query_buf, m->query_cap);
+
+  int best = -1;
+  float best_d2 = max_range * max_range;
+  for (int i = 0; i < n; i++) {
+    const hf_enemy *e = &b->enemies.items[m->query_buf[i]];
+    if (!e->alive || e->ship.destroyed) continue;
+    const float dx = e->ship.x - x, dy = e->ship.y - y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      best = m->query_buf[i];
+    }
+  }
+  return best;
+}
+
+// The strike-craft layer's view of the battle: the two sides, the two pools it
+// fires into, and the run's own generator. Rebuilt at each call rather than
+// cached in the battle struct — it is six pointers and a position, and a cached
+// copy would be one more place for the player's position to go stale.
+static hf_strike_ctx strike_ctx(hf_battle *b) {
+  const hf_strike_ctx c = {
+      .player = &b->player,
+      .enemies = &b->enemies,
+      .shots = &b->shots,
+      .fx = &b->fx,
+      .rng = &b->rng,
+      .listener_x = b->player.x,
+      .listener_y = b->player.y,
+  };
+  return c;
+}
+
+// How big a bang a module makes when it goes.
+//
+// Deliberately uneven. A reactor or a fuel bunker coming apart should be a
+// moment; a plate of armour should be a chip. Uniform bursts would make every
+// hit feel the same, which is the opposite of what a damage model is for.
+static float module_blast_radius(uint8_t kind) {
+  switch (kind) {
+    case HF_CELL_REACTOR: return 52.0f;
+    case HF_CELL_FUEL: return 32.0f;
+    case HF_CELL_BRIDGE: return 28.0f;
+    case HF_CELL_ENGINE: return 24.0f;
+    case HF_CELL_WEAPON: return 19.0f;
+    case HF_CELL_ARMOR: return 11.0f;
+    // A spar is the toughest thing aboard after the reactor, and a magazine is
+    // deliberately fragile: both are meant to be found and exploited.
+    case HF_CELL_SPAR: return 40.0f;
+    case HF_CELL_ARMOR_HEAVY: return 34.0f;
+    case HF_CELL_MAGAZINE: return 16.0f;
+    // Big and lightly built: a hangar is a hole in the hull with a deck in it,
+    // so it dies faster than the armour around it. That is the trade a carrier
+    // makes -- reach, paid for in vulnerability.
+    case HF_CELL_HANGAR: return 22.0f;
+    default: return 9.0f;
+  }
+}
+
+// The hit resolver, defined with the rest of the damage plumbing further down;
+// the shockwave front needs it the moment it passes over a hull.
+// `out` may be NULL; a caller that owns a projectile needs it, because a
+// ricochet has to come back to whoever is going to turn the round around.
+static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_player, float wx, float wy, float amount,
+                      float dirx, float diry, uint8_t pen, hf_hit_result *out);
+
+// The bot's choice of what to shoot at.
+//
+// It used to be "the nearest enemy", which is the one thing a person never
+// does: it walks past a wounded boss to plink at a fighter that happened to
+// drift closer. Priority is what makes a bot a usable stand-in for a player
+// when the thing being measured is whether the run is winnable at all.
+static int bot_pick_target(hf_battle *b) {
+  int best = -1;
+  int best_rank = -1;
+  float best_d2 = 1e18f;
+
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    const hf_enemy *e = &b->enemies.items[i];
+    if (!e->alive || e->ship.destroyed) continue;
+    const float dx = e->ship.x - b->player.x, dy = e->ship.y - b->player.y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 > 1500.0f * 1500.0f) continue;
+
+    // A boss is worth crossing the field for; an elite is worth a detour; a
+    // fighter is worth shooting only when nothing better is in reach.
+    const int rank = e->tier == HF_TIER_BOSS ? 2 : (e->tier == HF_TIER_ELITE ? 1 : 0);
+    if (rank > best_rank || (rank == best_rank && d2 < best_d2)) {
+      best_rank = rank;
+      best_d2 = d2;
+      best = i;
+    }
+  }
+  return best;
+}
+
+static void bot_input(hf_battle *b) {
+  if (!b->bot || strcmp(b->bot, "idle") == 0) {
+    b->in_x = b->in_y = 0.0f;
+    b->aim_valid = false;
+    return;
+  }
+
+  // "duel" plays the way a person plays: it picks the target that matters,
+  // stands off at a distance that makes sense for how big that target is, and
+  // keeps moving. The other bots are deliberately worse — swarm charges in,
+  // kite runs away — and they are how the difficulty curve is checked from
+  // below.
+  const bool duel = strcmp(b->bot, "duel") == 0;
+  const int near = duel ? bot_pick_target(b) : hf_battle_nearest_enemy(b, b->player.x, b->player.y, 1400.0f);
+  if (near < 0) {
+    b->in_x = b->in_y = 0.0f;
+    b->aim_valid = false;
+    return;
+  }
+  const hf_ship *t = &b->enemies.items[near].ship;
+
+  // A bot has no mouse, so it does what a person does with one: it points the
+  // nose at where the target is going to be. Leading is the same problem for
+  // both, solved in the same place.
+  {
+    const float dx = t->x - b->player.x, dy = t->y - b->player.y;
+    const float dist = sqrtf(dx * dx + dy * dy) + 1e-3f;
+    const float tof = dist / 760.0f; // a middling round speed
+    b->aim_x = t->x + t->vx * tof;
+    b->aim_y = t->y + t->vy * tof;
+    b->aim_valid = true;
+  }
+
+  float dx = t->x - b->player.x, dy = t->y - b->player.y;
+  const float d = sqrtf(dx * dx + dy * dy) + 1e-3f;
+  dx /= d;
+  dy /= d;
+
+  // The standoff has to clear the target's own hull.
+  //
+  // Measuring from the centre is what made the old bots useless against
+  // anything large: 320 units from the middle of a destroyer is inside the
+  // destroyer, so a bot that thought it was keeping its distance was actually
+  // ramming a capital ship. `reach` is roughly the target's half-length.
+  const float reach = t->design ? t->design->length * 0.5f : 40.0f;
+  const float near_band = reach + (duel ? 190.0f : 120.0f);
+  const float far_band = reach + (duel ? 420.0f : 300.0f);
+
+  float radial;
+  if (d > far_band) radial = 1.0f;
+  else if (d < near_band) radial = -1.0f;
+  else radial = (d - (near_band + far_band) * 0.5f) / ((far_band - near_band) * 0.5f);
+
+
+  // Tangential term: keep moving, because a stationary ship is a dead one.
+  float tangential = duel ? 1.15f : 1.0f;
+
+  // A duel works towards the target's stern.
+  //
+  // Orbiting at a fixed radius crosses the target's firing arcs, which against
+  // anything with real guns is the same as standing still in front of them.
+  // The reason a capital ship is beatable is that it turns slowly, and the way
+  // to use that is to stay behind it — so the orbit direction is chosen to
+  // carry the ship towards the target's rear rather than being fixed.
+  if (duel && t->design && t->design->length > 50.0f) {
+    // Where the target's tail is, and which way round the circle leads there.
+    const float tail_x = t->x - sinf(t->rot) * t->design->length * 0.5f;
+    const float tail_y = t->y + cosf(t->rot) * t->design->length * 0.5f;
+    const float to_tail_x = tail_x - b->player.x, to_tail_y = tail_y - b->player.y;
+    // Sign of the cross product between "towards the target" and "towards its
+    // tail": which way round to go to close on the stern.
+    const float cross = dx * to_tail_y - dy * to_tail_x;
+    if (cross < 0.0f) tangential = -tangential;
+  }
+
+  // Crowding overrides everything.
+  //
+  // The bot used to fly at its target through whatever was in the way, which
+  // is how it died within seconds of the first boss arriving: it dived into a
+  // warlord, its two escorts and thirty-odd escorts' worth of the wave, and no
+  // amount of correct aiming survives that. A person backs out of a blob and
+  // comes back when it has thinned; so does this now.
+  int crowd = 0;
+  {
+    const float safe = 300.0f;
+    for (int i = 0; i < HF_ENEMY_MAX; i++) {
+      const hf_enemy *e = &b->enemies.items[i];
+      if (!e->alive || e->ship.destroyed) continue;
+      const float ex = e->ship.x - b->player.x, ey = e->ship.y - b->player.y;
+      if (ex * ex + ey * ey < safe * safe) crowd++;
+    }
+  }
+  // How much crowding is too much depends on what the player is flying.
+  //
+  // A flat threshold of two made the bot flee permanently from the second
+  // level onwards, where forty hulls are alive at once: it finished a
+  // twenty-two-minute run on eighty-nine kills as a fighter, having never
+  // engaged anything. A capital can sit inside a swarm of fighters; a fighter
+  // cannot.
+  const int tolerance = 2 + b->player_design.n_mods / 10;
+  if (duel && crowd > tolerance) {
+    // Retreat scales with how bad it is, and the ship keeps sliding sideways
+    // while it does, so backing off is not the same as turning tail.
+    const float panic = fminf(1.0f, (float)(crowd - tolerance) * 0.30f);
+    radial = fminf(radial, -panic);
+    tangential = 1.0f + panic * 0.6f;
+  }
+
+  if (strcmp(b->bot, "swarm") == 0) {
+    // Straight in, which is what a player does when they think they can win.
+    radial = 1.0f;
+    tangential = 0.35f;
+  } else if (strcmp(b->bot, "spiral") == 0) {
+    tangential = 1.4f;
+    if (d > reach + 380.0f) radial = 1.0f;
+    else if (d < reach + 200.0f) radial = -1.0f;
+    else radial = 0.0f;
+  }
+
+  b->in_x = dx * radial - dy * tangential;
+  b->in_y = dy * radial + dx * tangential;
+
+  const float len = sqrtf(b->in_x * b->in_x + b->in_y * b->in_y);
+  if (len > 1.0f) {
+    b->in_x /= len;
+    b->in_y /= len;
+  }
+}
+
+// ── shockwaves ───────────────────────────────────────────────────────────────
+
+// Raises a ring. Size decides everything: a frigate popping is a shove, a
+// capital going up is a battlefield event.
+void hf_battle_raise_shockwave(hf_battle *b, float x, float y, float radius, float damage, bool flesh) {
+  hf_shock *w = &b->shocks[b->shock_cursor];
+  b->shock_cursor = (b->shock_cursor + 1) % HF_SHOCK_MAX;
+
+  w->alive = true;
+  w->x = x;
+  w->y = y;
+  w->radius = 0.0f;
+  w->prev_radius = 0.0f;
+  w->max_radius = radius;
+  // Fast at first and slowing: a blast front, not a ripple.
+  w->speed = radius * 2.4f;
+  w->damage = damage;
+  w->push = 140.0f + radius * 1.5f;
+  w->life_max = w->life = 0.85f;
+  w->flesh = flesh;
+}
+
+// Advances every ring and applies it to whatever it passes over.
+//
+// The swept test is the whole trick: a ring damages something only when that
+// something lies between where the ring was last tick and where it is now, so
+// each hull is struck exactly once as the front goes past it. Testing "inside
+// the ring" instead would damage everything in the circle on every tick, which
+// is not a shockwave, it is a grinder.
+static void tick_shockwaves(hf_battle *b, SDL_Renderer *ren, float dt) {
+  for (int i = 0; i < HF_SHOCK_MAX; i++) {
+    hf_shock *w = &b->shocks[i];
+    if (!w->alive) continue;
+
+    w->life -= dt;
+    w->prev_radius = w->radius;
+    // Ease out: the front decelerates as it spreads.
+    w->speed *= 1.0f / (1.0f + 1.6f * dt);
+    w->radius += w->speed * dt;
+
+    if (w->life <= 0.0f || w->radius >= w->max_radius) {
+      w->alive = false;
+      continue;
+    }
+
+    const float lo = w->prev_radius, hi = w->radius;
+    const float falloff = 1.0f - w->radius / w->max_radius;
+
+    // Hulls.
+    for (int k = 0; k < HF_ENEMY_MAX; k++) {
+      hf_enemy *e = &b->enemies.items[k];
+      if (!e->alive || e->ship.destroyed) continue;
+      const float dx = e->ship.x - w->x, dy = e->ship.y - w->y;
+      const float d = sqrtf(dx * dx + dy * dy);
+      if (d < lo || d > hi) continue;
+
+      const float nx = d > 1e-3f ? dx / d : 1.0f, ny = d > 1e-3f ? dy / d : 0.0f;
+      const float shove = w->push * falloff / (1.0f + (float)e->ship.design->size * 0.7f);
+      e->ship.vx += nx * shove;
+      e->ship.vy += ny * shove;
+      // A ring does not stop at armour: it goes through the hull as a whole.
+      apply_hit(b, ren, &e->ship, false, e->ship.x, e->ship.y, w->damage * falloff, nx, ny, HF_PEN_HEAVY, NULL);
+    }
+
+    // The player is not exempt.
+    if (!b->player.destroyed) {
+      const float dx = b->player.x - w->x, dy = b->player.y - w->y;
+      const float d = sqrtf(dx * dx + dy * dy);
+      if (d >= lo && d <= hi) {
+        const float nx = d > 1e-3f ? dx / d : 1.0f, ny = d > 1e-3f ? dy / d : 0.0f;
+        b->player.vx += nx * w->push * falloff * 0.8f;
+        b->player.vy += ny * w->push * falloff * 0.8f;
+        apply_hit(b, ren, &b->player, true, b->player.x, b->player.y, w->damage * falloff * 0.6f, nx, ny, HF_PEN_HEAVY, NULL);
+      }
+    }
+
+    // And it sweeps the air clean: a blast front takes incoming fire with it.
+    for (int k = 0; k < HF_PROJ_MAX; k++) {
+      hf_proj *p = &b->shots.items[k];
+      if (!p->alive) continue;
+      const float dx = p->x - w->x, dy = p->y - w->y;
+      const float d = sqrtf(dx * dx + dy * dy);
+      if (d >= lo && d <= hi) p->alive = false;
+    }
+  }
+}
+
+// ── damage plumbing ──────────────────────────────────────────────────────────
+
+// Turns whatever a hit just cut loose into wreckage. Chunks are cut from the
+// parent's artwork only when they are big enough or near enough to be seen;
+// the rest is demoted to particles, because each debris body costs a texture.
+static void spill_chunks(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, const hf_hit_result *hit, float dirx,
+                         float diry, bool is_player) {
+  for (int c = 0; c < hit->n_chunks; c++) {
+    const hf_chunk *ch = &hit->chunks[c];
+    const float dx = ship->x - b->player.x, dy = ship->y - b->player.y;
+    const float dist2 = dx * dx + dy * dy;
+    const bool worth_a_body = ch->n_mods >= HF_DEBRIS_MIN_MODS || dist2 < HF_DEBRIS_NEAR * HF_DEBRIS_NEAR;
+
+    const float cx = ship->x + ch->local_x * cosf(ship->rot) - ch->local_y * sinf(ship->rot);
+    const float cy = ship->y + ch->local_x * sinf(ship->rot) + ch->local_y * cosf(ship->rot);
+
+    if (worth_a_body && !is_player) {
+      if (hf_debris_spawn_chunk(&b->debris, ren, &b->fx, ship, ch, dirx, diry, &b->rng)) {
+        b->chunks_detached++;
+        hf_snd_play_at(HF_SND_SECTION_TORN, cx, cy, b->player.x, b->player.y);
+      }
+    } else {
+      hf_fx_smoke(&b->fx, &b->rng, cx, cy, 2 + ch->n_mods / 2, 18.0f, (float)ch->n_mods * 0.5f + 3.0f);
+      hf_fx_sparks(&b->fx, &b->rng, cx, cy, dirx, diry, 6 + ch->n_mods, 120.0f, hf_rgba(255, 190, 130, 220));
+    }
+  }
+  if (hit->n_chunks > 0) hf_ship_remove_chunks(ship, ren, hit);
+}
+
+// What a round is worth against heavy plate. The projectile kind is the round
+// type the weapon table already chose, so nothing has to be threaded through
+// the firing code: a slug defeats plate, a shell does not care about it, and a
+// bullet is what bounces.
+static uint8_t pen_for_projectile(uint8_t kind) {
+  switch (kind) {
+    case HF_PROJ_SLUG: return HF_PEN_KINETIC;
+    case HF_PROJ_SHELL:
+    case HF_PROJ_MISSILE: return HF_PEN_HEAVY;
+    default: return HF_PEN_LIGHT;
+  }
+}
+
+// A sustained cutter is not a round: it does not skate off a plate the way a
+// single impact does, so the beam weapons count as kinetic.
+static uint8_t pen_for_weapon(uint8_t id) {
+  switch (id) {
+    case HF_WPN_BEAM:
+    case HF_WPN_EV_CUTTER:
+    case HF_WPN_ARC:
+    case HF_WPN_EV_CROWN: return HF_PEN_KINETIC;
+    default: return HF_PEN_LIGHT;
+  }
+}
+
+// A point-defence mount, named by role rather than by a flag on the weapon
+// table: the PD laser and the interceptor grid it evolves into are the two guns
+// whose job is what is coming at the ship rather than what is in front of it,
+// and the priority they fire in is the whole difference. Everything else with an
+// omni mount keeps the plain "closest thing" behaviour it always had.
+static bool is_point_defence(uint8_t id) {
+  return id == HF_WPN_PD_LASER || id == HF_WPN_EV_INTERCEPTOR;
+}
+
+// The bang when a hull's last core goes, and the shove that throws the
+// wreckage clear. Shared by the ordinary death and by a hull that came apart
+// on its own, because those two look identical from the outside and should.
+static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) {
+  const bool living = ship->design && ship->design->material == HF_MAT_FLESH;
+  const float blast = is_player ? 60.0f : 26.0f + ship->design->length * 0.18f;
+  hf_fx_blast(&b->fx, &b->rng, ship->x, ship->y, blast, is_player ? 4 : 2);
+  if (living) {
+    // A corpse rather than a fireball: a great burst of blood and tissue
+    // outward from where the thing was, and a little of it still glowing.
+    for (int k = 0; k < 26; k++) {
+      const float a = hf_rng_range(&b->rng, 0.0f, 6.2831853f);
+      hf_fx_blood(&b->fx, &b->rng, ship->x, ship->y, cosf(a), sinf(a), 3, blast * 2.6f, false);
+    }
+    hf_fx_blood(&b->fx, &b->rng, ship->x, ship->y, 0.0f, -1.0f, 14, blast * 1.4f, true);
+  }
+  hf_snd_play_at(is_player ? HF_SND_EXPLOSION_BIG : (ship->design->size >= HF_SIZE_CRUISER ? HF_SND_EXPLOSION_BIG
+                                                                                          : HF_SND_EXPLOSION_SMALL),
+                 ship->x, ship->y, b->player.x, b->player.y);
+  // Nearby wreckage is thrown outward by the blast, which is most of what
+  // makes a kill feel like it had weight.
+  for (int i = 0; i < HF_DEBRIS_MAX; i++) {
+    hf_debris *db = &b->debris.items[i];
+    if (!db->alive) continue;
+    const float dx = db->x - ship->x, dy = db->y - ship->y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 > blast * blast * 9.0f || d2 < 1.0f) continue;
+    const float d = sqrtf(d2);
+    const float kick = 220.0f / (1.0f + d * 0.02f);
+    db->vx += dx / d * kick;
+    db->vy += dy / d * kick;
+    db->ang_vel += hf_rng_spread(&b->rng, 3.0f);
+  }
+  b->shake = fmaxf(b->shake, is_player ? 1.0f : 0.55f);
+  if (is_player) b->flash = 0.9f;
+}
+
+// Applies damage at a world point and handles every consequence: sparks, the
+// chunks it cut loose, and the explosion if it was the last thing holding the
+// ship together.
+//
+// `pen` says how well the round defeats heavy plate; a ricochet comes back in
+// the result, and the caller that owns the projectile is the one that turns it
+// around.
+static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_player, float wx, float wy, float amount,
+                      float dirx, float diry, uint8_t pen, hf_hit_result *out) {
+  if (out) {
+    memset(out, 0, sizeof *out);
+    out->primary_mod = -1;
+  }
+  if (ship->destroyed) return false;
+  if (!hf_ship_hit_test(ship, wx, wy, 3.0f)) return false;
+
+  // Hardened Subsystems shaves a flat fraction off everything the player
+  // takes, after shields and armour have had their turn.
+  if (is_player && b->stats.damage_resist > 0.0f) amount *= (1.0f - b->stats.damage_resist);
+
+  hf_hit_result hit = hf_ship_damage(ship, ren, wx, wy, amount, dirx, diry, &b->rng, pen);
+  if (!hit.any_damage) return false;
+
+  b->mods_destroyed += (uint64_t)hit.mods_destroyed;
+
+  // What a hit throws depends on what it hit. This is the whole reason the
+  // material is a property of the hull rather than a palette swap: the same
+  // damage model produces sparks and burning plating on a built ship, and
+  // blood and torn tissue on a grown one.
+  const bool living = ship->design && ship->design->material == HF_MAT_FLESH;
+
+  // A module coming apart is its own event, in its own place. This is what
+  // makes a hull under sustained fire look like it is being chewed apart
+  // rather than merely losing hit points.
+  if (hit.mods_destroyed > 0 && hit.primary_mod >= 0) {
+    const float radius = module_blast_radius(hit.primary_kind);
+    hf_fx_mini_blast(&b->fx, &b->rng, hit.primary_x, hit.primary_y, radius, living);
+    // A reactor or a fuel bunker going off is not just a bigger puff: it
+    // shoves whatever is next to it.
+    if (hit.primary_kind == HF_CELL_REACTOR || hit.primary_kind == HF_CELL_FUEL) {
+      hf_battle_raise_shockwave(b, hit.primary_x, hit.primary_y,
+                      hit.primary_kind == HF_CELL_REACTOR ? 130.0f : 90.0f, 18.0f, living);
+    }
+  }
+
+  // A deflection is not an impact, and drawing it as one is how a player ends
+  // up thinking their gun is broken. Pale, fast, thrown *along* the new
+  // direction: the round skated off, and the spray says which way.
+  if (hit.stopped == HF_STOP_RICOCHET) {
+    hf_fx_sparks(&b->fx, &b->rng, wx, wy, hit.refl_x, hit.refl_y, 18, 300.0f, hf_rgba(198, 230, 255, 245));
+    hf_fx_sparks(&b->fx, &b->rng, wx, wy, -hit.refl_x, -hit.refl_y, 5, 110.0f, hf_rgba(255, 200, 130, 210));
+    if (b->tick % 3 == 0) hf_snd_play_at(HF_SND_SHIELD_HIT, wx, wy, b->player.x, b->player.y);
+  } else {
+    // A round that stops dead in the plate is loud too: the feedback that
+    // matters is "that did nothing", not silence.
+    if (hit.stopped == HF_STOP_PLATE) {
+      hf_fx_sparks(&b->fx, &b->rng, wx, wy, dirx, diry, 12, 170.0f, hf_rgba(255, 226, 190, 235));
+      hf_fx_sparks(&b->fx, &b->rng, wx, wy, -dirx, -diry, 6, 80.0f, hf_rgba(255, 168, 88, 210));
+    }
+    hf_hit_effects(&b->fx, &b->rng, living, ship->shield > 0.0f, hit.mods_destroyed > 0, wx, wy, dirx, diry);
+    // Rate limited: a beam that damages on every tick would otherwise turn
+    // into a solid drone instead of a sound.
+    if (b->tick % 3 == 0) {
+      // A round landing on a living hull is a different noise, and the
+      // difference is most of what tells a player which level they are in
+      // without looking at the HUD.
+      hf_snd_play_at(ship->shield > 0.0f ? HF_SND_SHIELD_HIT : (living ? HF_SND_IMPACT_FLESH : HF_SND_IMPACT), wx, wy,
+                     b->player.x, b->player.y);
+    }
+  }
+
+  // Anything that went off inside the hull, in its own place. A magazine chain
+  // is several of these, and the point of them is that they are spread across
+  // the ship rather than piled on the aim point.
+  for (int i = 0; i < hit.n_detonations; i++) {
+    const hf_detonation *det = &hit.detonations[i];
+    hf_fx_blast(&b->fx, &b->rng, det->x, det->y, det->r, 3);
+    // The blast front is what takes the section with it: it shoves hulls off
+    // their line and sweeps incoming fire out of the air.
+    hf_battle_raise_shockwave(b, det->x, det->y, det->r * 1.9f, 14.0f, living);
+    b->shake = fmaxf(b->shake, 0.6f);
+  }
+
+  if (hit.stopped == HF_STOP_RICOCHET) b->ricochets++;
+  if (hit.stopped == HF_STOP_PLATE) b->non_penned++;
+
+  // A plate that has just gone critical is worth warning about before it goes:
+  // the smoke is what tells the player which module is about to stop being a
+  // module.
+  if (hit.mods_critical > 0 && hit.primary_mod >= 0) {
+    hf_fx_smoke(&b->fx, &b->rng, hit.primary_x, hit.primary_y, 2, 8.0f, ship->design->cell * 0.9f);
+    b->mods_critical += (uint64_t)hit.mods_critical;
+  }
+
+  if (hit.fuse_lit) {
+    hf_snd_play_at(HF_SND_SECTION_TORN, ship->x, ship->y, b->player.x, b->player.y);
+    hf_fx_mini_blast(&b->fx, &b->rng, ship->x, ship->y, ship->design->length * 0.35f, living);
+    b->shake = fmaxf(b->shake, is_player ? 1.0f : 0.45f);
+  }
+
+  spill_chunks(b, ren, ship, &hit, dirx, diry, is_player);
+
+  if (hit.core_lost) ship_destroyed_effects(b, ship, is_player);
+  if (out) *out = hit;
+  return true;
+}
+
+// A hull that is on fire, and the second it finishes coming apart. Called once
+// per tick for every ship, which is why the first thing it does is nothing at
+// all for a hull that is undamaged.
+static void tick_ship_damage(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_player, float dt) {
+  if (!ship->design || ship->destroyed) return;
+  if (ship->burn <= 0.0f && ship->fuse <= 0.0f && !ship->dirty) return;
+
+  hf_hit_result hit = hf_ship_tick(ship, ren, &b->fx, &b->rng, dt);
+
+  if (hit.fuse_lit) {
+    // The structure just went. Nothing has come off yet: this is the warning,
+    // and it has to be impossible to miss, because the ship is about to become
+    // a hazard to be near rather than a target to shoot.
+    const bool living = ship->design->material == HF_MAT_FLESH;
+    hf_snd_play_at(HF_SND_SECTION_TORN, ship->x, ship->y, b->player.x, b->player.y);
+    hf_fx_mini_blast(&b->fx, &b->rng, ship->x, ship->y, ship->design->length * 0.35f, living);
+    for (int k = 0; k < 10; k++) {
+      const float ox = hf_rng_spread(&b->rng, ship->design->length * 0.4f);
+      const float oy = hf_rng_spread(&b->rng, ship->design->length * 0.4f);
+      hf_fx_smoke(&b->fx, &b->rng, ship->x + ox, ship->y + oy, 1, 16.0f, 5.0f);
+    }
+    b->shake = fmaxf(b->shake, is_player ? 1.0f : 0.45f);
+  }
+
+  if (hit.mods_destroyed > 0) b->mods_destroyed += (uint64_t)hit.mods_destroyed;
+  if (hit.n_chunks > 0) spill_chunks(b, ren, ship, &hit, 0.0f, 0.0f, is_player);
+  if (hit.core_lost) ship_destroyed_effects(b, ship, is_player);
+
+  for (int i = 0; i < hit.n_detonations; i++) {
+    const hf_detonation *det = &hit.detonations[i];
+    hf_fx_blast(&b->fx, &b->rng, det->x, det->y, det->r, 3);
+    b->shake = fmaxf(b->shake, 0.5f);
+  }
+}
+
+// Everything the blast touches, on top of whatever it hit directly.
+static void apply_blast(hf_battle *b, SDL_Renderer *ren, float x, float y, float radius, float damage,
+                        bool against_player) {
+  hf_fx_blast(&b->fx, &b->rng, x, y, radius, 1);
+
+  // Strike craft are caught by a blast like anything else, and only by the side
+  // that did not fire it: a mortar bursting in the middle of a dogfight is how
+  // a player clears a wing without a point-defence mount, and it would be
+  // nonsense if it also cleared their own.
+  {
+    const hf_strike_ctx sc = strike_ctx(b);
+    hf_strike_blast(&b->strikes, &sc, !against_player, x, y, radius, damage);
+  }
+
+  if (against_player) {
+    const float dx = b->player.x - x, dy = b->player.y - y;
+    if (dx * dx + dy * dy < radius * radius) {
+      const float d = sqrtf(dx * dx + dy * dy) + 1e-3f;
+      apply_hit(b, ren, &b->player, true, b->player.x, b->player.y, damage, dx / d, dy / d, HF_PEN_HEAVY, NULL);
+    }
+    return;
+  }
+
+  const int n = hf_spatial_query(&b->hash, x, y, radius + 120.0f, b->query_buf, b->query_cap);
+  for (int i = 0; i < n; i++) {
+    hf_enemy *e = &b->enemies.items[b->query_buf[i]];
+    if (!e->alive || e->ship.destroyed) continue;
+    const float dx = e->ship.x - x, dy = e->ship.y - y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 > radius * radius) continue;
+    const float d = sqrtf(d2) + 1e-3f;
+    // Falls off with distance, so a near miss is a near miss.
+    apply_hit(b, ren, &e->ship, false, e->ship.x, e->ship.y, damage * (1.0f - 0.5f * d / radius), dx / d, dy / d,
+              HF_PEN_HEAVY, NULL);
+  }
+}
+
+// ── weapon resolution for the guns that are not projectiles ─────────────────
+
+static void spawn_shotfx(hf_battle *b, uint8_t kind, float x0, float y0, float x1, float y1, float life, float width,
+                         SDL_FColor color) {
+  hf_shotfx *f = &b->shotfx[b->shotfx_cursor];
+  b->shotfx_cursor = (b->shotfx_cursor + 1) % HF_SHOTFX_MAX;
+  f->alive = true;
+  f->x0 = x0;
+  f->y0 = y0;
+  f->x1 = x1;
+  f->y1 = y1;
+  f->life_max = f->life = life;
+  f->width = width;
+  f->kind = kind;
+  f->color = color;
+}
+
+// A beam is traced rather than simulated: the damage lands on the tick it is
+// fired, and what is left behind is only the light. Simulating a segment that
+// lives for a third of a second would mean tracking what it already hit, and
+// a cutter that hits the same hull sixty times a second is not a weapon, it is
+// a bug with a nice particle effect.
+static void resolve_hitscan(hf_battle *b, SDL_Renderer *ren, hf_weapon *w, float tx, float ty) {
+  const hf_weapon_def *def = &HF_WEAPONS[w->id];
+  float mx, my;
+  hf_weapon_muzzle(w, &b->player, &mx, &my);
+
+  const float ang = atan2f(ty - my, tx - mx);
+  const float ux = cosf(ang), uy = sinf(ang);
+  const float reach = def->range;
+  const float half_width = def->mode_param;
+  const float damage = hf_weapon_damage(w) * b->stats.damage_mul;
+
+  int hit[64];
+  int n_hit = 0;
+  float end_x = mx + ux * reach, end_y = my + uy * reach;
+
+  // Walk the line, and stop at the first thing solid enough to block it. The
+  // beam pierces hulls but not the whole screen, so it needs a stopping point
+  // or it would cut everything in the level.
+  const float step = 14.0f;
+  for (float travelled = 0.0f; travelled <= reach; travelled += step) {
+    const float px = mx + ux * travelled;
+    const float py = my + uy * travelled;
+    const int n = hf_spatial_query(&b->hash, px, py, half_width + 90.0f, b->query_buf, b->query_cap);
+    for (int k = 0; k < n; k++) {
+      const int idx = b->query_buf[k];
+      hf_enemy *e = &b->enemies.items[idx];
+      if (!e->alive || e->ship.destroyed) continue;
+      if (!hf_ship_hit_test(&e->ship, px, py, half_width)) continue;
+      bool seen = false;
+      for (int h = 0; h < n_hit; h++) {
+        if (hit[h] == idx) {
+          seen = true;
+          break;
+        }
+      }
+      if (seen) continue;
+      if (n_hit < 64) hit[n_hit++] = idx;
+
+      apply_hit(b, ren, &e->ship, false, px, py, damage, ux, uy, pen_for_weapon(w->id), NULL);
+      if (def->blast > 0.0f) apply_blast(b, ren, px, py, def->blast, damage * 0.6f, false);
+    }
+  }
+
+  spawn_shotfx(b, HF_SHOTFX_BEAM, mx, my, end_x, end_y, 0.13f, 3.0f,
+               hf_rgb(def->rgb[0], def->rgb[1], def->rgb[2]));
+}
+
+// Lightning that jumps. Each jump reaches a little less far than the last, so
+// a chain into a crowd is a chain and a chain into open space is one hit.
+static void resolve_chain(hf_battle *b, SDL_Renderer *ren, hf_weapon *w, int first, float tx, float ty) {
+  const hf_weapon_def *def = &HF_WEAPONS[w->id];
+  float mx, my;
+  hf_weapon_muzzle(w, &b->player, &mx, &my);
+
+  const float damage = hf_weapon_damage(w) * b->stats.damage_mul;
+  const int max_jumps = 1 + (int)def->mode_param;
+
+  int used[64];
+  int n_used = 0;
+  int cur = first;
+  float from_x = mx, from_y = my;
+
+  for (int jump = 0; jump < max_jumps && cur >= 0; jump++) {
+    hf_enemy *e = &b->enemies.items[cur];
+    if (!e->alive || e->ship.destroyed) break;
+
+    const float to_x = e->ship.x, to_y = e->ship.y;
+    float dx = to_x - from_x, dy = to_y - from_y;
+    const float d = sqrtf(dx * dx + dy * dy) + 1e-3f;
+    apply_hit(b, ren, &e->ship, false, to_x, to_y, damage * (1.0f - 0.12f * (float)jump), dx / d, dy / d,
+              HF_PEN_KINETIC, NULL);
+
+    spawn_shotfx(b, HF_SHOTFX_ARC, from_x, from_y, to_x, to_y, 0.16f, 2.0f,
+                 hf_rgb(def->rgb[0], def->rgb[1], def->rgb[2]));
+
+    if (n_used < 64) used[n_used++] = cur;
+    from_x = to_x;
+    from_y = to_y;
+
+    // Next jump: the nearest hull not already struck, and closer than the
+    // previous jump was, so the arc visibly loses energy.
+    int next = -1;
+    float best = d * 1.15f;
+    const int n = hf_spatial_query(&b->hash, from_x, from_y, 320.0f, b->query_buf, b->query_cap);
+    for (int k = 0; k < n; k++) {
+      const int idx = b->query_buf[k];
+      const hf_enemy *cand = &b->enemies.items[idx];
+      if (!cand->alive || cand->ship.destroyed) continue;
+      bool seen = false;
+      for (int u = 0; u < n_used; u++) {
+        if (used[u] == idx) {
+          seen = true;
+          break;
+        }
+      }
+      if (seen) continue;
+      const float cdx = cand->ship.x - from_x, cdy = cand->ship.y - from_y;
+      const float cd = sqrtf(cdx * cdx + cdy * cdy);
+      if (cd < best) {
+        best = cd;
+        next = idx;
+      }
+    }
+    cur = next;
+    (void)tx;
+    (void)ty;
+  }
+}
+
+// ── drones ───────────────────────────────────────────────────────────────────
+
+// An escort is not a projectile: it exists between shots, orbits on its own,
+// and outlives any single target. Two per copy of the weapon, capped.
+static void ensure_drones(hf_battle *b, const hf_weapon *w) {
+  const int want = (w->level >= 4 ? 4 : (w->level >= 2 ? 3 : 2));
+  while (b->n_drones < want && b->n_drones < HF_DRONE_MAX) {
+    hf_drone *d = &b->drones[b->n_drones];
+    memset(d, 0, sizeof *d);
+    d->alive = true;
+    d->angle = 6.2831853f * (float)b->n_drones / (float)want;
+    d->radius = 78.0f + 7.0f * (float)(b->n_drones % 2);
+    d->speed = 1.15f + 0.09f * (float)(b->n_drones % 3);
+    d->cd = hf_rng_range(&b->rng, 0.1f, 0.7f);
+    b->n_drones++;
+  }
+}
+
+static void tick_drones(hf_battle *b, SDL_Renderer *ren, float dt) {
+  if (b->n_drones <= 0) return;
+
+  // Find the drone bay's current level, if the player still has one. Losing the
+  // weapon has to lose the escorts with it.
+  const hf_weapon *bay = NULL;
+  for (int i = 0; i < b->n_weapons; i++) {
+    if (b->weapons[i].id == HF_WPN_DRONES) {
+      bay = &b->weapons[i];
+      break;
+    }
+  }
+  if (!bay) {
+    b->n_drones = 0;
+    return;
+  }
+
+  const hf_weapon_def *def = &HF_WEAPONS[bay->id];
+  const float damage = hf_weapon_damage(bay) * b->stats.damage_mul;
+
+  for (int i = 0; i < b->n_drones; i++) {
+    hf_drone *d = &b->drones[i];
+    if (!d->alive) continue;
+
+    d->angle += d->speed * dt;
+    const float x = b->player.x + cosf(d->angle) * d->radius;
+    const float y = b->player.y + sinf(d->angle) * d->radius;
+
+    d->cd -= dt;
+    if (d->cd > 0.0f) continue;
+
+    const int near = hf_battle_nearest_enemy(b, x, y, def->range);
+    if (near < 0) continue;
+    const hf_ship *t = &b->enemies.items[near].ship;
+
+    d->cd = hf_weapon_cooldown(bay) * 1.6f;
+    float ang = atan2f(t->y - y, t->x - x);
+    ang += hf_rng_spread(&b->rng, def->spread_rad);
+    hf_proj proto;
+    memset(&proto, 0, sizeof proto);
+    proto.x = x;
+    proto.y = y;
+    proto.vx = cosf(ang) * def->speed;
+    proto.vy = sinf(ang) * def->speed;
+    proto.life = def->life;
+    proto.damage = damage;
+    proto.radius = def->radius;
+    proto.kind = HF_PROJ_BULLET;
+    proto.from_player = 1;
+    proto.target = -1;
+    proto.color = hf_rgb(def->rgb[0], def->rgb[1], def->rgb[2]);
+    hf_proj_spawn(&b->shots, &proto);
+  }
+}
+
+// Defined with the rest of the progression code below; the chest screen needs
+// both the moment it applies an item.
+static void apply_stats(hf_battle *b);
+static void add_weapon(hf_battle *b, hf_weapon_id id);
+
+// ── the chest screen ─────────────────────────────────────────────────────────
+
+// Seconds each item takes to resolve: a stretch of flickering names, then the
+// lock. Long enough to be a moment, short enough that a three-roll chest does
+// not become a cutscene.
+#define HF_CHEST_ITEM_TIME 0.95f
+#define HF_CHEST_SPIN_TIME 0.62f
+
+// Applies one item. Kept apart from the reveal so that the reveal can run at
+// its own pace without caring what the items do.
+static void apply_chest_item(hf_battle *b, const hf_card *c) {
+  switch (c->kind) {
+    case HF_CARD_WEAPON_NEW: {
+      // Fill the first free hardpoint. With more than one free there is a
+      // choice to make, and the screen asks rather than deciding for the
+      // player: which mount a weapon lands on is half of what the weapon does.
+      int free_slots = 0, first_free = -1;
+      for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
+        if (i < b->n_weapons) continue;
+        if (first_free < 0) first_free = i;
+        free_slots++;
+      }
+      if (free_slots == 0) {
+        // No room: pay in damage on the first gun rather than nothing at all.
+        for (int i = 0; i < b->n_weapons; i++) {
+          if (b->weapons[i].level < HF_WEAPON_MAX_LEVEL) {
+            b->weapons[i].level++;
+            break;
+          }
+        }
+        break;
+      }
+      if (free_slots > 1) {
+        b->open_choosing = true;
+        b->pending_weapon = c->id;
+        return;
+      }
+      add_weapon(b, (hf_weapon_id)c->id);
+      break;
+    }
+    case HF_CARD_WEAPON_UP:
+      for (int i = 0; i < b->n_weapons; i++) {
+        if (b->weapons[i].id != c->id) continue;
+        if (b->weapons[i].level < HF_WEAPON_MAX_LEVEL) b->weapons[i].level++;
+        break;
+      }
+      break;
+    case HF_CARD_PASSIVE:
+    default:
+      if (b->passives[c->id] < HF_PASSIVES[c->id].max_level) b->passives[c->id]++;
+      hf_stats_recompute(&b->stats, b->passives);
+      apply_stats(b);
+      break;
+  }
+}
+
+// Puts a new weapon into the slot the player picked, extending the fit if the
+// slot is past the end of the list.
+static void place_pending_weapon(hf_battle *b, int slot) {
+  if (slot < 0) slot = 0;
+  if (slot > HF_WEAPON_SLOTS - 1) slot = HF_WEAPON_SLOTS - 1;
+  if (slot < b->n_weapons) {
+    // Occupied: the new gun takes the slot and the old one is pushed to the
+    // end, which keeps every weapon the player has earned.
+    if (b->n_weapons < HF_WEAPON_SLOTS) {
+      const hf_weapon old = b->weapons[slot];
+      for (int i = b->n_weapons; i > slot; i--) b->weapons[i] = b->weapons[i - 1];
+      b->n_weapons++;
+      b->weapons[slot] = b->weapons[slot + 1];
+      b->weapons[slot + 1] = old;
+      hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->pending_weapon);
+      return;
+    }
+    hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->pending_weapon);
+    return;
+  }
+  if (b->n_weapons < HF_WEAPON_SLOTS) {
+    hf_weapon_init(&b->weapons[b->n_weapons], (hf_weapon_id)b->pending_weapon);
+    b->n_weapons++;
+  }
+}
+
+void hf_battle_open_chest(hf_battle *b, int chest_index) {
+  if (b->opening || chest_index < 0 || chest_index >= HF_CHEST_MAX) return;
+  hf_chest *c = &b->chests.items[chest_index];
+  if (!c->alive) return;
+
+  // The chest is consumed here, not on confirmation: a chest cannot be
+  // reopened by closing the screen.
+  c->alive = false;
+  if (b->chests.live > 0) b->chests.live--;
+  b->chests.opened++;
+
+  int levels[HF_WEAPON_SLOTS];
+  for (int i = 0; i < b->n_weapons; i++) levels[i] = b->weapons[i].level;
+
+  hf_chest_roll(&b->open_loot, &b->rng, b->weapons, b->n_weapons, levels, b->passives, c->rolls, b->stats.luck);
+
+  b->opening = true;
+  b->open_t = 0.0f;
+  b->open_shown = 0;
+  b->open_done = false;
+  b->open_flash = 1.0f;
+  b->open_choosing = false;
+  b->chests_opened++;
+  hf_snd_play(HF_SND_LEVEL_UP);
+}
+
+void hf_battle_confirm_chest(hf_battle *b, int choice) {
+  if (!b->opening) return;
+  if (b->open_choosing) {
+    place_pending_weapon(b, choice);
+    b->open_choosing = false;
+    hf_snd_play(HF_SND_UI_CLICK);
+    // Everything after the weapon still has to resolve.
+    b->open_t = (float)(b->open_shown + 1) * HF_CHEST_ITEM_TIME;
+    return;
+  }
+  if (!b->open_done) {
+    // A keypress skips ahead to the next lock rather than to the end: the
+    // player can hurry the reveal, not skip it.
+    const int next = b->open_shown + 1;
+    b->open_t = (float)next * HF_CHEST_ITEM_TIME + HF_CHEST_SPIN_TIME;
+    return;
+  }
+  b->opening = false;
+  hf_snd_play(HF_SND_UI_CLICK);
+}
+
+// Advances the reveal. Runs only while the screen is up.
+static void tick_chest_screen(hf_battle *b, float dt) {
+  if (b->open_flash > 0.0f) b->open_flash = fmaxf(0.0f, b->open_flash - dt * 2.6f);
+  if (b->open_choosing || b->open_done) return;
+
+  // The suspense is for the player. A headless run is not watching, so it is
+  // not going to spend eight seconds of simulated time per chest on a reveal
+  // nobody sees — that time is real work for every long test in the suite.
+  b->open_t += b->interactive ? dt : dt * 8.0f;
+  const int total = b->open_loot.n + (b->open_loot.evolved ? 1 : 0);
+
+  // Lock in every item whose moment has passed. A loop rather than an if, so a
+  // long frame cannot leave the reveal stuck between two items.
+  while (b->open_shown < total) {
+    const float lock_at = (float)b->open_shown * HF_CHEST_ITEM_TIME + HF_CHEST_SPIN_TIME;
+    if (b->open_t < lock_at) break;
+
+    const bool evo_slot = b->open_loot.evolved && b->open_shown == 0;
+    if (evo_slot) {
+      // The jackpot: the weapon is replaced in place, keeping its slot.
+      const uint8_t slot = b->open_loot.evolved_slot;
+      if (slot < HF_WEAPON_SLOTS) hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->open_loot.evolved_to);
+      hf_snd_play(HF_SND_BOSS_ARRIVE);
+      b->shake = fmaxf(b->shake, 0.35f);
+    } else {
+      const int idx = b->open_shown - (b->open_loot.evolved ? 1 : 0);
+      if (idx >= 0 && idx < b->open_loot.n) apply_chest_item(b, &b->open_loot.items[idx]);
+    }
+    b->open_flash = 1.0f;
+    b->open_shown++;
+    if (b->open_choosing) return; // the player has a decision to make
+  }
+
+  if (b->open_shown >= total) b->open_done = true;
+}
+
+// ── progression ──────────────────────────────────────────────────────────────
+
+// Applies the recomputed stats to the live player.
+//
+// Everything is scaled as a ratio against the previous totals, so that taking
+// a card mid-fight does not repair the ship. A module at half health stays at
+// half health; it just has more health to be at half of.
+static void apply_stats(hf_battle *b) {
+  hf_ship *p = &b->player;
+
+  const float sh_ratio = b->stats_prev.shield_mul > 0.0f ? b->stats.shield_mul / b->stats_prev.shield_mul : 1.0f;
+  const float ar_ratio = b->stats_prev.armor_mul > 0.0f ? b->stats.armor_mul / b->stats_prev.armor_mul : 1.0f;
+  const float md_ratio = b->stats_prev.module_mul > 0.0f ? b->stats.module_mul / b->stats_prev.module_mul : 1.0f;
+
+  if (sh_ratio != 1.0f) {
+    const float frac = p->shield_max > 0.0f ? p->shield / p->shield_max : 1.0f;
+    p->shield_max *= sh_ratio;
+    p->shield = p->shield_max * frac;
+  }
+  if (ar_ratio != 1.0f) {
+    const float frac = p->armor_max > 0.0f ? p->armor / p->armor_max : 1.0f;
+    p->armor_max *= ar_ratio;
+    p->armor = p->armor_max * frac;
+  }
+  if (md_ratio != 1.0f) {
+    for (int i = 0; i < p->design->n_mods; i++) {
+      if (!p->alive[i]) continue;
+      const int base = p->design->mods[i].hp_max;
+      int new_max = (int)((float)base * b->stats.module_mul + 0.5f);
+      if (new_max > 255) new_max = 255;
+      if (new_max < 1) new_max = 1;
+      // Current hit points keep the same fraction of the new maximum.
+      const int cur = p->hp[i];
+      int scaled = (int)((float)cur * md_ratio + 0.5f);
+      if (scaled > new_max) scaled = new_max;
+      if (scaled < 1) scaled = 1;
+      p->hp[i] = (uint8_t)scaled;
+    }
+  }
+
+  b->stats_prev = b->stats;
+  b->pickup_radius = b->stats.pickup_radius;
+}
+
+static void add_weapon(hf_battle *b, hf_weapon_id id) {
+  if (b->n_weapons >= HF_WEAPON_SLOTS) return;
+  hf_weapon_init(&b->weapons[b->n_weapons], id);
+  b->n_weapons++;
+}
+
+void hf_battle_choose(hf_battle *b, int card_index) {
+  if (!b->choosing || card_index < 0 || card_index >= HF_CARD_CHOICES) return;
+  hf_snd_play(HF_SND_UI_CLICK);
+
+  const hf_card c = b->cards[card_index];
+  switch (c.kind) {
+    case HF_CARD_WEAPON_NEW:
+      add_weapon(b, (hf_weapon_id)c.id);
+      if (c.id == HF_WPN_DRONES) ensure_drones(b, &b->weapons[b->n_weapons - 1]);
+      break;
+    case HF_CARD_WEAPON_UP:
+      // A weapon upgrade targets the slot holding that weapon, not the slot
+      // the card happened to be generated for.
+      for (int i = 0; i < b->n_weapons; i++) {
+        if (b->weapons[i].id != c.id) continue;
+        if (b->weapons[i].level < HF_WEAPON_MAX_LEVEL) b->weapons[i].level++;
+        if (b->weapons[i].id == HF_WPN_DRONES) ensure_drones(b, &b->weapons[i]);
+        break;
+      }
+      break;
+    case HF_CARD_PASSIVE:
+    default:
+      if (b->passives[c.id] < HF_PASSIVES[c.id].max_level) b->passives[c.id]++;
+      hf_stats_recompute(&b->stats, b->passives);
+      apply_stats(b);
+      break;
+  }
+
+  b->pending_levels--;
+  if (b->pending_levels > 0) {
+    hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
+  } else {
+    b->choosing = false;
+  }
+}
+
+static void gain_xp(hf_battle *b, float amount) {
+  b->xp += amount * b->stats.xp_mul;
+  while (b->xp >= b->xp_next) {
+    b->xp -= b->xp_next;
+    // The curve is gentle on purpose: a run should reach level forty or so,
+    // which only works if the threshold does not explode.
+    // 1.13 made a twenty-minute run worth seven levels, which is not a build,
+    // it is a rounding error: the whole point of the loop is that the player
+    // makes dozens of choices and can see the ship they have assembled. 1.065
+    // puts a full run at thirty-odd levels, which is roughly what the upgrade
+    // pool can absorb (six weapons to level eight, nine passives to five).
+    b->xp_next *= 1.065f;
+    b->level++;
+    b->pending_levels++;
+    b->levels_gained++;
+  }
+  if (b->pending_levels > 0 && !b->choosing) {
+    hf_snd_play(HF_SND_LEVEL_UP);
+    b->choosing = true;
+    hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
+  }
+}
+
+// Banks the finished run. Idempotent on purpose: the summary screen is drawn
+// for many frames and the record must be written once.
+uint64_t hf_battle_bank_run(hf_battle *b, hf_meta *meta) {
+  if (!meta || b->outcome == HF_RUN_ACTIVE || b->outcome_banked) return 0;
+  const uint64_t earned = hf_meta_award(b->kills, b->level, b->survived_time, b->outcome == HF_RUN_WON);
+  hf_meta_record_run(meta, b->kills, b->level, b->survived_time, b->outcome == HF_RUN_WON);
+  if (b->persist_meta) hf_meta_save(meta);
+  b->outcome_banked = true;
+  return earned;
+}
+
+// ── the tick ─────────────────────────────────────────────────────────────────
+
+// The scripted pilots.
+//
+// These are measuring instruments, not opponents, and the first version was a
+// bad instrument: "kite" fled from the nearest threat regardless of distance,
+// so it spent the whole run outside its own weapon range, killed almost
+// nothing, and reported a game that was far more passive than it is. A pilot
+// that never shoots cannot tell you whether the guns work.
+//
+// So each one now holds a fighting distance instead of an absolute direction.
+static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
+  hf_ship *p = &b->player;
+
+  // Thrust is in world axes: the player strafes while the nose stays on the
+  // target, which is what makes a warship with side-mounted guns read
+  // correctly from above.
+  const float ax = b->in_x * HF_PLAYER_ACCEL;
+  const float ay = b->in_y * HF_PLAYER_ACCEL;
+  const float k = 1.0f / (1.0f + HF_PLAYER_DRAG * dt);
+  p->vx = (p->vx + ax * dt) * k;
+  p->vy = (p->vy + ay * dt) * k;
+
+  const float sp2 = p->vx * p->vx + p->vy * p->vy;
+  if (sp2 > HF_PLAYER_MAX_SPEED * HF_PLAYER_MAX_SPEED) {
+    const float s = HF_PLAYER_MAX_SPEED / sqrtf(sp2);
+    p->vx *= s;
+    p->vy *= s;
+  }
+  p->x += p->vx * dt;
+  p->y += p->vy * dt;
+
+  // The nose follows where the player is pointing.
+  //
+  // It used to follow the nearest enemy, which meant the ship fought the
+  // player for control of their own guns: you would aim at something and the
+  // hull would rotate away to face whatever the game preferred. With fixed
+  // weapons that is not a quirk, it is an unplayable game.
+  float want = p->rot;
+  if (b->aim_valid) {
+    want = atan2f(b->aim_x - p->x, -(b->aim_y - p->y));
+  } else if (sp2 > 100.0f) {
+    want = atan2f(p->vx, -p->vy);
+  }
+  float d = want - p->rot;
+  while (d > 3.14159265f) d -= 6.28318531f;
+  while (d < -3.14159265f) d += 6.28318531f;
+  const float max_turn = HF_PLAYER_TURN * dt;
+  p->rot += (d > max_turn) ? max_turn : ((d < -max_turn) ? -max_turn : d);
+
+  if (p->flash > 0.0f) p->flash = fmaxf(0.0f, p->flash - dt * 4.5f);
+  hf_ship_tick_shield(p, dt, HF_PLAYER_SHIELD_REGEN);
+}
+
+// How long the guns stay on a target before looking around again. Long enough
+// to actually finish something, short enough to react to a threat that appears
+// on the other side.
+#define HF_FOCUS_SECONDS 2.6f
+
+// The hull worth shooting: keep the current one while it lives, is not a wreck
+// and has not drifted out of range, and only then look for a new one.
+static int choose_target(hf_battle *b, float dt) {
+  if (b->focus_time > 0.0f) b->focus_time -= dt;
+
+  const int cur = b->focus_enemy;
+  if (cur >= 0 && cur < HF_ENEMY_MAX) {
+    const hf_enemy *e = &b->enemies.items[cur];
+    if (e->alive && !e->ship.destroyed && b->focus_time > 0.0f) {
+      const float dx = e->ship.x - b->player.x, dy = e->ship.y - b->player.y;
+      if (dx * dx + dy * dy < 1400.0f * 1400.0f) return cur;
+    }
+  }
+
+  const int near = hf_battle_nearest_enemy(b, b->player.x, b->player.y, 1400.0f);
+  b->focus_enemy = near;
+  b->focus_time = HF_FOCUS_SECONDS;
+  return near;
+}
+
+// The nearest enemy whose bearing is inside `arc` of the ship's nose.
+//
+// A turret is forgiving, not magic: it still has to be pointed roughly at the
+// fight, which is what stops a hull from firing backwards while running away
+// and makes the arc a stat worth reading on the card.
+static int nearest_enemy_in_arc(const hf_battle *b, float x, float y, float range, float arc) {
+  hf_battle *m = (hf_battle *)b;
+  const int n = hf_spatial_query(&b->hash, x, y, range, m->query_buf, m->query_cap);
+
+  // The nose points along (sin rot, -cos rot), so its bearing is the inverse
+  // of that — atan2 of the y component first. Writing it the other way round
+  // put the arc ninety degrees off and nothing with a mount ever fired.
+  const float nose = atan2f(-cosf(b->player.rot), sinf(b->player.rot));
+  int best = -1;
+  float best_d2 = 0.0f;
+  const float r2 = range * range;
+  for (int i = 0; i < n; i++) {
+    const hf_enemy *e = &b->enemies.items[m->query_buf[i]];
+    if (!e->alive || e->ship.destroyed) continue;
+    const float dx = e->ship.x - x, dy = e->ship.y - y;
+    const float d2 = dx * dx + dy * dy;
+    // Inclusive at the boundary: a target sitting exactly at maximum range is
+    // in range. Folding the limit into the "best so far" comparison instead
+    // silently excluded it, which is the kind of off-by-a-hair that only shows
+    // up when a test happens to stage something at exactly the wrong distance.
+    if (d2 > r2) continue;
+    if (best >= 0 && d2 >= best_d2) continue;
+
+    float off = atan2f(dy, dx) - nose;
+    while (off > 3.14159265f) off -= 6.28318531f;
+    while (off < -3.14159265f) off += 6.28318531f;
+    if (fabsf(off) > arc) continue;
+
+    best_d2 = d2;
+    best = m->query_buf[i];
+  }
+  return best;
+}
+
+// The nearest hostile aircraft inside a mount's arc.
+//
+// The hull version of this is directly above and the test is deliberately the
+// same, arc included: a fixed mount that answered an aircraft behind the ship
+// would be aiming itself, and aiming itself is the one thing a fixed mount never
+// does. Aircraft are not hulls — they are not in the spatial index and there are
+// never many of them — so this is a short walk over a small pool.
+static int nearest_craft_in_arc(const hf_battle *b, float x, float y, float range, float arc, float *ox, float *oy,
+                                float *ovx, float *ovy) {
+  const float nose = atan2f(-cosf(b->player.rot), sinf(b->player.rot));
+  int best = -1;
+  float best_d2 = range * range;
+  for (int i = 0; i < HF_STRIKE_MAX; i++) {
+    const hf_strike *c = &b->strikes.items[i];
+    if (!c->alive || c->from_player) continue;
+    const float dx = c->x - x, dy = c->y - y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 > best_d2) continue;
+    float off = atan2f(dy, dx) - nose;
+    while (off > 3.14159265f) off -= 6.28318531f;
+    while (off < -3.14159265f) off += 6.28318531f;
+    if (fabsf(off) > arc) continue;
+    best_d2 = d2;
+    best = i;
+    *ox = c->x;
+    *oy = c->y;
+    *ovx = c->vx;
+    *ovy = c->vy;
+  }
+  return best;
+}
+
+static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
+  const int near = choose_target(b, dt);
+
+  for (int i = 0; i < b->n_weapons; i++) {
+    hf_weapon *w = &b->weapons[i];
+    if (w->cd > 0.0f) w->cd -= dt;
+    if (w->recoil > 0.0f) w->recoil = fmaxf(0.0f, w->recoil - dt * 6.0f);
+    if (w->flash > 0.0f) w->flash = fmaxf(0.0f, w->flash - dt * 9.0f);
+
+    const hf_weapon_def *def = &HF_WEAPONS[w->id];
+
+    float tx = 0.0f, ty = 0.0f, tvx = 0.0f, tvy = 0.0f;
+    bool has_target = false;
+    // What a point-defence mount went for, so that after the shot the same
+    // choice can be answered with the burst that brings a round down. Only the
+    // point-defence mounts ever move it off HF_PD_NOTHING.
+    int pd_pick = HF_PD_NOTHING;
+
+    // Aircraft first — for every mount, not only the point-defence ones.
+    //
+    // The auto-aim only ever picked hulls, so a wing of strike craft could kill a
+    // ship whose six guns were all trained on a frigate two hundred metres
+    // further away: measured on the duel bot, an enemy carrier's aircraft took a
+    // twenty-minute run that reached the end of level three and turned it into a
+    // death at eleven minutes, and no amount of piloting answered them. An
+    // aircraft is the thing that is shooting at the ship, so it is the thing the
+    // guns shoot at — inside a short reach, because beyond that a gun that
+    // abandoned a wounded capital for a speck on the horizon would be a gun the
+    // player cannot steer.
+    if (!is_point_defence(w->id) && b->strikes.live_enemy > 0) {
+      const float reach = def->range < HF_STRIKE_ENGAGE ? def->range : HF_STRIKE_ENGAGE;
+      float ax = 0.0f, ay = 0.0f, avx = 0.0f, avy = 0.0f;
+      const int craft = (def->mount == HF_MOUNT_OMNI)
+                            ? hf_strike_nearest_hostile(&b->strikes, true, b->player.x, b->player.y, reach, &ax, &ay,
+                                                        &avx, &avy)
+                            : nearest_craft_in_arc(b, b->player.x, b->player.y, reach, def->arc, &ax, &ay, &avx, &avy);
+      if (craft >= 0) {
+        if (def->mount == HF_MOUNT_FIXED) {
+          // A fixed mount still aims where the hull points; the aircraft only
+          // decides that the gun is willing to fire.
+          tx = b->player.x + sinf(b->player.rot) * def->range;
+          ty = b->player.y - cosf(b->player.rot) * def->range;
+        } else {
+          tx = ax;
+          ty = ay;
+          tvx = avx;
+          tvy = avy;
+        }
+        has_target = true;
+      }
+    }
+
+    if (has_target) {
+      // An aircraft has already been chosen; nothing below may override it.
+    } else if (def->mount == HF_MOUNT_OMNI) {
+      // "Point defence: fires on its own at whatever comes closest" was the
+      // mount's promise and never the gun's behaviour, because closest is not
+      // the same question as most dangerous. The order below is the weapon: an
+      // aircraft first, because it will still be there in ten seconds; then an
+      // incoming round slow enough to intercept; and a hull only when there is
+      // nothing else, which is where an omni mount's damage is worth least.
+      if (is_point_defence(w->id)) {
+        pd_pick = hf_strike_pd_pick(&b->strikes, &b->shots, true, b->player.x, b->player.y, def->range, &tx, &ty,
+                                    &tvx, &tvy);
+        has_target = (pd_pick != HF_PD_NOTHING);
+      }
+      if (!has_target && near >= 0) {
+        const hf_ship *t = &b->enemies.items[near].ship;
+        tx = t->x;
+        ty = t->y;
+        tvx = t->vx;
+        tvy = t->vy;
+        has_target = true;
+      }
+    } else {
+      const int in_arc = nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, def->arc);
+      if (in_arc >= 0) {
+        const hf_ship *t = &b->enemies.items[in_arc].ship;
+        has_target = true;
+        if (def->mount == HF_MOUNT_FIXED) {
+          // A fixed gun does not aim at the target; it aims where the hull
+          // points. Leading is then the player's job, and that is the whole
+          // reason to put one on the ship.
+          tx = b->player.x + sinf(b->player.rot) * def->range;
+          ty = b->player.y - cosf(b->player.rot) * def->range;
+          tvx = tvy = 0.0f;
+        } else {
+          tx = t->x;
+          ty = t->y;
+          tvx = t->vx;
+          tvy = t->vy;
+        }
+      } else {
+        // Nothing in the arc: the barrel still tracks, so a turret visibly
+        // swings onto a target before it can shoot.
+        w->aim = b->player.rot - 1.5707963f;
+        continue;
+      }
+    }
+
+    bool did_fire = false;
+    const hf_fire_mode mode =
+        hf_weapon_try_fire(w, &b->shots, &b->player, tx, ty, tvx, tvy, has_target, &b->rng, &did_fire);
+    if (!did_fire) continue;
+    b->shots_fired++;
+    hf_snd_play((hf_snd_id)(HF_SND_SHOT_AUTOCANNON + (int)w->id));
+
+    // A point-defence burst is a tracer stream, and the round it fires is far too
+    // small and far too fast to read on its own — at nine hundred units a second
+    // a round is a ten-pixel dash that is gone in a third of a second. So the
+    // burst draws the line it fired along, the way the beam weapons do. Without
+    // it the mount works and the player cannot see that it is working, which for
+    // a weapon whose whole job is reassurance is the same as not working.
+    if (is_point_defence(w->id)) {
+      float mx = 0.0f, my = 0.0f;
+      hf_weapon_muzzle(w, &b->player, &mx, &my);
+      // White, not the weapon's own colour: the player's shield bubble is drawn
+      // in almost exactly the cyan the PD laser fires in, so a cyan tracer
+      // crossing it disappears exactly when it matters. Tracer fire is white in
+      // every war film ever made for the same reason.
+      spawn_shotfx(b, HF_SHOTFX_BEAM, mx, my, tx, ty, 0.13f, 1.4f, HF_WHITE_F);
+    }
+
+    switch (mode) {
+      case HF_FIRE_HITSCAN:
+        resolve_hitscan(b, ren, w, tx, ty);
+        break;
+      case HF_FIRE_CHAIN:
+        // The chain starts at the body the gun is actually pointed at.
+        resolve_chain(b, ren, w, nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, def->arc), tx, ty);
+        break;
+      case HF_FIRE_DRONE:
+        ensure_drones(b, w);
+        break;
+      default:
+        break;
+    }
+
+    // The half of point defence no projectile can do: a missile or a shell
+    // inside the envelope comes down, and the burst is drawn from the muzzle to
+    // where it came apart. A bullet is not on that list — it crosses a
+    // three-hundred-unit envelope in a third of a second, which is faster than
+    // a mount can traverse onto it — so the player's ordinary gunfire keeps
+    // working against a point-defence hull and their missiles do not. That is
+    // the trade the mount exists to offer.
+    if (pd_pick != HF_PD_NOTHING) {
+      const hf_strike_ctx sc = strike_ctx(b);
+      float ix = 0.0f, iy = 0.0f;
+      if (hf_strike_pd_intercept(&b->strikes, &sc, true, b->player.x, b->player.y, def->range, &ix, &iy)) {
+        float mx = 0.0f, my = 0.0f;
+        hf_weapon_muzzle(w, &b->player, &mx, &my);
+        spawn_shotfx(b, HF_SHOTFX_BEAM, mx, my, ix, iy, 0.07f, 1.6f,
+                     hf_rgb(def->rgb[0], def->rgb[1], def->rgb[2]));
+      }
+    }
+  }
+}
+
+// Homing rounds steer here rather than in the projectile pool, because only
+// this layer knows where the enemies are.
+static void steer_projectiles(hf_battle *b, float dt) {
+  for (int i = 0; i < HF_PROJ_MAX; i++) {
+    hf_proj *p = &b->shots.items[i];
+    if (!p->alive || p->homing <= 0.0f) continue;
+
+    float tx, ty;
+    bool have = false;
+    if (p->from_player) {
+      if (p->target >= 0 && p->target < HF_ENEMY_MAX && b->enemies.items[p->target].alive &&
+          !b->enemies.items[p->target].ship.destroyed) {
+        tx = b->enemies.items[p->target].ship.x;
+        ty = b->enemies.items[p->target].ship.y;
+        have = true;
+      } else {
+        // The target died or was never assigned: pick a new one, which is what
+        // makes a salvo look like it is hunting rather than falling.
+        const int near = hf_battle_nearest_enemy(b, p->x, p->y, 900.0f);
+        if (near >= 0) {
+          p->target = (int16_t)near;
+          tx = b->enemies.items[near].ship.x;
+          ty = b->enemies.items[near].ship.y;
+          have = true;
+        }
+      }
+    } else {
+      tx = b->player.x;
+      ty = b->player.y;
+      have = true;
+    }
+    if (!have) continue;
+
+    const float want = atan2f(ty - p->y, tx - p->x);
+    const float cur = atan2f(p->vy, p->vx);
+    float d = want - cur;
+    while (d > 3.14159265f) d -= 6.28318531f;
+    while (d < -3.14159265f) d += 6.28318531f;
+    const float max_turn = p->homing * dt;
+    const float turn = (d > max_turn) ? max_turn : ((d < -max_turn) ? -max_turn : d);
+
+    const float speed = sqrtf(p->vx * p->vx + p->vy * p->vy);
+    const float ang = cur + turn;
+    p->vx = cosf(ang) * speed;
+    p->vy = sinf(ang) * speed;
+  }
+}
+
+// How finely a round's path is sampled. The hull test has a reach of roughly
+// one cell, so samples closer together than that cannot miss.
+#define HF_HIT_SAMPLE 5.0f
+
+static void resolve_collisions(hf_battle *b, SDL_Renderer *ren) {
+  for (int i = 0; i < HF_PROJ_MAX; i++) {
+    hf_proj *p = &b->shots.items[i];
+    if (!p->alive) continue;
+
+    // Sweep the segment the round covered this tick rather than testing the
+    // point it ended on. Everything faster than a cell per tick — which is
+    // every weapon in the game — would otherwise pass straight through a hull.
+    const float seg_x = p->x - p->px, seg_y = p->y - p->py;
+    const float seg_len = sqrtf(seg_x * seg_x + seg_y * seg_y);
+    int steps = (int)(seg_len / HF_HIT_SAMPLE) + 1;
+    if (steps > 24) steps = 24;
+
+    const float sp = sqrtf(p->vx * p->vx + p->vy * p->vy) + 1e-3f;
+    const float dx = p->vx / sp, dy = p->vy / sp;
+    bool consumed = false;
+    // A round that has been turned away belongs to nobody. It keeps flying, it
+    // hits the next thing in its path whatever side that thing is on, and once
+    // in a while that is the ship that fired it — which is the reason to
+    // simulate a ricochet instead of deleting the projectile and moving on.
+    const bool wild = p->bounced > 0;
+
+    // Strike craft. They are not hulls, so they are not in the spatial index,
+    // and there are never many of them — so they get one segment test for the
+    // whole tick instead of one per sample point. A round that meets an
+    // aircraft is spent on it, which is also what makes a point-defence burst
+    // a wall rather than a light show.
+    if (b->strikes.live > 0) {
+      const hf_strike_ctx sc = strike_ctx(b);
+      if (hf_strike_hit_by_round(&b->strikes, &sc, p->from_player != 0, p->px, p->py, p->x, p->y, p->radius,
+                                 p->damage)) {
+        if (p->pierce > 0) p->pierce--;
+        else consumed = true;
+      }
+    }
+
+    for (int s = 1; s <= steps && !consumed; s++) {
+      const float t = (float)s / (float)steps;
+      const float sx = p->px + seg_x * t;
+      const float sy = p->py + seg_y * t;
+
+      // `wild` is a round that has already bounced: it is nobody's any more,
+      // so it tests the player even if the player fired it.
+      if (!p->from_player || wild) {
+        hf_hit_result ph;
+        if (apply_hit(b, ren, &b->player, true, sx, sy, p->damage, dx, dy, pen_for_projectile(p->kind), &ph)) {
+          if (p->blast > 0.0f) apply_blast(b, ren, sx, sy, p->blast, p->damage, true);
+          // A round a player fired coming back at them is a story; letting it
+          // bounce a second time off their own hull is a joke at their expense.
+          if (wild) p->bounced = 2;
+          consumed = true;
+        }
+        if (!p->from_player && !wild) continue;
+        if (consumed) break;
+      }
+
+      const int n = hf_spatial_query(&b->hash, sx, sy, p->radius + 90.0f, b->query_buf, b->query_cap);
+      for (int k = 0; k < n; k++) {
+        hf_enemy *e = &b->enemies.items[b->query_buf[k]];
+        if (!e->alive || e->ship.destroyed) continue;
+        if (!hf_ship_hit_test(&e->ship, sx, sy, p->radius)) continue;
+
+        hf_hit_result eh;
+        if (!apply_hit(b, ren, &e->ship, false, sx, sy, p->damage, dx, dy, pen_for_projectile(p->kind), &eh)) {
+          // Nothing here: keep sweeping past it.
+          p->px = sx + dx * 12.0f;
+          p->py = sy + dy * 12.0f;
+          break;
+        }
+
+        if (eh.stopped == HF_STOP_RICOCHET && p->bounced < 2) {
+          // Turn the round around and leave it in the air. The remaining
+          // samples of this sweep are abandoned: the segment was traced along
+          // the old heading, and finishing it would walk the round *through*
+          // the plate it just bounced off.
+          p->vx = eh.refl_x * sp;
+          p->vy = eh.refl_y * sp;
+          p->x = sx;
+          p->y = sy;
+          p->px = sx + eh.refl_x * 10.0f;
+          p->py = sy + eh.refl_y * 10.0f;
+          p->bounced++;
+          // A deflected round is a spent round: less bite, and a short life so
+          // the sky does not fill up with them.
+          p->damage *= 0.65f;
+          if (p->life > 1.4f) p->life = 1.4f;
+          consumed = true;
+          break;
+        }
+
+        if (p->blast > 0.0f) apply_blast(b, ren, sx, sy, p->blast, p->damage * 0.8f, false);
+
+        if (p->pierce > 0) {
+          p->pierce--;
+          // Move the round's own start past the hull it just went through, so
+          // the rest of this sweep cannot hit the same ship twice.
+          p->px = sx + dx * 12.0f;
+          p->py = sy + dy * 12.0f;
+        } else {
+          consumed = true;
+        }
+        break;
+      }
+    }
+    if (consumed) p->alive = false;
+  }
+}
+
+// Sweeps up the dead: an enemy whose cores are gone is finished, and its slot
+// goes back to the pool. The wreckage it left stays in the world.
+static void reap_enemies(hf_battle *b, SDL_Renderer *ren) {
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &b->enemies.items[i];
+    if (!e->alive || !e->ship.destroyed) continue;
+
+    // Salvage comes off the wreck, not out of thin air: the pieces a ship
+    // comes apart into are the pieces the player then collects.
+    {
+      const float value = e->xp;
+      int pieces = 1 + (int)(value / 9.0f);
+      if (pieces > 7) pieces = 7;
+      hf_loot_kind kind = HF_LOOT_SCRAP;
+      if (e->tier == HF_TIER_BOSS) kind = HF_LOOT_CORE;
+      else if (e->tier == HF_TIER_ELITE) kind = HF_LOOT_CORE;
+      else if (e->ship.design->size >= HF_SIZE_DESTROYER) kind = HF_LOOT_PART;
+      hf_loot_drop(&b->loot, &b->rng, e->ship.x, e->ship.y, value, kind, pieces);
+    }
+
+    // A chest, before the wreck is cleared: elites sometimes, bosses always.
+    // The elite chance is where luck earns its slot — at no luck roughly one
+    // elite in six pays out, at full luck better than one in two.
+    {
+      const bool boss = e->tier == HF_TIER_BOSS;
+      const float chance = boss ? 1.0f : 0.16f + b->stats.luck * 1.4f;
+      if (boss || hf_rng_chance(&b->rng, chance)) {
+        const int rolls = boss ? 3 : (1 + (hf_rng_f(&b->rng) < b->stats.luck * 0.8f ? 1 : 0));
+        hf_chest_drop(&b->chests, &b->rng, e->ship.x, e->ship.y, rolls);
+      }
+    }
+
+    if (e->tier == HF_TIER_BOSS) {
+      // A boss coming apart is the payoff for the whole phase, and the run's
+      // only growth moment: the player's hull goes up a class.
+      hf_fx_blast(&b->fx, &b->rng, e->ship.x, e->ship.y, 90.0f, 5);
+      b->shake = 1.0f;
+      b->flash = 1.0f;
+      b->bosses_killed++;
+      if (b->boss_enemy == i) b->boss_enemy = -1;
+      hf_battle_grow_player(b, ren);
+
+      // A large hull going up moves the battlefield.
+      {
+        const hf_size_class sz = e->ship.design->size;
+        if (sz >= HF_SIZE_CRUISER) {
+          const float r = 260.0f + 90.0f * (float)(sz - HF_SIZE_CRUISER) + (e->tier == HF_TIER_BOSS ? 180.0f : 0.0f);
+          hf_battle_raise_shockwave(b, e->ship.x, e->ship.y, r, 40.0f + 30.0f * (float)(sz - HF_SIZE_CRUISER) +
+                                                          (e->tier == HF_TIER_BOSS ? 60.0f : 0.0f),
+                          e->ship.design->material == HF_MAT_FLESH);
+          b->shake = fmaxf(b->shake, 1.0f);
+        }
+      }
+    }
+
+    hf_ship_detach(&e->ship);
+    memset(e, 0, sizeof *e);
+    b->enemies.live--;
+    b->enemies.killed++;
+    b->kills++;
+  }
+}
+
+// Picks a design that fits the level and the phase. Level two only fields
+// living ships and level one only fields things with a crew, so a level reads
+// as being about something rather than about a difficulty number.
+static int pick_design(hf_battle *b, int max_size) {
+  int candidates[HF_BATTLE_DESIGNS];
+  int n = 0;
+  for (int i = 0; i < HF_BOSS_DESIGN_BASE; i++) {
+    if ((int)b->designs[i].size > max_size) continue;
+    if (hf_faction_is_living(b->designs[i].faction) != b->organic_level) continue;
+    candidates[n++] = i;
+  }
+  if (n == 0) {
+    // Nothing in this level's roster fits. Rather than spawn nothing at all,
+    // fall back to anything of the right size: a silent level is a worse
+    // failure than an out-of-place ship.
+    for (int i = 0; i < HF_BOSS_DESIGN_BASE; i++) {
+      if ((int)b->designs[i].size <= max_size) candidates[n++] = i;
+    }
+  }
+  if (n == 0) return 0;
+
+  // Two draws, take the lighter: a triangular distribution towards fighters
+  // without making heavies impossible.
+  const int a = candidates[hf_rng_int(&b->rng, 0, n - 1)];
+  const int c = candidates[hf_rng_int(&b->rng, 0, n - 1)];
+  return b->designs[a].size <= b->designs[c].size ? a : c;
+}
+
+// A named hull for an elite, if one fits the phase.
+//
+// Deliberately not a full-table search for the biggest ship available: an
+// elite is meant to be a hull the player already knows, promoted, and one that
+// outclassed the phase's ceiling would be a boss arriving early. So the
+// candidates are the named hulls at or below the ceiling that are on the right
+// side of the living divide, and among those the choice is a draw from the
+// run's own stream.
+static bool pick_named_elite(hf_battle *b, int max_size, int *out) {
+  int candidates[HF_NAMED_MAX];
+  int n = 0;
+  for (int i = 0; i < HF_NAMED_HULLS_N && n < HF_NAMED_MAX; i++) {
+    const hf_named_hull *h = &HF_NAMED_HULLS[i];
+    if (!h->elite) continue;
+    if ((int)h->size > max_size) continue;
+    if (hf_faction_is_living((hf_faction)h->faction) != b->organic_level) continue;
+    const int idx = HF_NAMED_DESIGN_BASE + i;
+    if (idx >= b->n_designs || !b->designs[idx].sprite) continue;
+    candidates[n++] = idx;
+  }
+  if (n == 0) return false;
+  *out = candidates[hf_rng_int(&b->rng, 0, n - 1)];
+  return true;
+}
+
+// Turns a freshly claimed enemy into an elite: the same hull, made dangerous,
+// and worth more when it dies.
+static void make_elite(hf_enemy *e, float power) {
+  e->tier = HF_TIER_ELITE;
+  hf_ship_scale(&e->ship, 2.4f * power, 2.2f * power, 2.2f * power);
+  e->speed *= 1.12f;
+  e->shot_damage *= 1.4f;
+  e->contact_dps *= 1.4f;
+  e->xp *= 4.0f;
+  e->max_hull = (float)e->ship.design->n_mods;
+}
+
+// The size ladder the player climbs. Five classes and four rungs: the run
+// starts in a fighter and ends in a capital, and every boss is one step.
+static hf_size_class growth_size(int step) {
+  static const hf_size_class LADDER[5] = {HF_SIZE_FIGHTER, HF_SIZE_FRIGATE, HF_SIZE_DESTROYER, HF_SIZE_CRUISER,
+                                          HF_SIZE_CAPITAL};
+  if (step < 0) step = 0;
+  if (step > 4) step = 4;
+  return LADDER[step];
+}
+
+// Rebuilds the player's hull one class larger, keeping the weapons and the
+// build.
+//
+// The hull is regenerated rather than scaled: half the reward is that the
+// silhouette changes, and a stretched frigate would look like a bug. The new
+// ship arrives at full health because it is a prize, not a repair.
+void hf_battle_grow_player(hf_battle *b, SDL_Renderer *ren) {
+  if (b->growth_step >= 4) return;
+
+  const hf_faction fac = b->player_design.faction;
+  hf_ship_design bigger;
+  if (!hf_ship_generate(&bigger, ren, &b->rng, fac, growth_size(b->growth_step + 1))) return;
+
+  const float px = b->player.x, py = b->player.y, pr = b->player.rot;
+  const float pvx = b->player.vx, pvy = b->player.vy;
+
+  hf_ship_design_free(&b->player_design);
+  b->player_design = bigger;
+  b->growth_step++;
+
+  hf_ship_attach(&b->player, &b->player_design, px, py, pr);
+  b->player.vx = pvx;
+  b->player.vy = pvy;
+
+  // The carrier's bonuses and the run's passives still apply to the new hull;
+  // they are characteristics of the player, not of the old ship.
+  const float mul = b->stats.module_mul * b->bonus.module_mul;
+  hf_ship_scale(&b->player, mul, b->stats.shield_mul * b->bonus.shield_mul,
+                b->stats.armor_mul * b->bonus.armor_mul);
+
+  b->growth_flash = 1.0f;
+  b->shake = fmaxf(b->shake, 0.5f);
+  hf_fx_blast(&b->fx, &b->rng, px, py, 46.0f, 2);
+  hf_snd_play(HF_SND_LEVEL_UP);
+}
+
+// Spawns the boss of a phase, with its escort.
+static void spawn_boss(hf_battle *b, SDL_Renderer *ren, int boss_slot) {
+  const hf_level_boss *slot = hf_level_boss_at(b->level_def, boss_slot);
+  if (!slot) return;
+  if (slot->roster < 0 || slot->roster >= HF_BOSSES_N) return;
+  const hf_boss_def *def = &HF_BOSSES[slot->roster];
+  const int design = HF_BOSS_DESIGN_BASE + slot->roster;
+  if (design >= b->n_designs) return;
+
+  const float power = b->phase_power;
+  hf_enemy *e = hf_battle_spawn_enemy(b, ren, design, 900.0f);
+  if (!e) return;
+
+  e->tier = HF_TIER_BOSS;
+  e->boss_index = (uint8_t)slot->roster;
+  hf_ship_scale(&e->ship, def->hp_mul * slot->hp_mul * power, def->shield_mul * power, def->shield_mul * power);
+  e->shot_damage *= def->damage_mul;
+  e->contact_dps *= def->damage_mul;
+  e->fire_rate = fmaxf(0.35f, e->fire_rate / def->damage_mul);
+  e->speed *= 0.85f;
+  e->turn_rate *= 0.7f;
+  e->xp *= 40.0f;
+  e->max_hull = (float)e->ship.design->n_mods;
+
+  b->boss_enemy = (int)(e - b->enemies.items);
+
+  // Escorts, so a boss is a fight rather than a duel.
+  for (int i = 0; i < slot->escorts; i++) {
+    const int d = pick_design(b, HF_SIZE_FRIGATE);
+    hf_enemy *esc = hf_battle_spawn_enemy(b, ren, d, hf_rng_range(&b->rng, 700.0f, 1150.0f));
+    if (esc) {
+      hf_ship_scale(&esc->ship, power, power, power);
+      esc->max_hull = (float)esc->ship.design->n_mods;
+    }
+  }
+  b->shake = fmaxf(b->shake, 0.8f);
+  b->flash = fmaxf(b->flash, 0.55f);
+  hf_snd_play(HF_SND_BOSS_ARRIVE);
+}
+
+static void spawn_wave(hf_battle *b, SDL_Renderer *ren) {
+  if (!b->spawn_enabled) return;
+
+  const hf_wave_phase *phase = hf_wave_phase_at(b->level_def, b->level_time);
+  if (!phase) return;
+  b->phase_name = phase->name;
+  b->phase_power = hf_wave_power(b->run_time);
+
+  // A boss lands once, when its phase begins, and the build-up to it is the
+  // point: the population drops, the player gets a moment to breathe, and
+  // then something enormous arrives.
+  if (phase->boss >= 0 && phase->boss > b->boss_phase_seen) {
+    b->boss_phase_seen = phase->boss;
+    spawn_boss(b, ren, phase->boss);
+  }
+
+  if (b->enemies.live >= phase->pop) return;
+  if (b->spawn_cd > 0) {
+    b->spawn_cd--;
+    return;
+  }
+  b->spawn_cd = (int)(phase->interval * HF_TICK_HZ);
+
+  const int group = 3 + hf_rng_int(&b->rng, 0, 3);
+  for (int i = 0; i < group && b->enemies.live < phase->pop; i++) {
+    int idx = pick_design(b, phase->max_size);
+    // The elite roll happens before the spawn now, because the hull has to be
+    // chosen before the enemy exists: swapping a live enemy's design would
+    // mean detaching a ship mid-flight to change its sprite.
+    const bool elite = phase->elite_pct > 0 && hf_rng_int(&b->rng, 0, 99) < phase->elite_pct;
+    if (elite) {
+      int named = -1;
+      if (pick_named_elite(b, phase->max_size, &named)) idx = named;
+    }
+    const float radius = hf_rng_range(&b->rng, HF_SPAWN_RING_MIN, HF_SPAWN_RING_MAX);
+    hf_enemy *e = hf_battle_spawn_enemy(b, ren, idx, radius);
+    if (!e) continue;
+
+    // Scaling is applied to every spawn, so the curve keeps rising inside a
+    // phase and not only at its boundaries.
+    const float power = b->phase_power;
+    hf_ship_scale(&e->ship, power, power, power);
+    e->shot_damage *= power;
+    e->contact_dps *= power;
+    e->max_hull = (float)e->ship.design->n_mods;
+
+    if (elite) {
+      make_elite(e, power);
+      b->elites_spawned++;
+    }
+  }
+}
+
+void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
+  // The card screen stops the world. That pause is the genre's punctuation:
+  // the fight halts, the player reads three lines and makes one decision, and
+  // the fight resumes. Nothing else in the run works that way, which is why it
+  // is worth the interruption.
+  // The chest screen stops the world for the same reason the card screen does,
+  // and it stops it while the player is looking at it rather than before.
+  if (b->opening) {
+    tick_chest_screen(b, dt);
+
+    // A headless run resolves its own chests, the same way it picks its own
+    // cards: from the run's seeded stream, so the same seed still produces the
+    // same run. Without this the run simply stops at the first chest and every
+    // long test measures the pause instead of the game.
+    if (!b->interactive) {
+      if (b->open_choosing) {
+        hf_battle_confirm_chest(b, hf_rng_int(&b->rng, 0, HF_WEAPON_SLOTS - 1));
+      } else if (b->open_done) {
+        hf_battle_confirm_chest(b, 0);
+      }
+    }
+
+    hf_fx_tick(&b->fx, dt);
+    return;
+  }
+
+  if (b->choosing) {
+    if (b->interactive) return; // waiting on a person
+    // A headless run picks from its own seeded stream, so the same seed still
+    // produces the same run and the same build.
+    //
+    // HF_NO_CARDS refuses every card. It exists to answer the one balance
+    // question the other bots cannot: whether the build matters at all. A run
+    // that survives without taking a single upgrade is a run where the choices
+    // are decoration.
+    static int no_cards = -1;
+    if (no_cards < 0) {
+      const char *e = SDL_getenv("HF_NO_CARDS");
+      no_cards = (e && e[0] == '1') ? 1 : 0;
+    }
+    int guard = 0;
+    while (b->choosing && guard++ < 64) {
+      if (no_cards) {
+        // Decline it. The level is still gained and still counted; the upgrade
+        // is what is refused.
+        b->choosing = false;
+        continue;
+      }
+      hf_battle_choose(b, hf_rng_int(&b->rng, 0, HF_CARD_CHOICES - 1));
+    }
+  }
+
+  b->tick++;
+  b->time += dt;
+
+  // Two ways for a run to end, and both have to be real or the only way to
+  // finish is to die.
+  if (b->outcome == HF_RUN_ACTIVE) {
+    if (b->player.destroyed) {
+      b->outcome = HF_RUN_DEAD;
+    } else if (b->run_time >= hf_run_length()) {
+      b->outcome = HF_RUN_WON;
+    }
+    if (b->outcome != HF_RUN_ACTIVE) {
+      b->outcome_at = b->run_time;
+      b->n_drones = 0;
+      // Aircraft too. A run that has ended is over: a wing still bombing the
+      // wreck of the player's killer would keep the kill count climbing past the
+      // moment the summary is describing.
+      hf_strike_pool_init(&b->strikes);
+      b->spawn_enabled = false;
+      b->shake = fmaxf(b->shake, b->outcome == HF_RUN_WON ? 0.0f : 0.9f);
+      if (b->outcome == HF_RUN_WON) b->flash = 0.7f;
+    }
+  }
+  if (b->outcome != HF_RUN_ACTIVE) {
+    // Wreckage and fire are still simulated — the last seconds of a run should
+    // look like something — but nothing spawns, nothing shoots, and the
+    // summary screen eases in over the top.
+    if (b->outcome_fade < 1.0f) b->outcome_fade = fminf(1.0f, b->outcome_fade + dt * 0.8f);
+    hf_debris_tick(&b->debris, &b->fx, dt, &b->rng);
+    hf_fx_tick(&b->fx, dt);
+    if (b->shake > 0.0f) b->shake = fmaxf(0.0f, b->shake - dt * 2.0f);
+    if (b->flash > 0.0f) b->flash = fmaxf(0.0f, b->flash - dt * 2.4f);
+    return;
+  }
+
+  b->run_time += dt;
+  if (!b->player.destroyed) b->survived_time = b->run_time;
+
+  // Which level, and how far into it. Recomputed rather than stepped, so the
+  // level can never drift out of step with the clock.
+  {
+    const int prev_level = b->level_index;
+    b->level_def = hf_level_at(b->run_time, &b->level_index, &b->level_time);
+    b->organic_level = b->level_def->organic;
+    if (b->level_index != prev_level) {
+      // A new level is a hard reset of the field: the previous level's enemies
+      // do not belong in this one, and leaving them drifting would blur the
+      // only structural break the run has.
+      for (int i = 0; i < HF_ENEMY_MAX; i++) {
+        hf_enemy *e = &b->enemies.items[i];
+        if (!e->alive) continue;
+        if (e->tier == HF_TIER_BOSS) continue; // a boss does not simply leave
+        hf_ship_detach(&e->ship);
+        memset(e, 0, sizeof *e);
+        b->enemies.live--;
+      }
+      b->boss_phase_seen = -1;
+      b->level_banner = 1.0f;
+      b->flash = fmaxf(b->flash, 0.6f);
+      hf_snd_play(HF_SND_BOSS_ARRIVE);
+    }
+  }
+
+  bot_input(b);
+  tick_player(b, ren, dt);
+
+  // Enemies move first, then the index is rebuilt, then everything that needs
+  // to find an enemy queries it.
+  hf_spatial_clear(&b->hash);
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &b->enemies.items[i];
+    if (!e->alive) continue;
+    hf_enemy_tick(e, dt, &b->player, &b->shots, &b->rng);
+    // Wounded hulls smoke, and a hull whose structure has gone finishes coming
+    // apart here rather than waiting to be shot again.
+    tick_ship_damage(b, ren, &e->ship, false, dt);
+    // Big hulls regenerate; a fighter's shield is a one-off buffer. This is
+    // also what keeps the bubble on screen rare enough to mean something.
+    if (e->ship.design && e->ship.design->size >= HF_SIZE_DESTROYER) {
+      hf_ship_tick_shield(&e->ship, dt, 4.0f);
+    }
+    hf_spatial_insert(&b->hash, i, e->ship.x, e->ship.y);
+  }
+  // The index is built, so it is safe to ask who is nearest.
+
+  // Contact damage: ramming is a real threat from the seeker types.
+  //
+  // Cooldown per enemy, not per tick. Applying it per tick meant the damage a
+  // swarm dealt was proportional to how many hulls happened to overlap the
+  // player on one frame — ten of them touching at once simply deleted the ship,
+  // and no amount of good flying could survive a crowd. A cooldown bounds each
+  // enemy's contribution, so contact becomes a steady tax instead of a
+  // one-frame execution.
+  const float ram_interval = 0.62f;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &b->enemies.items[i];
+    if (!e->alive || e->ship.destroyed || e->contact_dps <= 0.0f) continue;
+    if (e->contact_cd > 0.0f) e->contact_cd -= dt;
+    const float dx = e->ship.x - b->player.x, dy = e->ship.y - b->player.y;
+    const float reach = e->ship.design->length * 0.42f + 20.0f;
+    if (dx * dx + dy * dy > reach * reach) continue;
+    if (e->contact_cd > 0.0f) continue;
+    e->contact_cd = ram_interval;
+    const float d = sqrtf(dx * dx + dy * dy) + 1e-3f;
+    apply_hit(b, ren, &b->player, true, b->player.x + dx / d * 6.0f, b->player.y + dy / d * 6.0f,
+              e->contact_dps * ram_interval, -dx / d, -dy / d, HF_PEN_HEAVY, NULL);
+  }
+
+  // Strike craft, before the guns. A wing flies, picks its fight and shoots;
+  // what it shoots goes into the same projectile pool as everything else, so
+  // there is no second collision path and no second definition of a hit.
+  //
+  // Launches are checked first and from the live hulls, which is what makes a
+  // wrecked hangar stop the aircraft rather than merely stop replacing them.
+  {
+    const hf_strike_ctx sc = strike_ctx(b);
+    hf_strike_launch_tick(&b->strikes, &sc, dt);
+    hf_strike_tick(&b->strikes, &sc, dt);
+    // And the turrets a large hull mounts for itself, which have no weapon slot
+    // to live in: one pass over the enemy list, not a line in the enemy loop.
+    hf_strike_pd_tick(&b->strikes, &sc, dt);
+  }
+
+  tick_weapons(b, ren, dt);
+  steer_projectiles(b, dt);
+  hf_proj_tick(&b->shots, &b->fx, &b->rng, dt);
+  resolve_collisions(b, ren);
+
+  reap_enemies(b, ren);
+  spawn_wave(b, ren);
+
+  // Chests on the field, and the one under the player.
+  {
+    const int touched = hf_chest_tick(&b->chests, dt, b->player.x, b->player.y, 42.0f);
+    if (touched >= 0) hf_battle_open_chest(b, touched);
+  }
+
+  tick_drones(b, ren, dt);
+
+  // Salvage, and the experience it carries.
+  {
+    const float gained = hf_loot_tick(&b->loot, dt, b->player.x, b->player.y, b->pickup_radius, 26.0f, &b->rng);
+    if (gained > 0.0f) {
+      // One blip per tick no matter how much was swept up: a magnet pulling in
+      // twenty pieces should sound like a pickup, not like a machine gun.
+      if (b->tick % 2 == 0) hf_snd_play(HF_SND_PICKUP);
+      gain_xp(b, gained);
+    }
+  }
+
+  for (int i = 0; i < HF_SHOTFX_MAX; i++) {
+    hf_shotfx *f = &b->shotfx[i];
+    if (!f->alive) continue;
+    f->life -= dt;
+    if (f->life <= 0.0f) f->alive = false;
+  }
+
+  tick_shockwaves(b, ren, dt);
+  hf_debris_tick(&b->debris, &b->fx, dt, &b->rng);
+  hf_fx_tick(&b->fx, dt);
+
+  // Camera trails the player, which is most of what makes the ship feel like
+  // it has mass when it changes direction.
+  {
+    const float k = 1.0f - powf(0.02f, dt);
+    b->cam_x += (b->player.x - b->cam_x) * k;
+    b->cam_y += (b->player.y - b->cam_y) * k;
+  }
+  if (b->shake > 0.0f) b->shake = fmaxf(0.0f, b->shake - dt * 2.0f);
+  if (b->flash > 0.0f) b->flash = fmaxf(0.0f, b->flash - dt * 2.4f);
+  if (b->level_banner > 0.0f) b->level_banner = fmaxf(0.0f, b->level_banner - dt * 0.32f);
+  if (b->growth_flash > 0.0f) b->growth_flash = fmaxf(0.0f, b->growth_flash - dt * 0.5f);
+
+  // Shields come back; armour and hull never do. A run has to end, and the
+  // shield is the only pool that is a resource rather than a countdown.
+  if (!b->player.destroyed) {
+    tick_ship_damage(b, ren, &b->player, true, dt);
+    hf_ship_tick_shield(&b->player, dt, HF_PLAYER_SHIELD_REGEN);
+  }
+}
+
+// ── staging a scene, for looking at ──────────────────────────────────────────
+//
+// One round of every look the weapon table can produce, laid out so a single
+// frame shows all of them.
+//
+// Six styles and three kind-fallbacks live in the renderer, and a battle frame
+// shows whichever two or three the run happened to roll, at whatever moment
+// they happened to be in flight. Comparing two renderers on that is guesswork:
+// a missing branch and a difference of opinion look the same, and neither is
+// visible in a frame where only two weapons are firing. Here every round is
+// placed, aimed and spun, so both builds draw the same nine shapes and a wrong
+// one is a wrong shape rather than a matter of what the fight was doing.
+//
+// The set comes from the weapon table rather than being listed by hand, and
+// only the (style, kind) pairs that table actually produces. A look no weapon
+// fires is not a look the game can show: drawing it here would test a branch
+// nobody reaches while missing the one that regressed.
+//
+// It lives in the game layer rather than in the shot path because both
+// renderers have to be able to stage it, and the only way to be sure they stage
+// the same thing is for the simulation to put the rounds there.
+int hf_battle_stage_weapon_styles(hf_battle *b) {
+  b->spawn_enabled = false;
+  hf_proj_pool_clear(&b->shots);
+
+  bool seen[HF_PROJ_STYLE_COUNT][HF_PROJ_KIND_COUNT];
+  memset(seen, 0, sizeof seen);
+
+  int placed = 0;
+  for (int w = 0; w < HF_WPN_COUNT && placed < HF_PROJ_STYLE_COUNT + HF_PROJ_KIND_COUNT; w++) {
+    const hf_weapon_def *def = &HF_WEAPONS[w];
+    if (def->style >= HF_PROJ_STYLE_COUNT || def->kind >= HF_PROJ_KIND_COUNT) continue;
+    if (seen[def->style][def->kind]) continue;
+    seen[def->style][def->kind] = true;
+
+    // A fan in front of the player, each round travelling outward along its own
+    // radius, so every style shows its streak and its head in the direction it
+    // is actually going.
+    const float a = -1.75f + (float)placed * 0.39f;
+    const float r = 130.0f;
+
+    hf_proj p;
+    memset(&p, 0, sizeof p);
+    p.x = b->player.x + cosf(a) * r;
+    p.y = b->player.y + sinf(a) * r;
+    // The trail, one tick behind, so a tracer has a length before the
+    // simulation has run a tick in this frame.
+    p.px = p.x - cosf(a) * 7.0f;
+    p.py = p.y - sinf(a) * 7.0f;
+    p.vx = cosf(a) * def->speed * 0.35f;
+    p.vy = sinf(a) * def->speed * 0.35f;
+    p.life = 60.0f; // long enough not to expire while the frame is being taken
+    p.damage = def->damage;
+    p.radius = def->radius;
+    p.kind = def->kind;
+    p.style = def->style;
+    p.from_player = 1;
+    p.target = -1;
+    p.color = hf_rgb(def->rgb[0], def->rgb[1], def->rgb[2]);
+    // Caught mid-cycle, and at a different phase for each round: three of the
+    // styles animate off this, and a frame that catches them all at zero would
+    // show three stills and prove nothing about the animation.
+    p.spin = 0.4f + (float)placed * 1.15f;
+    hf_proj_spawn(&b->shots, &p);
+    placed++;
+  }
+  return placed;
+}

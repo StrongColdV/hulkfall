@@ -1,0 +1,156 @@
+// enemy.c — see enemy.h.
+#include "enemy.h"
+
+#include <math.h>
+#include <string.h>
+
+void hf_enemy_pool_init(hf_enemy_pool *p) { memset(p, 0, sizeof *p); }
+
+hf_enemy *hf_enemy_claim(hf_enemy_pool *p, float px, float py) {
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    if (!p->items[i].alive) {
+      p->items[i].alive = true;
+      p->live++;
+      return &p->items[i];
+    }
+  }
+
+  // Full. Take the one furthest away: recycling the nearest would make an
+  // enemy vanish in front of the player.
+  hf_enemy *worst = NULL;
+  float worst_d2 = -1.0f;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &p->items[i];
+    const float dx = e->ship.x - px, dy = e->ship.y - py;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 > worst_d2) {
+      worst_d2 = d2;
+      worst = e;
+    }
+  }
+  if (worst) {
+    hf_ship_detach(&worst->ship);
+    memset(worst, 0, sizeof *worst);
+    worst->alive = true;
+  }
+  return worst;
+}
+
+// Shortest signed angle from a to b, in [-pi, pi]. Turning the long way round
+// is what makes a ship look like it is panicking.
+static float angle_delta(float a, float b) {
+  float d = b - a;
+  while (d > 3.14159265f) d -= 6.28318531f;
+  while (d < -3.14159265f) d += 6.28318531f;
+  return d;
+}
+
+// The heading that points the nose at (dx, dy).
+//
+// The nose is along -Y at rot 0, so forward is (sin rot, -cos rot) and the
+// inverse is atan2(dx, -dy). Getting this wrong is the classic three-in-the-
+// morning bug: the ship flies sideways and looks broken.
+static float heading_towards(float dx, float dy) { return atan2f(dx, -dy); }
+
+void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *shots, hf_rng *rng) {
+  if (!e->alive) return;
+  hf_ship *s = &e->ship;
+
+  if (e->spawn_anim > 0.0f) e->spawn_anim = fmaxf(0.0f, e->spawn_anim - dt * 2.0f);
+  if (s->flash > 0.0f) s->flash = fmaxf(0.0f, s->flash - dt * 4.5f);
+
+  float want_x = 0.0f, want_y = 0.0f;
+  float dist = 1e9f;
+
+  if (player) {
+    const float dx = player->x - s->x, dy = player->y - s->y;
+    dist = sqrtf(dx * dx + dy * dy) + 1e-3f;
+    const float nx = dx / dist, ny = dy / dist;
+
+    switch (e->ai) {
+      case HF_AI_KITE:
+        // Close in if too far, back off if too close, and slide sideways in
+        // between so it is not a stationary target.
+        if (dist > e->standoff * 1.15f) {
+          want_x = nx;
+          want_y = ny;
+        } else if (dist < e->standoff * 0.85f) {
+          want_x = -nx;
+          want_y = -ny;
+        }
+        want_x += -ny * 0.7f;
+        want_y += nx * 0.7f;
+        break;
+      case HF_AI_ORBIT:
+        want_x = -ny + nx * 0.35f;
+        want_y = nx + ny * 0.35f;
+        break;
+      case HF_AI_BRAWL:
+        // Close to a middling range and hold there. Distinct from the seeker,
+        // which never stops coming, and from the kiter, which never commits:
+        // the brawler takes ground and then makes the player come to it.
+        if (dist > e->standoff * 1.2f) {
+          want_x = nx;
+          want_y = ny;
+        } else if (dist < e->standoff * 0.7f) {
+          want_x = -nx * 0.6f - ny * 0.5f;
+          want_y = -ny * 0.6f + nx * 0.5f;
+        } else {
+          want_x = -ny * 0.8f;
+          want_y = nx * 0.8f;
+        }
+        break;
+      case HF_AI_SEEK:
+      default:
+        want_x = nx;
+        want_y = ny;
+        break;
+    }
+  }
+
+  // Turn towards the wanted heading, never instantly.
+  const float want_rot = heading_towards(want_x, want_y);
+  const float d = angle_delta(s->rot, want_rot);
+  const float max_turn = e->turn_rate * dt;
+  s->rot += (d > max_turn) ? max_turn : ((d < -max_turn) ? -max_turn : d);
+
+  // Thrust only once roughly aligned: a ship that accelerates while still
+  // turning carves a wide arc and looks like it is sliding.
+  const float align = cosf(d);
+  const float thrust = align > 0.35f ? (align - 0.35f) / 0.65f : 0.0f;
+  const float ax = sinf(s->rot) * e->speed * thrust;
+  const float ay = -cosf(s->rot) * e->speed * thrust;
+
+  // Same drag model as the player, so the two feel like they share a universe.
+  const float k = 1.0f / (1.0f + 2.4f * dt);
+  s->vx = (s->vx + ax * dt) * k;
+  s->vy = (s->vy + ay * dt) * k;
+  s->x += s->vx * dt;
+  s->y += s->vy * dt;
+
+  // Shoot, if it shoots and the player is in front of it.
+  if (player && shots && e->fire_rate > 0.0f && !s->destroyed) {
+    e->fire_cd -= dt;
+    if (e->fire_cd <= 0.0f && dist < 620.0f) {
+      const float to_player = heading_towards(player->x - s->x, player->y - s->y);
+      if (fabsf(angle_delta(s->rot, to_player)) < 0.55f) {
+        e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
+        const float ang = to_player + hf_rng_spread(rng, 0.05f);
+        hf_proj proto;
+        memset(&proto, 0, sizeof proto);
+        proto.x = s->x + sinf(s->rot) * s->design->length * 0.45f;
+        proto.y = s->y - cosf(s->rot) * s->design->length * 0.45f;
+        proto.vx = sinf(ang) * 520.0f;
+        proto.vy = -cosf(ang) * 520.0f;
+        proto.life = 2.0f;
+        proto.damage = e->shot_damage;
+        proto.radius = 3.0f;
+        proto.kind = HF_PROJ_BULLET;
+        proto.from_player = 0;
+        proto.target = -1;
+        proto.color = hf_rgb(255, 128, 96);
+        hf_proj_spawn(shots, &proto);
+      }
+    }
+  }
+}
