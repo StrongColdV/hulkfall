@@ -72,8 +72,16 @@ func _ships_at() -> int:
 func _shots_at(f: PackedFloat32Array) -> int:
 	return _ships_at() + int(f[HulkfallBattle.H_N_SHIPS]) * HulkfallBattle.SH_SHIP
 
-func _fx_at(f: PackedFloat32Array) -> int:
+# Muzzle flashes sit between the shots and the particles, matching the order the
+# writer fills the buffer in. Every offset below is a running sum, so inserting a
+# section means every later one moves: that is exactly the arithmetic that has
+# bitten this project twice, which is why the strides come from HulkfallBattle
+# and the layout from the generated file rather than from memory.
+func _flash_at(f: PackedFloat32Array) -> int:
 	return _shots_at(f) + int(f[HulkfallBattle.H_N_SHOTS]) * HulkfallBattle.SH_SHOT
+
+func _fx_at(f: PackedFloat32Array) -> int:
+	return _flash_at(f) + int(f[HulkfallBattle.H_N_FLASH]) * HulkfallBattle.SH_MUZZLE
 
 func _debris_at(f: PackedFloat32Array) -> int:
 	return _fx_at(f) + int(f[HulkfallBattle.H_N_FX]) * HulkfallBattle.SH_FX
@@ -253,6 +261,7 @@ func _draw_front() -> void:
 	var i: PackedInt32Array = battle.ints
 
 	_draw_shots(f, i)
+	_draw_flashes(f)
 
 	var n_fx := int(f[HulkfallBattle.H_N_FX])
 	var fx_at := _fx_at(f)
@@ -364,7 +373,7 @@ func _draw_front() -> void:
 			# the drawing itself lives in shield_fx.gd, shared with the sheet.
 			SHIELD.draw_bubble(self, soft, pos, f[b + HulkfallBattle.SH_LENGTH] * 0.72 + 12.0,
 					rot, f[b + HulkfallBattle.SH_SHIELD_FRAC], state, f[b + HulkfallBattle.SH_BEAM],
-					f[b + HulkfallBattle.SH_SHIELD_BREAK], f, ripple_at + s * HulkfallBattle.SH_RIPPLE,
+					f[b + HulkfallBattle.SH_SHIELD_BREAK], f, ripple_at + s * HulkfallBattle.SH_RIPPLES_ALL,
 					now)
 
 	# Salvage: small, warm, and pulsing, because it is the thing the player is
@@ -380,6 +389,70 @@ func _draw_front() -> void:
 				Color(col.r, col.g, col.b, 0.5 * pulse))
 		draw_circle(pos, 2.0, col)
 
+
+# ── muzzle flashes ───────────────────────────────────────────────────────────
+#
+# The shape of a gun's flash is decided by the pattern it fires, not by the gun:
+# a shotgun blooms down its cone, a ring gun throws a ring, a lance draws a line
+# down the barrel. So a player reads what is being fired at them from the flash
+# as well as from the rounds, which matters most in the fraction of a second
+# before the rounds arrive.
+#
+# The barrel that actually fired gets the full flash and its idle siblings get a
+# quarter, so a two-gun hull reads as two guns rather than as one lamp with two
+# bulbs. That split is made on the C side along with the position, because which
+# hardpoint a volley left from is simulation knowledge — see HF_SNAP_FLASH.
+func _draw_flashes(f: PackedFloat32Array) -> void:
+	var n := int(f[HulkfallBattle.H_N_FLASH])
+	var at := _flash_at(f)
+	for k in n:
+		var b := at + k * HulkfallBattle.SH_MUZZLE
+		var pos := Vector2(f[b + HulkfallBattle.SM_X], f[b + HulkfallBattle.SM_Y])
+		var aim := f[b + HulkfallBattle.SM_AIM]
+		var cal := f[b + HulkfallBattle.SM_SIZE]
+		var hot := Color(f[b + HulkfallBattle.SM_R], f[b + HulkfallBattle.SM_G], f[b + HulkfallBattle.SM_B])
+		var t := f[b + HulkfallBattle.SM_T]
+		var fwd := Vector2(cos(aim), sin(aim))
+
+		# The flash grows as it fades, which is what sells it as an expansion
+		# rather than as a lamp switching off.
+		var r := cal + cal * 1.6 * t
+
+		match int(f[b + HulkfallBattle.SM_PATTERN]):
+			HulkfallBattle.SPREAD_CONE:
+				if int(f[b + HulkfallBattle.SM_PELLETS]) > 1:
+					# A fan of light down the cone the pellets just went down.
+					var spread := f[b + HulkfallBattle.SM_SPREAD]
+					for j in range(-1, 2):
+						var a := aim + float(j) * spread * 0.75
+						var rr := r if j == 0 else r * 0.62
+						_blob(pos + Vector2(cos(a), sin(a)) * 7.0, rr, Color(hot.r, hot.g, hot.b, 0.75 * t))
+				else:
+					_blob(pos, r, Color(hot.r, hot.g, hot.b, 0.85 * t))
+			HulkfallBattle.SPREAD_RING, HulkfallBattle.SPREAD_STAR:
+				# The ring the rounds just left on.
+				var count := 8 if int(f[b + HulkfallBattle.SM_PELLETS]) > 6 else 5
+				for j in count:
+					var a := TAU * float(j) / float(count) + aim
+					_blob(pos + Vector2(cos(a), sin(a)) * r * 1.1, r * 0.45, Color(hot.r, hot.g, hot.b, 0.75 * t))
+				_blob(pos, r * 0.8, Color(1.0, 1.0, 1.0, 1.0))
+			HulkfallBattle.SPREAD_LANCE, HulkfallBattle.SPREAD_RIPPLE:
+				# A lance, down the line the queue is already travelling.
+				var len := r * (1.0 + float(int(f[b + HulkfallBattle.SM_PELLETS])) * 0.55)
+				draw_line(pos, pos + fwd * len, Color(hot.r, hot.g, hot.b, 0.75 * t), _lw(0.6), true)
+				_blob(pos, r, Color(1.0, 1.0, 1.0, 1.0))
+			HulkfallBattle.SPREAD_SCATTER:
+				# Crude: one big, off-centre flash. The offset walks with the
+				# volley counter rather than with any random stream, because the
+				# renderer must never draw from the simulation's RNG — doing so
+				# would make the frame rate part of the simulation.
+				var wob := sin(float(k) * 2.1) * r * 0.35
+				_blob(pos + Vector2(wob, -wob * 0.6), r * 1.35, Color(hot.r, hot.g, hot.b, 0.8 * t))
+			_:
+				_blob(pos, r, Color(hot.r, hot.g, hot.b, 0.85 * t))
+
+		if f[b + HulkfallBattle.SM_FIRED] > 0.5:
+			_blob(pos, r * 0.42, Color(1.0, 250.0 / 255.0, 230.0 / 255.0, minf(1.0, 235.0 / 255.0 * t)))
 
 # ── rounds in flight ─────────────────────────────────────────────────────────
 #

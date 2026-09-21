@@ -79,7 +79,8 @@ hf_bridge_check: hf_bridge_check.c hf_bridge.c $(GAME_SRC) $(HDR)
 # the checked-in copy is stale.
 LAYOUT      := ../scripts/hf_layout.gd
 LAYOUT_DEPS := hf_bridge.h $(HFSRC)/engine/core.h $(HFSRC)/game/fx.h $(HFSRC)/game/ship.h \
-               $(HFSRC)/game/projectile.h
+               $(HFSRC)/game/projectile.h $(HFSRC)/game/weapons.h \
+               $(HFSRC)/game/damage.h
 
 layout:
 	python3 ../tools/gen_layout_gd.py $(LAYOUT_DEPS) $(LAYOUT)

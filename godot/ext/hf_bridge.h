@@ -39,7 +39,7 @@
 
 // Bumped whenever the layout below changes, so a stale script fails loudly
 // instead of reading floats as if they were something else.
-#define HF_SNAP_VERSION 7
+#define HF_SNAP_VERSION 8
 
 // The float buffer is written in this order, and the reader walks it in the
 // same order: header, camera, stats, ships (count in the header), shots, fx,
@@ -49,7 +49,7 @@
 
 // Floats per section. The header carries the counts, so the reader can walk
 // the buffer without knowing how many of anything there were.
-#define HF_SNAP_HEADER 17
+#define HF_SNAP_HEADER 18
 #define HF_SNAP_CAMERA 8
 #define HF_SNAP_STATS 16
 #define HF_SNAP_SHIP 22
@@ -85,6 +85,7 @@ enum {
   HF_SH_BOSS_ALIVE,  // -1, or the index of a living boss
   HF_SH_ORGANIC,     // 1 when the level's ships are alive
   HF_SH_N_STRIKE,
+  HF_SH_N_FLASH,
 };
 
 // camera[i]
@@ -197,6 +198,22 @@ enum {
   HF_SPI_STYLE,
 };
 
+// flash[i] — one hardpoint with a muzzle flash on it this frame.
+enum {
+  HF_SM_X = 0,
+  HF_SM_Y,
+  HF_SM_AIM,     // radians, the direction the volley went
+  HF_SM_SIZE,    // the calibre-derived radius, before the flash's own growth
+  HF_SM_R,
+  HF_SM_G,
+  HF_SM_B,
+  HF_SM_T,       // flash strength, 1 at the shot and decaying
+  HF_SM_PATTERN, // hf_spread_pattern: the shape the flash takes
+  HF_SM_PELLETS, // how many rounds left, which widens a cone
+  HF_SM_SPREAD,  // radians, the cone the pellets went down
+  HF_SM_FIRED,   // 1 on the barrel that fired, 0 on its idle siblings
+};
+
 // fx[i]
 enum {
   HF_SF_X = 0,
@@ -293,11 +310,27 @@ enum { HF_SR_LX = 0, HF_SR_LY, HF_SR_AGE, HF_SR_POWER };
 
 #define HF_SNAP_MAX_LOOT 512
 
+// Muzzle flashes, computed here rather than reconstructed in the host.
+//
+// The flash belongs on the hardpoint that actually fired, which means knowing
+// which weapon module is which on the player's hull, rotating it into the
+// hull's frame, and picking the barrel the volley left from. All of that is
+// simulation knowledge. Sending the weapon table and the module geometry over
+// so the host could work it out again would be the two-renderer problem in
+// miniature: two copies of one rule, drifting.
+//
+// So the positions are resolved here and the host draws blobs at them. A flash
+// lives a fifth of a second and at most a couple are ever up at once, so a
+// dozen records is generous.
+#define HF_SNAP_FLASH 12
+#define HF_SNAP_MAX_FLASH 12
+
 #define HF_SNAP_FLOAT_CAP                                                                                             \
   (HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS + HF_SNAP_MAX_SHIPS * HF_SNAP_SHIP +                                \
    HF_SNAP_MAX_SHOTS * HF_SNAP_SHOT + HF_SNAP_MAX_FX * HF_SNAP_FX + HF_SNAP_MAX_DEBRIS * HF_SNAP_DEBRIS +              \
    HF_SNAP_MAX_SHOCKS * HF_SNAP_SHOCK + HF_SNAP_MAX_SHOTFX * HF_SNAP_SHOTFX + HF_SNAP_MAX_DRONES * HF_SNAP_DRONE +     \
-   HF_SNAP_MAX_LOOT * HF_SNAP_LOOT + HF_SNAP_MAX_SHIPS * HF_SNAP_RIPPLE + HF_SNAP_MAX_STRIKE * HF_SNAP_STRIKE)
+   HF_SNAP_MAX_LOOT * HF_SNAP_LOOT + HF_SNAP_MAX_SHIPS * HF_SNAP_RIPPLE + HF_SNAP_MAX_STRIKE * HF_SNAP_STRIKE +  \
+   HF_SNAP_MAX_FLASH * HF_SNAP_FLASH)
 #define HF_SNAP_INT_CAP                                                                                               \
   (HF_SNAP_MAX_SHIPS * HF_SHIP_INT_STRIDE + HF_SNAP_MAX_SHOTS * HF_SHOT_INT_STRIDE + HF_SNAP_MAX_FX * HF_FX_INT_STRIDE + \
    HF_SNAP_MAX_DEBRIS * HF_DEBRIS_INT_STRIDE + HF_SNAP_MAX_SHOTFX * HF_SHOTFX_INT_STRIDE +                             \

@@ -17,9 +17,11 @@ extends RefCounted
 const HF_SNAP_CAMERA := 8
 const HF_SNAP_DEBRIS := 9
 const HF_SNAP_DRONE := 6
+const HF_SNAP_FLASH := 12
 const HF_SNAP_FX := 10
-const HF_SNAP_HEADER := 17
+const HF_SNAP_HEADER := 18
 const HF_SNAP_LOOT := 5
+const HF_SNAP_MAX_FLASH := 12
 const HF_SNAP_MAX_STRIKE := 32
 const HF_SNAP_RIPPLE := 4
 const HF_SNAP_SHIP := 22
@@ -29,7 +31,7 @@ const HF_SNAP_SHOTFX := 10
 const HF_SNAP_STATS := 16
 const HF_SNAP_STRIKE := 8
 const HF_SNAP_STRIKE_INT_STRIDE := 2
-const HF_SNAP_VERSION := 7
+const HF_SNAP_VERSION := 8
 
 # HF_SH
 const HF_SH_BOSS_ALIVE := 14
@@ -38,6 +40,7 @@ const HF_SH_LEVEL := 11
 const HF_SH_LEVEL_TIME := 13
 const HF_SH_N_DEBRIS := 4
 const HF_SH_N_DRONES := 7
+const HF_SH_N_FLASH := 17
 const HF_SH_N_FX := 3
 const HF_SH_N_LOOT := 8
 const HF_SH_N_SHIPS := 1
@@ -150,6 +153,20 @@ const HF_SF_Y := 1
 # HF_SFI
 const HF_SFI_KIND := 0
 
+# HF_SM
+const HF_SM_AIM := 2
+const HF_SM_B := 6
+const HF_SM_FIRED := 11
+const HF_SM_G := 5
+const HF_SM_PATTERN := 8
+const HF_SM_PELLETS := 9
+const HF_SM_R := 4
+const HF_SM_SIZE := 3
+const HF_SM_SPREAD := 10
+const HF_SM_T := 7
+const HF_SM_X := 0
+const HF_SM_Y := 1
+
 # HF_SD
 const HF_SD_BURN := 6
 const HF_SD_H := 8
@@ -234,6 +251,24 @@ const HF_PROJ_STYLE_DRONE := 6
 const HF_PROJ_STYLE_LANCE := 2
 const HF_PROJ_STYLE_NEEDLE := 1
 const HF_PROJ_STYLE_PLAIN := 0
+
+# HF_SPREAD
+const HF_SPREAD_CONE := 0
+const HF_SPREAD_LANCE := 6
+const HF_SPREAD_PATTERN_COUNT := 8
+const HF_SPREAD_RING := 1
+const HF_SPREAD_RIPPLE := 5
+const HF_SPREAD_SCATTER := 7
+const HF_SPREAD_SPIRAL := 3
+const HF_SPREAD_STAR := 2
+const HF_SPREAD_SWEEP := 4
+
+# HF_SHIELD
+const HF_SHIELD_BROKEN := 2
+const HF_SHIELD_RIPPLES := 4
+const HF_SHIELD_RISING := 3
+const HF_SHIELD_STRESSED := 1
+const HF_SHIELD_UP := 0
 
 # HF_SR
 const HF_SR_AGE := 2

@@ -149,6 +149,32 @@ const PK_BULLET := L.HF_PROJ_BULLET
 const PK_SLUG := L.HF_PROJ_SLUG
 const PK_SHELL := L.HF_PROJ_SHELL
 const PK_MISSILE := L.HF_PROJ_MISSILE
+# Muzzle flashes. The positions are resolved on the C side: which barrel a volley
+# left from is simulation knowledge, and working it out again here would be two
+# copies of one rule.
+const SH_MUZZLE := L.HF_SNAP_FLASH
+const SM_X := L.HF_SM_X
+const SM_Y := L.HF_SM_Y
+const SM_AIM := L.HF_SM_AIM
+const SM_SIZE := L.HF_SM_SIZE
+const SM_R := L.HF_SM_R
+const SM_G := L.HF_SM_G
+const SM_B := L.HF_SM_B
+const SM_T := L.HF_SM_T
+const SM_PATTERN := L.HF_SM_PATTERN
+const SM_PELLETS := L.HF_SM_PELLETS
+const SM_SPREAD := L.HF_SM_SPREAD
+const SM_FIRED := L.HF_SM_FIRED
+const H_N_FLASH := L.HF_SH_N_FLASH
+
+# The shape a muzzle flash takes, which is the shape of the volley it just sent.
+const SPREAD_CONE := L.HF_SPREAD_CONE
+const SPREAD_RING := L.HF_SPREAD_RING
+const SPREAD_STAR := L.HF_SPREAD_STAR
+const SPREAD_LANCE := L.HF_SPREAD_LANCE
+const SPREAD_RIPPLE := L.HF_SPREAD_RIPPLE
+const SPREAD_SCATTER := L.HF_SPREAD_SCATTER
+
 const SF_X := L.HF_SF_X
 const SF_Y := L.HF_SF_Y
 const SF_VX := L.HF_SF_VX
@@ -218,6 +244,13 @@ const STI_STRIDE := L.HF_SNAP_STRIKE_INT_STRIDE
 const STI_FROM_PLAYER := L.HF_STI_FROM_PLAYER
 const SIZE_CRUISER := L.HF_SIZE_CRUISER
 const SH_RIPPLE := L.HF_SNAP_RIPPLE
+# Ripples are a *fixed* record per ship, so a hull with none costs the same as
+# one with four. The stride from one ship to the next is therefore the record
+# size times the count, and reading it as the record size alone put every
+# ripple on the wrong hull and made three quarters of them unreachable. The
+# section check in the bridge harness is what found it.
+const SH_RIPPLES := L.HF_SHIELD_RIPPLES
+const SH_RIPPLES_ALL := L.HF_SHIELD_RIPPLES * L.HF_SNAP_RIPPLE
 const SR_LX := L.HF_SR_LX
 const SR_LY := L.HF_SR_LY
 const SR_AGE := L.HF_SR_AGE
@@ -657,7 +690,7 @@ func _shield_hold_reached(ticks: int) -> bool:
 			"shield-low":
 				return state != 2 and frac <= 0.45 and frac >= 0.12
 			_:
-				return state != 2 and frac < 0.99 and _ripple_peak(rip_at + s * SH_RIPPLE) >= 0.15
+				return state != 2 and frac < 0.99 and _ripple_peak(rip_at + s * SH_RIPPLES_ALL) >= 0.15
 	return false
 
 # The strongest ripple currently mid-flight on a hull. A ripple that has just
@@ -681,6 +714,7 @@ func ripple_at(f: PackedFloat32Array) -> int:
 	var at := SH_HEADER + SH_CAMERA + SH_STATS
 	at += int(f[H_N_SHIPS]) * SH_SHIP
 	at += int(f[H_N_SHOTS]) * SH_SHOT
+	at += int(f[H_N_FLASH]) * SH_MUZZLE
 	at += int(f[H_N_FX]) * SH_FX
 	at += int(f[H_N_DEBRIS]) * SH_DEBRIS
 	at += int(f[H_N_SHOCKS]) * SH_SHOCK

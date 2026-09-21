@@ -356,6 +356,62 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
     n_shots++;
   }
 
+  // ── muzzle flashes ──
+  //
+  // Resolved here for the same reason the damage picture is: the rule about
+  // which barrel a volley left from is simulation knowledge, and a host that
+  // worked it out again would be a second copy of that rule. See HF_SNAP_FLASH.
+  int n_flashes = 0;
+  {
+    const hf_battle *b = &br->battle;
+    const hf_ship_design *d = &b->player_design;
+    const float rot = b->player.rot;
+
+    for (int i = 0; i < b->n_weapons && n_flashes < HF_SNAP_MAX_FLASH; i++) {
+      const hf_weapon *wp = &b->weapons[i];
+      if (wp->flash <= 0.0f) continue;
+      const hf_weapon_def *def = &HF_WEAPONS[wp->id];
+
+      // Calibre: the size follows the round the gun fires rather than the size
+      // of the ship carrying it, so a fighter with a plasma cannon still looks
+      // like it is carrying something enormous.
+      const float cal = 4.0f + def->radius * 1.5f + def->damage * 0.05f;
+
+      // The hardpoints, so the flash is where the barrel is. Only the barrel
+      // that actually fired gets the full flash; the rest get a quarter of it,
+      // which is what keeps a two-gun hull reading as two guns rather than as
+      // one lamp with two bulbs.
+      int shown = 0;
+      for (int m = 0; m < d->n_mods && shown < 4 && n_flashes < HF_SNAP_MAX_FLASH; m++) {
+        if (d->mods[m].kind != HF_CELL_WEAPON) continue;
+        if (!b->player.alive[m]) continue;
+        const bool fired = ((int)wp->muzzle == shown);
+        shown++;
+
+        // The module's offset, rotated into the world. cos/sin of the hull's
+        // angle, rather than degrees and back: rot is radians everywhere else.
+        const float c = cosf(rot), sn = sinf(rot);
+        const float lx = d->mods[m].wx, ly = d->mods[m].wy;
+        const float ox = lx * c - ly * sn;
+        const float oy = lx * sn + ly * c;
+
+        wf(&w, b->player.x + ox);
+        wf(&w, b->player.y + oy);
+        wf(&w, wp->aim);
+        wf(&w, cal);
+        wf(&w, (float)def->rgb[0]);
+        wf(&w, (float)def->rgb[1]);
+        wf(&w, (float)def->rgb[2]);
+        wf(&w, fired ? wp->flash : wp->flash * 0.25f);
+        wf(&w, (float)def->pattern);
+        wf(&w, (float)def->pellets);
+        wf(&w, def->spread_rad);
+        wf(&w, fired ? 1.0f : 0.0f);
+        n_flashes++;
+      }
+    }
+  }
+
   // ── particles ──
   int n_fx = 0;
   for (int i = 0; i < HF_FX_MAX; i++) {
@@ -515,6 +571,7 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
   f32[header_at + HF_SH_BOSS_ALIVE] = (float)b->boss_enemy;
   f32[header_at + HF_SH_ORGANIC] = b->organic_level ? 1.0f : 0.0f;
   f32[header_at + HF_SH_N_STRIKE] = (float)n_strike;
+  f32[header_at + HF_SH_N_FLASH] = (float)n_flashes;
 
   // Diagnostics from the sections that were written; used by the tests that
   // check a snapshot is self-consistent.

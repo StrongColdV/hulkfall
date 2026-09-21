@@ -1084,8 +1084,22 @@ static void build_modules(hf_ship_design *d, uint8_t *solid, const hf_hull_trait
     // opposite and nothing checked it.
     const int side = w & 1;
     int best = -1, bestd = 1 << 20;
+    int fallback = -1;
     for (int s = 0; s < n_skin; s++) {
       if (skin_j[s] < 0) continue;
+      // A cell that already holds something cannot hold a gun.
+      //
+      // add_module() returns the module that is already there rather than
+      // placing a new one, so choosing an occupied cell did not fail loudly —
+      // it did nothing at all, and the mount vanished. On a narrow hull, where
+      // nearly every cell is on the skin and the engines and cores have already
+      // taken their pick, that was most of them: every fighter in the game was
+      // generated with zero hardpoints while the size table asked for one.
+      //
+      // A hardpoint is not decoration. It is the module an enemy shoots off to
+      // disarm you, and it is where your own muzzle flashes are drawn.
+      if (d->grid[skin_j[s] * d->gw + skin_i[s]] != HF_MOD_NONE) continue;
+      if (fallback < 0) fallback = s;
       const bool port = (skin_i[s] * 2 < d->gw);
       const int dd = abs(skin_j[s] - want) + ((port == (side == 0)) ? 0 : 2);
       if (dd < bestd) {
@@ -1093,6 +1107,9 @@ static void build_modules(hf_ship_design *d, uint8_t *solid, const hf_hull_trait
         best = s;
       }
     }
+    // Preferred row first, any free skin cell second. A hull narrow enough that
+    // its whole beam is one cell wide has no row to prefer.
+    if (best < 0) best = fallback;
     if (best >= 0) {
       add_module(d, solid, skin_i[best], skin_j[best], HF_CELL_WEAPON, tr->hp_mul, NULL);
       // Retire this slot so the next mount does not land on the same cell.

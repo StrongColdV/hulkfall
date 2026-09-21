@@ -34,6 +34,9 @@ WANTED_PREFIXES = (
     "HF_SPI_",
     "HF_SF_",
     "HF_SFI_",
+    # Muzzle flashes: where each firing hardpoint is, so the host draws blobs
+    # rather than working out which barrel fired.
+    "HF_SM_",
     "HF_SD_",
     "HF_SDI_",
     "HF_SK_",
@@ -48,6 +51,13 @@ WANTED_PREFIXES = (
     # cross the bridge in the shot record, so the reader needs both sets of
     # names rather than a second copy of the list on the GDScript side.
     "HF_PROJ_",
+    # The spread patterns. A muzzle flash takes the shape of the pattern the gun
+    # fires, so the host needs the names to branch on.
+    "HF_SPREAD_",
+    # How many ripple records a hull carries. The section is one fixed stride
+    # per ship, so every reader has to multiply by this as well as by the record
+    # size — and one that multiplied by the record alone read the wrong ship.
+    "HF_SHIELD_",
     "HF_SR_",
     "HF_SHIPF_",
     "HF_FX_",

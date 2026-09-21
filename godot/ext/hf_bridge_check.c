@@ -49,6 +49,11 @@ int main(int argc, char **argv) {
   int ships = 0, shots = 0, fx = 0, debris = 0;
   int sprites_seen = 0;
   int max_sprite_w = 0, max_sprite_h = 0;
+  // Muzzle flashes, tallied across the run rather than sampled at the end: a
+  // flash lives a fraction of a second, so the odds of the final tick happening
+  // to be one are exactly the odds of a screenshot test passing by luck.
+  int flash_ticks = 0, flash_max = 0, flash_bad = 0;
+  int layout_bad = 0;
 
   for (int t = 0; t < ticks; t++) {
     hf_bridge_step(&br, HF_TICK_DT);
@@ -58,6 +63,42 @@ int main(int argc, char **argv) {
     shots = (int)f32[HF_SH_N_SHOTS];
     fx = (int)f32[HF_SH_N_FX];
     debris = (int)f32[HF_SH_N_DEBRIS];
+
+    // ── the flash section ──
+    const int n_flash = (int)f32[HF_SH_N_FLASH];
+    if (n_flash > 0) flash_ticks++;
+    if (n_flash > flash_max) flash_max = n_flash;
+    {
+      const int at = HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS +
+                     (int)f32[HF_SH_N_SHIPS] * HF_SNAP_SHIP + shots * HF_SNAP_SHOT;
+      for (int k = 0; k < n_flash; k++) {
+        const float *r = &f32[at + k * HF_SNAP_FLASH];
+        // A flash is on one of the player's own hardpoints, so it is inside the
+        // world and near a ship. A record that is not is a stride or offset bug
+        // rather than a cosmetic one, and it is the shape of mistake that has
+        // already cost this project two afternoons.
+        if (!(r[HF_SM_X] > -1e6f && r[HF_SM_X] < 1e6f && r[HF_SM_Y] > -1e6f && r[HF_SM_Y] < 1e6f)) flash_bad++;
+        if (!(r[HF_SM_T] > 0.0f && r[HF_SM_T] <= 1.0f)) flash_bad++;
+        if (r[HF_SM_SIZE] <= 0.0f || r[HF_SM_SIZE] > 500.0f) flash_bad++;
+      }
+    }
+
+    // ── and the layout itself ──
+    //
+    // Every section is a running sum of the counts in the header, so the total
+    // the writer produced must equal the total the reader's arithmetic predicts.
+    // If a section is inserted and one of the two is not updated, this is the
+    // line that says so, instead of a misread float somewhere deep in a frame.
+    {
+      const int n_ships = (int)f32[HF_SH_N_SHIPS];
+      const int expect = HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS + n_ships * HF_SNAP_SHIP +
+                         shots * HF_SNAP_SHOT + n_flash * HF_SNAP_FLASH + fx * HF_SNAP_FX +
+                         (int)f32[HF_SH_N_DEBRIS] * HF_SNAP_DEBRIS + (int)f32[HF_SH_N_SHOCKS] * HF_SNAP_SHOCK +
+                         (int)f32[HF_SH_N_SHOTFX] * HF_SNAP_SHOTFX + (int)f32[HF_SH_N_DRONES] * HF_SNAP_DRONE +
+                         (int)f32[HF_SH_N_LOOT] * HF_SNAP_LOOT + n_ships * HF_SHIELD_RIPPLES * HF_SNAP_RIPPLE +
+                         (int)f32[HF_SH_N_STRIKE] * HF_SNAP_STRIKE;
+      if (expect != last_floats) layout_bad++;
+    }
   }
 
   // Count the live sprites and find the biggest, which is the one whose
@@ -82,6 +123,9 @@ int main(int argc, char **argv) {
          f32[stats + HF_SS_SHIELD_FRAC], (int)f32[stats + HF_SS_SHIELD_STATE], f32[stats + HF_SS_LEVEL],
          f32[stats + HF_SS_BOSSES]);
   printf("  sprites       %d live, largest %dx%d\n", sprites_seen, max_sprite_w, max_sprite_h);
+  printf("  flashes       %d ticks with one, at most %d at once, %d bad records\n", flash_ticks, flash_max,
+         flash_bad);
+  printf("  layout        %d ticks where the sections did not add up\n", layout_bad);
 
   // Sample the first ship record so the reader's offsets can be eyeballed
   // against the writer's.
@@ -185,5 +229,6 @@ int main(int argc, char **argv) {
   }
 
   hf_bridge_stop(&br);
+  if (flash_bad || layout_bad) return 1;
   return 0;
 }
