@@ -74,9 +74,8 @@ void hf_args_usage(const char *argv0) {
           "  --fresh            ignore the saved record and start from nothing\n"
           "  --spike-export DIR dump one hull's bake and damage state for the\n"
           "                     GPU-damage spike, and exit\n"
-          "  --live             use a real window/GPU even in --shot or --bench;\n"
-          "                     without it those run headless on SDL's software\n"
-          "                     rasteriser\n"
+          "  --live             with --bench: use a real window/GPU instead of\n"
+          "                     SDL's software rasteriser\n"
           "  --audio            force sound on, even headless\n"
           "  --mute             silence a live run\n",
           argv0);
@@ -95,7 +94,10 @@ static bool parse_size(hf_args *a, const char *s) {
 
 bool hf_args_parse(hf_args *a, int argc, char **argv) {
   *a = (hf_args){
-      .mode = HF_MODE_PLAY,
+      // No mode chosen and no --shot means there is nothing to do; the
+      // parse below reports that rather than starting a game, because this
+      // build has no game to start.
+      .mode = HF_MODE_SHOT,
       .shot_path = NULL,
       .sim_seconds = 6.0f,
       .seed = 7,
@@ -117,10 +119,13 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
 
   // Mode flags are collected rather than assigned, so that `--shot` can stay
   // what it says — "write the frame to a file" — and compose with whichever
-  // view was asked for. Assigning the mode directly would make the last flag
-  // win, and `--ship-preview --shot x.png` would silently render the game
-  // frame instead of the preview.
-  hf_mode chosen = HF_MODE_PLAY;
+  // mode was asked for. Assigning the mode directly would make the last flag
+  // win, and `--icon --shot x.png` would silently render the game frame instead
+  // of the icon.
+  //
+  // There is no default view any more: the SDL build does not play, so a run
+  // with no mode and no --shot is a mistake and is reported as one.
+  hf_mode chosen = HF_MODE_SHOT;
   int explicit_modes = 0;
 
   for (int i = 1; i < argc; i++) {

@@ -36,7 +36,6 @@ float    hf_rng_spread(hf_rng *r, float amount);
 
 // ── run modes ────────────────────────────────────────────────────────────────
 typedef enum {
-  HF_MODE_PLAY,          // the run, in a real window, in real time
   HF_MODE_SHOT,          // headless: simulate N seconds of the run, write one PNG
   HF_MODE_SELFTEST,      // invariants, exit non-zero on failure
   HF_MODE_BENCH,         // tick cost under a synthetic load

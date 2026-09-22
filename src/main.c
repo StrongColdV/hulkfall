@@ -106,8 +106,19 @@ static void stage_strike(hf_battle *b, SDL_Renderer *ren, const char *scene) {
   b->bot = bot;
 }
 
+// The SDL build does not play any more. Godot is the game; what is left on this
+// side is the headless frame the C-side checks compare, and the harness they
+// run in. So there is no window, and a shot path is the only way in.
 static int run_battle(const hf_args *a) {
-  const bool headless = (a->shot_path != NULL) && !a->live;
+  if (a->shot_path == NULL) {
+    fprintf(stderr, "hulkfall: this build does not play; pass --shot PATH\n");
+    return 2;
+  }
+  if (a->live) {
+    fprintf(stderr, "hulkfall: --live went with the SDL window; run the Godot build for a window\n");
+    return 2;
+  }
+  const bool headless = true;
   hf_gfx g;
   if (!hf_gfx_init(&g, "hulkfall", a->width, a->height, headless)) return 1;
   hf_gfx_post_init(&g);
@@ -124,8 +135,9 @@ static int run_battle(const hf_args *a) {
     return 1;
   }
   hf_render_set_fps(0.0f);
-  // A live window leaves the card choice to the player; a headless run resolves
-  // it from its own stream so the same seed still produces the same build.
+  // No live window exists to leave the card choice to the player, so a run
+  // resolves it from its own stream and the same seed still produces the same
+  // build.
   b.interactive = !headless;
   b.persist_meta = !headless;
   hf_snd_init(a->audio || (!a->mute && !headless));
@@ -233,125 +245,8 @@ static int run_battle(const hf_args *a) {
     hf_gfx_free(&g);
     return ok ? 0 : 1;
   }
-
-  bool running = true;
-  double prev = hf_now();
-  double acc = 0.0, fps_accum = 0.0;
-  int fps_frames = 0;
-  float fps = 0.0f;
-  uint64_t earned = 0;
-  bool restart = false;
-
-  while (running) {
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-      switch (e.type) {
-        case SDL_EVENT_QUIT:
-          running = false;
-          break;
-        case SDL_EVENT_KEY_DOWN:
-          if (e.key.key == SDLK_ESCAPE) running = false;
-          // The card screen is the only thing in the run that takes input
-          // besides flying, so the number keys only mean anything there.
-          if (b.choosing) {
-            if (e.key.key == SDLK_1 || e.key.key == SDLK_KP_1) hf_battle_choose(&b, 0);
-            else if (e.key.key == SDLK_2 || e.key.key == SDLK_KP_2) hf_battle_choose(&b, 1);
-            else if (e.key.key == SDLK_3 || e.key.key == SDLK_KP_3) hf_battle_choose(&b, 2);
-          }
-          // Once the run is over the same keys mean something else entirely.
-          if (b.outcome != HF_RUN_ACTIVE) {
-            if (e.key.key == SDLK_R) restart = true;
-          }
-          break;
-        case SDL_EVENT_WINDOW_RESIZED:
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-          g.w = e.window.data1;
-          g.h = e.window.data2;
-          break;
-        default:
-          break;
-      }
-    }
-
-    // Real input. WASD strafes in world axes and the mouse points the nose:
-    // the guns are bolted to a hull the player is flying, so aiming and flying
-    // are the same act.
-    {
-      float mx = 0.0f, my = 0.0f;
-      SDL_GetMouseState(&mx, &my);
-      b.aim_x = b.cam_x + (mx - (float)g.w * 0.5f) / b.zoom;
-      b.aim_y = b.cam_y + (my - (float)g.h * 0.5f) / b.zoom;
-      b.aim_valid = true;
-    }
-    // A person at the controls outranks the scripted pilot.
-    const bool *keys = SDL_GetKeyboardState(NULL);
-    const float ix = (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT] ? 1.0f : 0.0f) -
-                     (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT] ? 1.0f : 0.0f);
-    const float iy = (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN] ? 1.0f : 0.0f) -
-                     (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP] ? 1.0f : 0.0f);
-    // When nobody is touching the keys the scripted pilot takes over, so a
-    // windowed run with --bot is still the reproducible one.
-    if (ix != 0.0f || iy != 0.0f) {
-      b.in_x = ix;
-      b.in_y = iy;
-      b.bot = "manual";
-    } else {
-      b.bot = a->bot;
-    }
-
-    const double now = hf_now();
-    double frame = now - prev;
-    prev = now;
-    if (frame > 0.25) frame = 0.25;
-    acc += frame;
-    int steps = 0;
-    while (acc >= (double)HF_TICK_DT && steps < 8) {
-      hf_battle_tick(&b, g.ren, HF_TICK_DT);
-      acc -= (double)HF_TICK_DT;
-      steps++;
-    }
-
-    fps_accum += frame;
-    fps_frames++;
-    if (fps_accum >= 0.25) {
-      fps = (float)((double)fps_frames / fps_accum);
-      fps_accum = 0.0;
-      fps_frames = 0;
-    }
-    hf_render_set_fps(fps);
-
-    // The record is written the moment the run ends, not when the player
-    // presses a key: a run that is closed with the window must still count.
-    if (b.outcome != HF_RUN_ACTIVE && !b.outcome_banked) earned = hf_battle_bank_run(&b, &meta);
-
-    hf_render_battle(&g, &b, &meta, earned);
-
-    if (restart) {
-      restart = false;
-      earned = 0;
-      hf_battle_free(&b, g.ren);
-      // A new seed, derived from the old one so a sequence of runs is still
-      // reproducible from its first.
-      if (!hf_battle_init(&b, g.ren, a->seed + meta.runs, a->bot, &meta)) {
-        fprintf(stderr, "hulkfall: could not start another run\n");
-        running = false;
-        break;
-      }
-      b.interactive = true;
-    }
-  }
-
-  hf_battle_free(&b, g.ren);
-  hf_snd_shutdown();
-  hf_gfx_free(&g);
-  return 0;
 }
 
-// ── hangar: the screen between runs ──────────────────────────────────────────
-//
-// Where the scrap a run earned turns into the next run's chances. Every
-// purchase is written to disk immediately: a player who buys something and
-// closes the window must still own it.
 
 static int s_failures = 0;
 
@@ -419,9 +314,12 @@ static void test_args(void) {
     check(!hf_args_parse(&a, 3, argv), "args: an absurd --size is refused");
   }
   {
+    // No flags used to mean "play". There is no play left, so a bare invocation
+    // is now a request for a shot with nowhere to write it, and the parser
+    // refuses it instead of starting something that cannot start.
     char *argv[] = {"hulkfall", NULL};
     hf_args a;
-    check(hf_args_parse(&a, 1, argv) && a.mode == HF_MODE_PLAY, "args: no flags means play");
+    check(!hf_args_parse(&a, 1, argv), "args: no flags is refused, not played");
   }
 }
 
@@ -4114,7 +4012,6 @@ int main(int argc, char **argv) {
 
   switch (a.mode) {
     case HF_MODE_SHOT:
-    case HF_MODE_PLAY:
       return run_battle(&a);
     case HF_MODE_SELFTEST:
       return run_selftest();
