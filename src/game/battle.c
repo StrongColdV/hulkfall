@@ -623,7 +623,13 @@ static void spill_chunks(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, const h
     const float cx = ship->x + ch->local_x * cosf(ship->rot) - ch->local_y * sinf(ship->rot);
     const float cy = ship->y + ch->local_x * sinf(ship->rot) + ch->local_y * cosf(ship->rot);
 
-    if (worth_a_body && !is_player) {
+    // Whether a piece is worth a body of its own is decided by its size and how
+    // close the player is to it, not by whose hull it came off. It used to be
+    // gated on !is_player as well, and nothing said why — the effect was that an
+    // enemy shed tumbling sections while the player's own ship, including in the
+    // second it comes apart, shed only smoke. That is the one destruction in the
+    // game the player is certainly looking at.
+    if (worth_a_body) {
       if (hf_debris_spawn_chunk(&b->debris, ren, &b->fx, ship, ch, dirx, diry, &b->rng)) {
         b->chunks_detached++;
         hf_snd_play_at(HF_SND_SECTION_TORN, cx, cy, b->player.x, b->player.y);
