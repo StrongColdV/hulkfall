@@ -71,7 +71,35 @@ static void sprites_begin_frame(hf_bridge *br) {
 // A hull's artwork only exists as an SDL texture, because that is what the
 // baking draws into, so getting the pixels out means pointing the renderer at
 // it and asking. This happens on damage, not per frame.
+// A sprite that was made from a surface already has its pixels, and they are
+// read from there.
+//
+// Reading them back off the texture instead is what the drawn hulls were doing,
+// and a texture created by SDL_CreateTextureFromSurface is not a render target
+// the way a baked hull's is: what comes back is noise. Every enemy in the first
+// level shimmered, and the player's own ship — baked, and read the old way —
+// was fine, which is exactly the shape of a bug that only shows up on the new
+// path.
+static bool surface_read_rgba(const hf_sprite *spr, uint8_t *out) {
+  const SDL_Surface *surf = spr->src;
+  const SDL_PixelFormatDetails *f = SDL_GetPixelFormatDetails(surf->format);
+  if (!f || f->bytes_per_pixel != 4) return false;
+  for (int y = 0; y < spr->h; y++) {
+    const uint8_t *src = (const uint8_t *)surf->pixels + (size_t)y * surf->pitch;
+    uint8_t *dst = out + (size_t)y * spr->w * 4;
+    for (int x = 0; x < spr->w; x++) {
+      const uint32_t p = ((const uint32_t *)src)[x];
+      dst[x * 4 + 0] = channel(p, f->Rmask, f->Rshift, f->Rbits);
+      dst[x * 4 + 1] = channel(p, f->Gmask, f->Gshift, f->Gbits);
+      dst[x * 4 + 2] = channel(p, f->Bmask, f->Bshift, f->Bbits);
+      dst[x * 4 + 3] = channel(p, f->Amask, f->Ashift, f->Abits);
+    }
+  }
+  return true;
+}
+
 static bool sprite_read_rgba(hf_bridge *br, const hf_sprite *spr, uint8_t *out) {
+  if (spr->src) return surface_read_rgba(spr, out);
   SDL_Renderer *ren = br->gfx.ren;
   SDL_Texture *prev = SDL_GetRenderTarget(ren);
   if (!SDL_SetRenderTarget(ren, spr->tex)) {

@@ -153,6 +153,14 @@ void hf_bar(SDL_Renderer *ren, SDL_FRect r, float frac, SDL_FColor fill, SDL_FCo
 typedef struct {
   SDL_Texture *tex;
   int w, h;
+  // The surface this sprite was made from, when it was made from one, and not
+  // owned — the caller keeps it alive exactly as it did before. hf_png_load and
+  // the debris cutter both hand in pixels that already exist, and reading those
+  // back out of the texture afterwards is both unnecessary and, for a texture
+  // that was created from a surface rather than rendered into, wrong: the
+  // readback returns noise, and a hull covered in noise is what the drawn
+  // enemies looked like.
+  SDL_Surface *src;
 } hf_sprite;
 
 hf_sprite *hf_sprite_new(SDL_Renderer *ren, int w, int h);

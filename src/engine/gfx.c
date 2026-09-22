@@ -346,6 +346,7 @@ hf_sprite *hf_sprite_from_surface(SDL_Renderer *ren, SDL_Surface *surf) {
   SDL_SetTextureScaleMode(s->tex, SDL_SCALEMODE_LINEAR);
   s->w = surf->w;
   s->h = surf->h;
+  s->src = surf; // borrowed, not owned: see the note on the field
   return s;
 }
 
