@@ -443,25 +443,51 @@ int main(int argc, char **argv) {
       const char *bot;
       float seconds;
     } tries[] = {
-        {15, "swarm", 260.0f}, // first fuse at 208.8 s, and it finishes at 209.9 s
-        {16, "swarm", 260.0f},
-        {19, "duel", 260.0f},
+        // Longer than they need to be, and more of them than were needed when
+        // this was written. A hull can be destroyed by something else part way
+        // through its fuse — one stopped at 0.261 — and the search is for a
+        // fuse that finished, so it wants runs with several episodes in them
+        // rather than the shortest run that shows one.
+        {15, "swarm", 420.0f},
+        {16, "swarm", 420.0f},
+        {19, "duel", 420.0f},
+        {23, "swarm", 420.0f},
+        {11, "duel", 420.0f},
     };
     const int n_tries = (int)(sizeof tries / sizeof tries[0]);
-    fuse_stats st;
-    int found = 0, tried = 0;
-    for (int k = 0; k < n_tries && !found; k++) {
+    fuse_stats st, best;
+    memset(&best, 0, sizeof best);
+    best.min_fuse = 2.0f;
+    int found = 0, tried = 0, completed = 0, best_k = 0;
+    // Keeps looking until it finds a fuse that burned all the way down.
+    //
+    // The first version stopped at the first run that saw a fuse at all, and
+    // that is not the same thing: a hull can be destroyed by something else
+    // before its fuse finishes — measured, one stopped at 0.261 — and the run
+    // then fails a check about burning down without anything being wrong. The
+    // search wants the state it tests, not merely a glimpse of it, so it keeps
+    // the run that got furthest and carries on.
+    for (int k = 0; k < n_tries && !completed; k++) {
       tried++;
-      if (!fuse_run(tries[k].seed, tries[k].bot, tries[k].seconds, &st, f32, i32)) {
-        fuse_bad += st.bad + st.mismatched;
+      fuse_stats cur;
+      if (!fuse_run(tries[k].seed, tries[k].bot, tries[k].seconds, &cur, f32, i32)) {
+        fuse_bad += cur.bad + cur.mismatched;
         printf("  fuse          seed %llu %s: no hull reached its fuse in %.0fs\n", (unsigned long long)tries[k].seed,
                tries[k].bot, tries[k].seconds);
         continue;
       }
-      found = 1;
+      if (!found || cur.min_fuse < best.min_fuse) {
+        best = cur;
+        best_k = k;
+        found = 1;
+      }
+      if (cur.min_fuse <= 0.10f) completed = 1;
+    }
+    st = best;
+    if (found) {
       fuse_bad += st.bad + st.mismatched;
       printf("  fuse          seed %llu %s: first at %.1fs, %s, %d episode(s), %d lit ticks\n",
-             (unsigned long long)tries[k].seed, tries[k].bot, (double)st.first_tick / HF_TICK_HZ,
+             (unsigned long long)tries[best_k].seed, tries[best_k].bot, (double)st.first_tick / HF_TICK_HZ,
              st.first_size == HF_SIZE_DESTROYER  ? "destroyer"
              : st.first_size == HF_SIZE_CRUISER ? "cruiser"
              : st.first_size == HF_SIZE_CAPITAL ? "capital"
