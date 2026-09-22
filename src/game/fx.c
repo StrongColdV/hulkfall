@@ -283,16 +283,39 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   // event at two sizes.
   const float r = radius < 4.0f ? 4.0f : radius;
 
+  // How long the two light layers last, and how far they reach, both taken
+  // from the blast's own radius rather than from `strength`.
+  //
+  // `strength` used to carry this, and it could not: it is an integer that
+  // counts how many of each particle to throw, so the difference between a
+  // module going off and an eighty-metre hull going off was 0.02 s of life per
+  // point and nothing else. The radius already knows how big the thing was, and
+  // it is continuous.
+  //
+  // Measured against the reference (docs/reference.md §3): a capital ship dying
+  // there fills 72% of the frame with a fireball whose core is a warm white,
+  // holds it for about three quarters of a second and takes another second and
+  // a half to contract to an ember. The numbers below reach that for a hull
+  // around a hundred units long and leave a small blast — a shell, a module —
+  // as quick as it was, because at r = 5 they come out at 0.15 s and 0.44 s.
+  const float core_life = 0.10f + 0.005f * r;
+  const float fire_life = 0.34f + 0.011f * r;
+
   // 1. The core. Very short, very bright, and it does not move: this is the
   //    frame of the detonation itself.
+  //
+  //    It grows at a rate set by the radius too, which is the other half of
+  //    "an explosion has a size": a fixed growth rate makes every blast in the
+  //    game expand at the same speed and only start from a different place, so
+  //    a hull going up looked like a shell going off, filmed closer.
   {
     hf_fx *f = claim(p);
     f->x = x;
     f->y = y;
     f->vx = f->vy = 0.0f;
-    f->life_max = f->life = 0.09f + 0.02f * (float)strength;
+    f->life_max = f->life = core_life;
     f->size = r * 0.75f;
-    f->growth = 4.2f;
+    f->growth = r * 0.9f;
     f->drag = 0.0f;
     f->kind = HF_FX_FLASH;
     f->color = hf_rgba(255, 244, 214, 245);
@@ -301,17 +324,58 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   // 2. The fireball behind the flash: bigger, warmer, slower to fade. Without
   //    it the light is gone in a tenth of a second and the explosion appears
   //    to have no size at all.
+  //
+  //    It is the layer that has to outlast the flash by a wide margin, because
+  //    it is the one the player is still looking at a second later, and it is
+  //    the one that decides whether the site of the explosion reads as hot.
+  //
+  //    More than one of them, and this is the part that took looking at the
+  //    reference to get right. A single expanding disc is a smooth circle, and
+  //    a smooth circle is the one shape a fireball never is: the reference's is
+  //    a lumpy, lobed, filamentary thing with holes in it, because what is
+  //    burning is a hull that came apart and not a point. Three puffs at
+  //    different offsets, sizes and rates, each drawn on top of the others, is
+  //    the cheapest honest way to say that — the outline stops being a circle
+  //    as soon as no two of them share a centre.
   {
-    hf_fx *f = claim(p);
-    f->x = x;
-    f->y = y;
-    f->vx = f->vy = 0.0f;
-    f->life_max = f->life = 0.26f + 0.06f * (float)strength;
-    f->size = r * 0.5f;
-    f->growth = 2.5f;
-    f->drag = 0.0f;
-    f->kind = HF_FX_FLASH;
-    f->color = hf_rgba(255, 176, 92, 190);
+    const int lobes = r >= 40.0f ? 3 : 1;
+    for (int i = 0; i < lobes; i++) {
+      hf_fx *f = claim(p);
+      // The first sits at the centre so the fireball never drifts off the ship
+      // it came from; the rest are thrown around inside its own radius.
+      const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
+      const float d = i == 0 ? 0.0f : r * hf_rng_range(rng, 0.18f, 0.55f);
+      f->x = x + cosf(a) * d;
+      f->y = y + sinf(a) * d;
+      f->vx = f->vy = 0.0f;
+      f->life_max = f->life = fire_life * (i == 0 ? 1.0f : hf_rng_range(rng, 0.72f, 1.05f));
+      f->size = r * (i == 0 ? 0.5f : hf_rng_range(rng, 0.30f, 0.52f));
+      f->growth = r * (i == 0 ? 0.7f : hf_rng_range(rng, 0.45f, 0.75f));
+      f->drag = 0.0f;
+      f->kind = HF_FX_FLASH;
+      f->color = hf_rgba(255, hf_rng_int(rng, 158, 196), hf_rng_int(rng, 70, 108), 190);
+    }
+  }
+
+  // 2b. And a third, dimmer and much longer still: the ember of the fireball.
+  //     The reference's blast is still visibly glowing two seconds after it
+  //     went off, contracting rather than merely fading, and two light layers
+  //     that both die inside half a second leave nothing to contract.
+  if (r >= 24.0f) {
+    for (int i = 0; i < 2; i++) {
+      hf_fx *f = claim(p);
+      const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
+      const float d = i == 0 ? 0.0f : r * hf_rng_range(rng, 0.20f, 0.60f);
+      f->x = x + cosf(a) * d;
+      f->y = y + sinf(a) * d;
+      f->vx = f->vy = 0.0f;
+      f->life_max = f->life = fire_life * hf_rng_range(rng, 1.35f, 1.60f);
+      f->size = r * 0.70f;
+      f->growth = r * hf_rng_range(rng, 0.18f, 0.30f);
+      f->drag = 0.0f;
+      f->kind = HF_FX_FLASH;
+      f->color = hf_rgba(255, hf_rng_int(rng, 112, 140), 54, 150);
+    }
   }
 
   // 3. The front, thrown outward from the blast's own edge: this is what gives
@@ -369,6 +433,30 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   //    that is still there when the first has moved on.
   hf_fx_smoke_long(p, rng, x, y, strength * 2, r * 0.9f, r * 0.34f, 1.6f);
   hf_fx_smoke_long(p, rng, x, y, strength * 1, r * 0.35f, r * 0.5f, 2.1f);
+
+  // 7. The lens star, on a blast big enough to earn one.
+  //
+  //    One per explosion and not one per lobe. The fireball above is three
+  //    puffs, and a flare drawn from each of them is a pile of bars rather than
+  //    a star — which is what the first attempt at this looked like. It is also
+  //    why this is a particle with its own life rather than a branch inside the
+  //    flash's drawing code: there is exactly one camera, so there is exactly
+  //    one flare, and it has to be able to outlive the flash it belongs to.
+  if (r >= HF_FX_FLARE_MIN) {
+    hf_fx *f = claim(p);
+    f->x = x;
+    f->y = y;
+    f->vx = f->vy = 0.0f;
+    f->life_max = f->life = fire_life * 0.85f;
+    // Smaller than the fireball it sits in and slower to grow, because the
+    // renderers multiply this by three to get the streak's half length: a flare
+    // sized like a fireball is a streak wider than the screen.
+    f->size = r * 0.35f;
+    f->growth = r * 0.10f;
+    f->drag = 0.0f;
+    f->kind = HF_FX_FLARE;
+    f->color = hf_rgba(255, 240, 214, 235);
+  }
 }
 
 void hf_fx_tick(hf_fx_pool *p, float dt) {

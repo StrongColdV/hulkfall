@@ -137,6 +137,7 @@ typedef enum {
   HF_M_STOP,
   HF_M_STEP,
   HF_M_STAGE_STYLES,
+  HF_M_STAGE_BLAST,
   HF_M_RUNNING,
   HF_M_TIME,
   HF_M_OUTCOME,
@@ -197,6 +198,8 @@ static const hf_method_def METHODS[] = {
     {"stop", HF_M_STOP, HF_V_VOID, 0, {HF_V_VOID}, {NULL}},
     {"step", HF_M_STEP, HF_V_VOID, 1, {HF_V_FLOAT}, {"dt"}},
     {"stage_weapon_styles", HF_M_STAGE_STYLES, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
+    {"stage_blast", HF_M_STAGE_BLAST, HF_V_INT, 3, {HF_V_FLOAT, HF_V_INT, HF_V_FLOAT},
+     {"radius", "strength", "age"}},
     {"is_running", HF_M_RUNNING, HF_V_BOOL, 0, {HF_V_VOID}, {NULL}},
     {"time", HF_M_TIME, HF_V_FLOAT, 0, {HF_V_VOID}, {NULL}},
     {"outcome", HF_M_OUTCOME, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
@@ -310,6 +313,11 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
     case HF_M_STAGE_STYLES:
       r->kind = HF_V_INT;
       r->i = s->started ? hf_bridge_stage_weapon_styles(&s->br) : 0;
+      return;
+
+    case HF_M_STAGE_BLAST:
+      r->kind = HF_V_INT;
+      r->i = s->started ? hf_bridge_stage_blast(&s->br, (float)a[0].f, (int)a[1].i, (float)a[2].f) : 0;
       return;
 
     case HF_M_STEP:

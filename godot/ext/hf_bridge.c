@@ -203,6 +203,11 @@ int hf_bridge_stage_weapon_styles(hf_bridge *br) {
   return hf_battle_stage_weapon_styles(&br->battle);
 }
 
+int hf_bridge_stage_blast(hf_bridge *br, float radius, int strength, float age) {
+  if (!br->running) return 0;
+  return hf_battle_stage_blast(&br->battle, radius, strength, age);
+}
+
 // ── snapshot ─────────────────────────────────────────────────────────────────
 
 typedef struct {

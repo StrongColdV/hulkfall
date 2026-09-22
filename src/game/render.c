@@ -566,6 +566,48 @@ void hf_render_frame(hf_gfx *g, const hf_world *w) {
 // size ladder within one faction, each labelled with what the grid contains.
 // Particles are drawn as light: sparks and embers additively, smoke with
 // normal alpha so it can actually darken what is behind it.
+// A star flare: one long horizontal streak, one shorter vertical spike, and a
+// soft halo, all through the centre of a bright thing.
+//
+// This is not a light in the scene, it is the camera failing to render one, and
+// it is the single most recognisable part of the reference's explosions — read
+// as a sequence of sixteen frames, the fireball grows and fades but the
+// horizontal streak is there from the first bright frame and reaches nearly the
+// full width of the frame. Without it an explosion here is a round orange ball,
+// which is what ours was.
+//
+// Drawn as stacked one-pixel lines rather than as a stretched quad, because
+// hf_line is the only line primitive the software renderer has and a stack of
+// them, each dimmer than the last, gives the soft edge a rectangle would not.
+// `half` is the half-thickness in pixels and `len` the half-length.
+static void streak(SDL_Renderer *ren, float cx, float cy, float dx, float dy, float len, int half, SDL_FColor c) {
+  for (int k = -half; k <= half; k++) {
+    // Squared falloff outward, so the streak has a bright centre line and the
+    // edges of the band fade instead of stopping.
+    const float t = 1.0f - (float)(k < 0 ? -k : k) / (float)(half + 1);
+    const float w = t * t;
+    if (w < 0.02f) continue;
+    const float ox = -dy * (float)k, oy = dx * (float)k;
+    hf_line(ren, cx + ox - dx * len, cy + oy - dy * len, cx + ox + dx * len, cy + oy + dy * len,
+            hf_with_alpha(c, c.a * w));
+  }
+}
+
+static void flash_flare(SDL_Renderer *ren, float sx, float sy, float r, float a) {
+  // Grows with the flash but with a floor, so the flare appears as the
+  // explosion does rather than switching on at a threshold.
+  const float len = r * 2.6f;
+  // The flash's own brightness falls as t squared, which is right for a puff of
+  // light and too fast for the flare: measured at the staged peak, a squared
+  // fade had the streak down to 5% by the time the fireball was at its best,
+  // which is the opposite of the reference, where the streak is strongest while
+  // the fireball is widest. The square root stretches it back out.
+  const float alpha = sqrtf(a) * 0.62f;
+  if (alpha < 0.02f) return;
+  streak(ren, sx, sy, 1.0f, 0.0f, len, (int)(r * 0.10f) + 1, hf_rgba(255, 238, 208, alpha));
+  streak(ren, sx, sy, 0.0f, 1.0f, len * 0.42f, (int)(r * 0.07f) + 1, hf_rgba(255, 244, 222, alpha * 0.8f));
+}
+
 static void draw_fx(hf_gfx *g, const hf_fx_pool *p, const hf_view *v) {
   SDL_Renderer *ren = g->ren;
   const float z = v->zoom;
@@ -601,8 +643,24 @@ static void draw_fx(hf_gfx *g, const hf_fx_pool *p, const hf_view *v) {
         hf_line(ren, sx, sy, sx - nx * len, sy - ny * len, hf_with_alpha(f->color, f->color.a * a));
         break;
       }
-      case HF_FX_FLASH:
-        hf_blob(ren, sx, sy, f->size * z, hf_with_alpha(f->color, f->color.a * a), hf_rgba(255, 120, 40, 0), 20);
+      case HF_FX_FLASH: {
+        const float rr = f->size * z;
+        const float aa = f->color.a * a;
+        hf_blob(ren, sx, sy, rr, hf_with_alpha(f->color, aa), hf_rgba(255, 120, 40, 0), 20);
+        // A white core sitting inside the coloured body. Without it the middle
+        // of a fireball is the same orange as its edge, and the reference's is
+        // a warm white — it is the one part of the explosion that is hot rather
+        // than merely bright, and it is most of what makes the thing read as a
+        // detonation instead of a lamp.
+        if (rr > 6.0f) hf_blob(ren, sx, sy, rr * 0.42f, hf_rgba(255, 250, 236, aa), hf_rgba(255, 210, 150, 0), 14);
+        break;
+      }
+      case HF_FX_FLARE:
+        // The camera failing to render a bright thing, not a bright thing: one
+        // per explosion, at the centre, with its own life so it can outlast the
+        // flash it belongs to. Drawn through the same streak helper the flash
+        // used to call, which is why the helper is still here.
+        flash_flare(ren, sx, sy, f->size * z, sqrtf(t));
         break;
       case HF_FX_ICHOR:
         // The glowing kind: a wound on something that was still alive.

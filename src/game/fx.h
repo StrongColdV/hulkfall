@@ -12,6 +12,17 @@
 
 #define HF_FX_MAX 4096
 
+// How large a flash has to be, in world units, before it gets the camera's star
+// flare: a long horizontal streak and a shorter vertical spike.
+//
+// The flare is not part of the explosion — it is the lens failing to render one
+// — and putting it on every flash would put it on every muzzle. The size of the
+// explosion is the right test and the size of the image on screen is not: the
+// threshold is a statement about what happened, so zooming the camera in should
+// not turn a rifle shot into a star. A capital hull going up crosses this with
+// room to spare; a shell going off is an order of magnitude below it.
+#define HF_FX_FLARE_MIN 60.0f
+
 typedef enum {
   HF_FX_SPARK = 0, // fast, bright, short — weapon impacts on metal
   HF_FX_SMOKE,     // slow, dark, expanding — wreckage and fires
@@ -19,6 +30,7 @@ typedef enum {
   HF_FX_FLASH,     // one bright puff, no motion — an explosion core
   HF_FX_BLOOD,     // heavy, dark, wet — what comes out of a living ship
   HF_FX_ICHOR,     // the glowing kind, for the parts that were still alive
+  HF_FX_FLARE,     // the lens star of an explosion: light the camera invented
 } hf_fx_kind;
 
 typedef struct {

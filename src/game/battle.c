@@ -697,7 +697,24 @@ static bool is_point_defence(uint8_t id) {
 // on its own, because those two look identical from the outside and should.
 static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) {
   const bool living = ship->design && ship->design->material == HF_MAT_FLESH;
-  const float blast = is_player ? 60.0f : 26.0f + ship->design->length * 0.18f;
+  // How big the explosion is, as a fraction of a capital's.
+  //
+  // The old figure was linear in the hull's length, 26 + 0.18 * length, so a
+  // fighter's death was 32 units across and a capital's 58 — under two to one,
+  // when the hulls themselves run five to one (34 units to 180, see SIZES in
+  // ship.c). Every death in the game therefore looked like the same event at
+  // slightly different sizes, which is the thing the reference does not do: a
+  // capital going up there fills the frame and a fighter going up is a puff.
+  //
+  // Squared, so the difference is visible without a fighter's death becoming an
+  // event: 25 units for a fighter, 150 for a capital. The reference's own
+  // fireball reaches 72% of the frame width, and ours deliberately does not —
+  // hulkfall puts several times as many ships on the field at several times the
+  // speed, and a frame-wide flash on each of them is a white screen. See
+  // docs/reference.md §3 for the measurement and this paragraph for the
+  // disagreement with it.
+  const float t = ship->design ? ship->design->length / 180.0f : 0.5f;
+  const float blast = is_player ? 180.0f : 18.0f + 172.0f * t * t;
   hf_fx_blast(&b->fx, &b->rng, ship->x, ship->y, blast, is_player ? 4 : 2);
   if (living) {
     // A corpse rather than a fireball: a great burst of blood and tissue
@@ -2457,4 +2474,38 @@ int hf_battle_stage_weapon_styles(hf_battle *b) {
     placed++;
   }
   return placed;
+}
+
+// One explosion, placed and then aged to a chosen moment, for a screenshot.
+//
+// An explosion is a thing that happens over two seconds and a screenshot is one
+// frame of it. Taking that frame by playing until a capital ship happens to die
+// puts the picture at the mercy of the bot and the seed — the frame that gets
+// captured is the one the run reached, not the one the effect has to be judged
+// at — and the peak of a fireball is a fifth of a second wide. So the blast is
+// placed at a known point and the particle pool is then stepped forward by
+// exactly the age asked for, which makes `--blast 0.4` the same frame every
+// time, on both renderers.
+//
+// It lives in the game layer for the same reason the weapon-style parade does:
+// the two renderers have to be able to stage the same thing, and the only way
+// to be sure they do is for the simulation to build it.
+int hf_battle_stage_blast(hf_battle *b, float radius, int strength, float age) {
+  b->spawn_enabled = false;
+  hf_fx_init(&b->fx);
+
+  // Just ahead of the ship rather than on top of it, so the fireball is not
+  // hidden behind the hull it is meant to be bigger than.
+  hf_fx_blast(&b->fx, &b->rng, b->player.x + 150.0f, b->player.y - 60.0f, radius, strength);
+
+  // Stepped at the simulation's own rate rather than in one jump, because drag
+  // and growth are applied per tick and a single large dt would not be the same
+  // explosion the game produces.
+  const float dt = HF_TICK_DT;
+  int steps = (int)(age / dt + 0.5f);
+  if (steps < 0) steps = 0;
+  if (steps > HF_TICK_HZ * 6) steps = HF_TICK_HZ * 6;
+  for (int i = 0; i < steps; i++) hf_fx_tick(&b->fx, dt);
+
+  return b->fx.live;
 }

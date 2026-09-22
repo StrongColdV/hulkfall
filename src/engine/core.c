@@ -205,6 +205,16 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
       a->show_shock = true;
     } else if (strcmp(arg, "--styles") == 0) {
       a->style_parade = true;
+    } else if (strcmp(arg, "--blast") == 0) {
+      // Optional age, like --bloom: bare --blast stages the peak of a large
+      // explosion, and a number picks the moment. A second number sets the
+      // radius, so the same staged frame can be taken at the size of a shell
+      // and at the size of a battleship.
+      a->blast_radius = 190.0f;
+      a->blast_strength = 3;
+      a->blast_age = 0.45f;
+      if (i + 1 < argc && argv[i + 1][0] != '-') a->blast_age = strtof(argv[++i], NULL);
+      if (i + 1 < argc && argv[i + 1][0] != '-') a->blast_radius = strtof(argv[++i], NULL);
     } else if (strcmp(arg, "--strike") == 0) {
       // Optional value, like --bloom: bare --strike stages the launch scene, and
       // the named ones are the other two moments the feature exists to produce.

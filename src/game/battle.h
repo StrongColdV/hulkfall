@@ -291,6 +291,11 @@ void hf_battle_free(hf_battle *b, SDL_Renderer *ren);
 // the C shot path and, through the bridge, by the Godot build — the comparison
 // only means something if both are drawing the same rounds in the same places.
 int hf_battle_stage_weapon_styles(hf_battle *b);
+
+// One explosion, placed and aged to a chosen moment, for a screenshot. See the
+// definition for why a peak that lasts a fifth of a second cannot be caught by
+// playing until it happens.
+int hf_battle_stage_blast(hf_battle *b, float radius, int strength, float age);
 void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt);
 
 // Spawns one enemy of a chosen design on a ring around the player.

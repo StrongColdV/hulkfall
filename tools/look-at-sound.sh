@@ -29,27 +29,48 @@
 # Needs ffmpeg and ffprobe.
 set -u
 
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
 # ffprobe prints 0.150000 and printf under a comma-decimal locale refuses it.
 # The tool is numeric output end to end, so it runs in the C locale.
 LC_ALL=C
 export LC_ALL
 
 if [ $# -lt 1 ]; then
-  echo "usage: $0 FILE_OR_DIR [outdir]" >&2
+  echo "usage: $0 FILE_OR_DIR [FILE...] [--out DIR]" >&2
   exit 64
 fi
 
-src=$1
-out=${2:-/home/omarchy/Work/.tmp/sound}
+# Files first, output directory named. The old form was `FILE [outdir]`, which
+# reads the second file as the place to put the pictures and fails with
+# "cannot create directory explosion_big.wav: File exists" — a message about the
+# wrong thing entirely, from a tool whose whole job is comparing several files.
+out=""
+files=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --out) out=$2; shift 2 ;;
+    *) files="$files $1"; shift ;;
+  esac
+done
+src=$(printf '%s' "$files" | sed 's/^ *//')
+out=${out:-$ROOT/.tmp/sound}
 command -v ffmpeg >/dev/null || { echo "look-at-sound: ffmpeg is not installed" >&2; exit 2; }
 
 mkdir -p "$out"
 
-if [ -d "$src" ]; then
-  files=$(find "$src" -maxdepth 1 -type f \( -name '*.wav' -o -name '*.ogg' -o -name '*.mp3' -o -name '*.flac' \) | sort)
-else
-  files=$src
-fi
+# A directory argument expands to the audio files in it; anything else is taken
+# as a list of files.
+expanded=""
+for a in $src; do
+  if [ -d "$a" ]; then
+    found=$(find "$a" -maxdepth 1 -type f \( -name '*.wav' -o -name '*.ogg' -o -name '*.mp3' -o -name '*.flac' \) | sort)
+    expanded="$expanded $found"
+  else
+    expanded="$expanded $a"
+  fi
+done
+files=$expanded
 
 [ -n "$files" ] || { echo "look-at-sound: nothing to read in $src" >&2; exit 2; }
 

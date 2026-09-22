@@ -416,6 +416,10 @@ void hf_bridge_step(hf_bridge *br, float dt);
 // weapon look the table can produce, and returns how many were placed.
 int hf_bridge_stage_weapon_styles(hf_bridge *br);
 
+// One explosion, placed and aged to a chosen moment, for a screenshot. Mirrors
+// the C renderer's --blast so both builds can take the same frame.
+int hf_bridge_stage_blast(hf_bridge *br, float radius, int strength, float age);
+
 // The name and the cause of one sound, written into `out`. Returns the length,
 // or 0 for an id that does not exist.
 int hf_bridge_sound_name(int id, char *out, int cap);

@@ -290,6 +290,8 @@ const HF_SHIPF_PLAYER := 1
 # HF_FX
 const HF_FX_BLOOD := 4
 const HF_FX_EMBER := 2
+const HF_FX_FLARE := 6
+const HF_FX_FLARE_MIN := 60.0
 const HF_FX_FLASH := 3
 const HF_FX_ICHOR := 5
 const HF_FX_INT_STRIDE := 1

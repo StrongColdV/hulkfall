@@ -385,8 +385,31 @@ static int load_recordings(void) {
   static const char *FLESH[1] = {"impact_flesh.wav"};
   static const char *SHIELD[1] = {"shield_hit.wav"};
 
-  load_into(HF_SND_EXPLOSION_SMALL, dir, EXPL_SMALL, 3, 0.85f, 0.07f);
-  load_into(HF_SND_EXPLOSION_BIG, dir, EXPL_BIG, 1, 0.95f, 0.04f);
+  // The two explosion gains are set from a measurement rather than by ear, and
+  // the measurement said the old pair was backwards.
+  //
+  // Every file in the bank is peak-normalised to about -2 dBFS, so the peak
+  // says nothing about how loud a sound is; loudness over the attack is what
+  // the ear uses, and `tools/look-at-sound.sh` reports both. Measured over the
+  // first 250 ms, which is the part of an explosion anyone hears:
+  //
+  //     explosion_big      -13.5 dB RMS   (gain was 0.95)
+  //     explosion_small_a  -12.1
+  //     explosion_small_b  -11.8
+  //     explosion_small_c  -14.2          (gain was 0.85)
+  //
+  // The big explosion was *quieter than two of the three small ones*. Its crest
+  // factor is higher — a long tail of rumble drags the whole-file RMS down —
+  // and a 1.0 dB gain difference could not cover a 1.7 dB deficit, so a capital
+  // ship coming apart sounded like a fighter coming apart.
+  //
+  // Turning the small ones down rather than the big one up, because there is no
+  // headroom to turn anything up: everything here is already within 2 dB of full
+  // scale and a louder gain clips. These numbers put 4.7 dB between the biggest
+  // small explosion and the big one, which is the difference between two events
+  // and not two sizes of one.
+  load_into(HF_SND_EXPLOSION_SMALL, dir, EXPL_SMALL, 3, 0.45f, 0.07f);
+  load_into(HF_SND_EXPLOSION_BIG, dir, EXPL_BIG, 1, 1.05f, 0.04f);
   load_into(HF_SND_IMPACT, dir, IMPACT, 1, 0.70f, 0.10f);
   load_into(HF_SND_IMPACT_FLESH, dir, FLESH, 1, 0.80f, 0.10f);
   load_into(HF_SND_SHIELD_HIT, dir, SHIELD, 1, 0.65f, 0.08f);

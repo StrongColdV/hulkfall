@@ -90,6 +90,13 @@ typedef struct {
   // can produce. Exists because the styles are otherwise only visible by
   // accident, a few at a time, in whatever a run happened to be doing.
   bool style_parade;
+  // Shot only: radius of a single staged explosion, or 0 for none. Paired with
+  // `blast_age`, which says how far into the explosion the frame is taken — the
+  // peak of a fireball is a fifth of a second wide and cannot be caught by
+  // playing until a capital ship happens to die.
+  float blast_radius;
+  float blast_age;
+  int blast_strength;
   // Glow strength, 0 for off. Off by default because it measured at more than
   // the entire rest of the frame under SDL_Renderer — see the README.
   float bloom;

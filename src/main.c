@@ -221,6 +221,11 @@ static int run_battle(const hf_args *a) {
       const int n = hf_battle_stage_weapon_styles(&b);
       printf("hulkfall: staged %d weapon looks\n", n);
     }
+    if (a->blast_radius > 0.0f) {
+      const int n = hf_battle_stage_blast(&b, a->blast_radius, a->blast_strength, a->blast_age);
+      printf("hulkfall: staged a %.0f-unit blast at %.2fs (%d particles)\n", (double)a->blast_radius,
+             (double)a->blast_age, n);
+    }
     hf_render_battle(&g, &b, &meta, earned);
     const bool ok = hf_gfx_screenshot(&g, a->shot_path);
     if (ok) {
