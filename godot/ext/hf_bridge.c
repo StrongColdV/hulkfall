@@ -174,6 +174,30 @@ void hf_bridge_step(hf_bridge *br, float dt) {
 // same reason the snapshot exists at all: two renderers comparing their output
 // have to be looking at the same thing, and the only way to guarantee that is
 // for one side to place it and the other to read it.
+// The name and the cause of one sound, for the screen that plays them one at a
+// time. Copied into the caller's buffer rather than returned as a pointer: the
+// caller is a GDExtension method that has to hand back a Godot String, and a
+// pointer into a static table is not something to be casual about across an ABI.
+int hf_bridge_sound_name(int id, char *out, int cap) {
+  if (!out || cap <= 0) return 0;
+  if (id < 0 || id >= HF_SND_COUNT) {
+    out[0] = '\0';
+    return 0;
+  }
+  snprintf(out, (size_t)cap, "%s", hf_snd_name((hf_snd_id)id));
+  return (int)strlen(out);
+}
+
+int hf_bridge_sound_cause(int id, char *out, int cap) {
+  if (!out || cap <= 0) return 0;
+  if (id < 0 || id >= HF_SND_COUNT) {
+    out[0] = '\0';
+    return 0;
+  }
+  snprintf(out, (size_t)cap, "%s", hf_snd_cause((hf_snd_id)id));
+  return (int)strlen(out);
+}
+
 int hf_bridge_stage_weapon_styles(hf_bridge *br) {
   if (!br->running) return 0;
   return hf_battle_stage_weapon_styles(&br->battle);

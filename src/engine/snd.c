@@ -409,6 +409,54 @@ void hf_snd_report(int *recorded, int *synth_only) {
   if (synth_only) *synth_only = syn;
 }
 
+// What each sound is called, and what makes it in the game.
+//
+// The enum identifiers were the only names these had, which was fine while the
+// only reader was the mixer. It stopped being fine the moment anyone wanted to
+// listen to them one at a time: a screen listing "sound 7" tells the player
+// nothing, and an agent asked to improve the bank cannot say which sounds it
+// changed. The pair is the name and the event, because both are needed — the
+// name to refer to it, the event to know what it is for.
+typedef struct {
+  const char *name;
+  const char *event;
+} hf_snd_blurb;
+
+static const hf_snd_blurb HF_SND_BLURBS[HF_SND_COUNT] = {
+    [HF_SND_SHOT_AUTOCANNON] = {"SHOT AUTOCANNON", "the default gun, every shot"},
+    [HF_SND_SHOT_RAILGUN] = {"SHOT RAILGUN", "a slug leaving a long barrel"},
+    [HF_SND_SHOT_MORTAR] = {"SHOT MORTAR", "a heavy round, lobbed"},
+    [HF_SND_SHOT_MISSILE] = {"SHOT MISSILE", "a launch, not a shot"},
+    [HF_SND_SHOT_PD] = {"SHOT POINT DEFENCE", "the fast, small gun"},
+    [HF_SND_SHOT_BEAM] = {"SHOT BEAM", "a beam starting up"},
+    [HF_SND_SHOT_FLAK] = {"SHOT FLAK", "a flak burst"},
+    [HF_SND_SHOT_PLASMA] = {"SHOT PLASMA", "a plasma bolt"},
+    [HF_SND_SHOT_ION] = {"SHOT ION", "an ion bolt"},
+    [HF_SND_SHOT_ARC] = {"SHOT ARC", "an arc, crackling"},
+    [HF_SND_SHOT_MINE] = {"SHOT MINE", "a mine laid, not fired"},
+    [HF_SND_SHOT_DRONE] = {"SHOT DRONE", "an escort's gun"},
+    [HF_SND_IMPACT] = {"IMPACT METAL", "a round landing on a hull"},
+    [HF_SND_IMPACT_FLESH] = {"IMPACT FLESH", "the same, on something alive"},
+    [HF_SND_SHIELD_HIT] = {"SHIELD HIT", "a round stopped by the bubble"},
+    [HF_SND_EXPLOSION_SMALL] = {"EXPLOSION SMALL", "a module going up"},
+    [HF_SND_EXPLOSION_BIG] = {"EXPLOSION BIG", "a hull going up"},
+    [HF_SND_SECTION_TORN] = {"SECTION TORN", "a large piece coming away"},
+    [HF_SND_PICKUP] = {"PICKUP", "salvage collected"},
+    [HF_SND_LEVEL_UP] = {"LEVEL UP", "the card screen opening"},
+    [HF_SND_UI_CLICK] = {"UI CLICK", "a menu answered"},
+    [HF_SND_BOSS_ARRIVE] = {"BOSS ARRIVE", "something large arriving"},
+};
+
+const char *hf_snd_name(hf_snd_id id) {
+  if (id < 0 || id >= HF_SND_COUNT) return "?";
+  return HF_SND_BLURBS[id].name ? HF_SND_BLURBS[id].name : "?";
+}
+
+const char *hf_snd_cause(hf_snd_id id) {
+  if (id < 0 || id >= HF_SND_COUNT) return "?";
+  return HF_SND_BLURBS[id].event ? HF_SND_BLURBS[id].event : "?";
+}
+
 bool hf_snd_has_fallback(hf_snd_id id) {
   if (id < 0 || id >= HF_SND_COUNT) return false;
   // A definition with no duration is an empty table row.

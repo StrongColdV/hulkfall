@@ -75,6 +75,11 @@ void hf_snd_probe_assets(int *files, long *frames, int *silent);
 // with no assets still hears something for every event.
 bool hf_snd_has_fallback(hf_snd_id id);
 
+// What a sound is called and what causes it, for anything that has to show one
+// to a person rather than play it in a fight.
+const char *hf_snd_name(hf_snd_id id);
+const char *hf_snd_cause(hf_snd_id id);
+
 // Renders samples without an audio device and returns the peak of the block.
 //
 // The mixer is the one part of this project whose output nobody can look at,

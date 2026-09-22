@@ -25,6 +25,10 @@ const RED := Color(0.91, 0.28, 0.22)
 
 var battle: HulkfallBattle
 var font: Font
+# The audition screen, so the menu can open it. Held as a plain reference
+# rather than looked up by name: the two are created together and either both
+# exist or neither does.
+var sound_sheet: Control
 
 var open_flag := false
 var choice := 0
@@ -35,7 +39,7 @@ var note_t := 0.0
 # What the menu offers. An array rather than a chain of ifs so the drawing, the
 # keyboard and the mouse all walk the same list and cannot disagree about how
 # many items there are or what order they are in.
-const ITEMS := ["START", "QUIT"]
+const ITEMS := ["START", "SOUNDS", "QUIT"]
 
 func _ready() -> void:
 	font = ThemeDB.fallback_font
@@ -106,6 +110,10 @@ func _activate(i: int) -> void:
 			close()
 			if battle:
 				battle.open_hangar()
+		"SOUNDS":
+			close()
+			if battle:
+				battle.open_sound_sheet()
 		"QUIT":
 			get_tree().quit(0)
 

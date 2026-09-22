@@ -274,6 +274,7 @@ var hud_layer: CanvasLayer
 var screens: Control
 var screens_layer: CanvasLayer
 var main_menu: Control
+var sound_sheet: Control
 var hangar: Control
 var run_index := 0
 var audio: Node
@@ -461,6 +462,8 @@ func _ready() -> void:
 		hangar.open()
 	elif hold == "menu":
 		main_menu.open()
+	elif hold == "sounds":
+		sound_sheet.open()
 	elif not shot_path_is_set:
 		main_menu.open()
 
@@ -828,7 +831,14 @@ func _build_scene() -> void:
 	main_menu.name = "MainMenu"
 	main_menu.set_script(load("res://scripts/main_menu.gd"))
 	main_menu.battle = self
+	main_menu.sound_sheet = sound_sheet
 	screens_layer.add_child(main_menu)
+
+	sound_sheet = Control.new()
+	sound_sheet.name = "SoundSheet"
+	sound_sheet.set_script(load("res://scripts/sound_sheet.gd"))
+	sound_sheet.battle = self
+	screens_layer.add_child(sound_sheet)
 
 	hangar = Control.new()
 	hangar.name = "Hangar"
@@ -926,6 +936,16 @@ func _unhandled_input(event: InputEvent) -> void:
 
 # Called by the main menu. Kept here rather than in the menu so that the menu
 # does not have to know the hangar exists, let alone how to open it.
+# Same reason as open_hangar: the menu reports a choice, the scene decides what
+# that means.
+func open_menu() -> void:
+	if main_menu:
+		main_menu.open()
+
+func open_sound_sheet() -> void:
+	if sound_sheet:
+		sound_sheet.open()
+
 func open_hangar() -> void:
 	if hangar:
 		hangar.open()

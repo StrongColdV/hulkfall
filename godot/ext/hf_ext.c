@@ -163,6 +163,8 @@ typedef enum {
   HF_M_SOUND_RENDER,
   HF_M_SOUND_EVENTS,
   HF_M_SOUND_CAPTURE,
+  HF_M_SOUND_NAME,
+  HF_M_SOUND_CAUSE,
   HF_M_DEBUG_SHIELD,
   HF_M_START_META,
   HF_M_META_STATE,
@@ -230,6 +232,8 @@ static const hf_method_def METHODS[] = {
     {"sound_capture", HF_M_SOUND_CAPTURE, HF_V_VOID, 1, {HF_V_BOOL}, {"on"}},
     // Development only: poses the player's shield so each of the four bubble
     // states can be photographed. See hf_bridge_debug_shield.
+    {"sound_name", HF_M_SOUND_NAME, HF_V_STRING, 1, {HF_V_INT}, {"id"}},
+    {"sound_cause", HF_M_SOUND_CAUSE, HF_V_STRING, 1, {HF_V_INT}, {"id"}},
     {"debug_shield", HF_M_DEBUG_SHIELD, HF_V_BOOL, 2, {HF_V_PACKED_F32, HF_V_INT}, {"pose", "count"}},
     // A run that starts with the player's saved progress applied.
     {"start_meta", HF_M_START_META, HF_V_BOOL, 3, {HF_V_INT, HF_V_STRING, HF_V_INT}, {"seed", "bot", "pixels_hint"}},
@@ -503,6 +507,15 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
     case HF_M_SOUND_CAPTURE:
       hf_snd_capture(a[0].i != 0);
       return;
+
+    case HF_M_SOUND_NAME:
+    case HF_M_SOUND_CAUSE: {
+      const int n = m->id == HF_M_SOUND_NAME ? hf_bridge_sound_name((int)a[0].i, s->text, sizeof s->text)
+                                             : hf_bridge_sound_cause((int)a[0].i, s->text, sizeof s->text);
+      r->kind = HF_V_STRING;
+      r->s = n > 0 ? s->text : "";
+      return;
+    }
 
     case HF_M_DEBUG_SHIELD: {
       const float *pose = f32_view(a[0].obj);

@@ -95,6 +95,40 @@ func _to_wav(frames_buf: PackedFloat32Array, frames: int) -> AudioStreamWAV:
 	wav.data = bytes
 	return wav
 
+# Plays one sound by itself, for the screen that auditions the bank.
+#
+# Not through the event list: nothing in the simulation asked for this, and
+# routing it that way would mean inventing an event, which is a lie about what
+# happened in the fight. It borrows the same voices, so what is heard is what
+# the game would play and not a second, differently-shaped path to the same WAV.
+func preview(id: int, gain: float = 0.7) -> void:
+	if id < 0 or id >= bank.size():
+		return
+	var variants: Array = bank[id]
+	if variants.is_empty():
+		return
+	var voice: AudioStreamPlayer2D = voices[cursor]
+	cursor = (cursor + 1) % VOICES
+	voice.stream = variants[preview_variant % variants.size()]
+	preview_variant += 1
+	voice.volume_db = linear_to_db(clampf(gain, 0.0001, 1.0)) - 4.0
+	voice.global_position = Vector2.ZERO
+	voice.play()
+	last_preview = id
+
+var preview_variant := 0
+var last_preview := -1
+
+# True while a preview is still making noise, so the audition screen can show
+# which one is sounding.
+func preview_active() -> bool:
+	if last_preview < 0:
+		return false
+	for v in voices:
+		if v.playing:
+			return true
+	return false
+
 func _process(_delta: float) -> void:
 	if battle == null or bank.is_empty():
 		return

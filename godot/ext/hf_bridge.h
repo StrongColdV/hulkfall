@@ -396,6 +396,11 @@ void hf_bridge_step(hf_bridge *br, float dt);
 // Development only: replaces everything in flight with one round of every
 // weapon look the table can produce, and returns how many were placed.
 int hf_bridge_stage_weapon_styles(hf_bridge *br);
+
+// The name and the cause of one sound, written into `out`. Returns the length,
+// or 0 for an id that does not exist.
+int hf_bridge_sound_name(int id, char *out, int cap);
+int hf_bridge_sound_cause(int id, char *out, int cap);
 void hf_bridge_stop(hf_bridge *br);
 void hf_bridge_step(hf_bridge *br, float dt);
 
