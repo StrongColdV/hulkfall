@@ -1305,6 +1305,12 @@ func sample_input() -> void:
 		if thrust != Vector2.ZERO or firing or moved:
 			manual = true
 			sim.reset_input()
+			# One line, once, on the frame the controls change hands. It is the
+			# only way to tell from a terminal whether the input is reaching the
+			# game at all: everything past this point looks the same whether the
+			# handover happened or never did.
+			print("hulkfall: controls handed to the player (thrust %.0f,%.0f firing %s moved %s, pointer %s)"
+					% [thrust.x, thrust.y, firing, moved, screen])
 		else:
 			return
 
