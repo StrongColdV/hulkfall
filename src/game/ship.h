@@ -130,6 +130,8 @@ typedef enum {
   HF_HULL_OUTRIGGER,  // side pods on struts, joined to the hull
   HF_HULL_RAM,        // a blunt armoured prow built to hit things
   HF_HULL_DECK,       // a flat flight deck with a marked runway
+  HF_HULL_SEGMENTED,  // grown: a body divided by joins, not built in storeys
+  HF_HULL_SAC,        // grown: swollen where it carries its spores, lit inside
   HF_HULL_ARCHETYPE_COUNT
 } hf_hull_archetype;
 
@@ -238,6 +240,11 @@ bool hf_size_from_name(const char *name, hf_size_class *out);
 bool hf_faction_from_name(const char *name, hf_faction *out);
 SDL_FColor hf_faction_color(hf_faction f);
 bool hf_faction_is_living(hf_faction f);
+
+// Grown rather than built: a body divided by joins, a sac swollen where it
+// carries its spores. The distinction matters because the organic factions are
+// allowed these and are not allowed a tower — see the archetype test.
+bool hf_archetype_is_grown(hf_hull_archetype a);
 SDL_FColor hf_faction_accent(hf_faction f);
 
 // ── named hulls ──────────────────────────────────────────────────────────────

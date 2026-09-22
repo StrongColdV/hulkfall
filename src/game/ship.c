@@ -229,15 +229,23 @@ const char *hf_hull_archetype_name(hf_hull_archetype a) {
 // together, while a Hegemony line ship is a tower or a deck and nothing else.
 // A zero entry means the faction never builds it.
 static const uint8_t ARCHETYPE_WEIGHTS[HF_FACTION_COUNT][HF_HULL_ARCHETYPE_COUNT] = {
-    //  MONO TOWER SPINE OUTRIG RAM DECK
-    [HF_FACTION_PIRATE] = {3, 1, 1, 3, 4, 0},
-    [HF_FACTION_HEGEMONY] = {2, 5, 0, 0, 1, 5},
-    [HF_FACTION_TRI] = {3, 0, 6, 2, 0, 1},
-    [HF_FACTION_LUDD] = {2, 5, 0, 1, 2, 4},
-    [HF_FACTION_REMNANT] = {2, 2, 3, 5, 0, 1},
-    // Grown things have no architecture. Everything is one organism.
-    [HF_FACTION_SWARM] = {1, 0, 0, 0, 0, 0},
+    //  MONO TOWER SPINE OUTRIG RAM DECK SEGMENT SAC
+    [HF_FACTION_PIRATE] = {3, 1, 1, 3, 4, 0, 0, 0},
+    [HF_FACTION_HEGEMONY] = {2, 5, 0, 0, 1, 5, 0, 0},
+    [HF_FACTION_TRI] = {3, 0, 6, 2, 0, 1, 0, 0},
+    [HF_FACTION_LUDD] = {2, 5, 0, 1, 2, 4, 0, 0},
+    // Grown over a hull that was built, so it keeps some of the building.
+    [HF_FACTION_REMNANT] = {2, 2, 3, 5, 0, 1, 3, 2},
+    // A grown thing is not built, it grows: the body is divided by joins and
+    // swollen where it carries its spores. The swarm used to be MONO only —
+    // one wedge, every ship, at every size — which made the least human
+    // faction in the game the least varied one as well.
+    [HF_FACTION_SWARM] = {1, 0, 0, 0, 0, 0, 4, 3},
 };
+
+bool hf_archetype_is_grown(hf_hull_archetype a) {
+  return a == HF_HULL_SEGMENTED || a == HF_HULL_SAC;
+}
 
 static hf_hull_archetype roll_archetype(hf_faction f, hf_rng *rng) {
   if (f < 0 || f >= HF_FACTION_COUNT) return HF_HULL_MONO;
@@ -2174,6 +2182,44 @@ static void bake_archetype(SDL_Renderer *ren, const hf_ship_design *d, hf_rng *r
       // A hard nose cap: the thing it hits with.
       hf_fill_rect(ren, (SDL_FRect){cx - cell * 0.9f, ny, cell * 1.8f, 3.0f}, hf_shade(base, 1.45f));
       hf_fill_rect(ren, (SDL_FRect){cx - cell * 0.9f, ny + 3.0f, cell * 1.8f, 2.0f}, hf_shade(base, 0.7f));
+      break;
+    }
+    case HF_HULL_SEGMENTED: {
+      // The grown counterpart to the tower: nothing stands on the hull, the
+      // hull itself is in pieces that overlap, the way an abdomen is.
+      const float w = cell * (float)d->gw;
+      const int segs = d->gh >= 10 ? 4 : 3;
+      for (int s = 1; s < segs; s++) {
+        const float y = y0 + body_h * (float)s / (float)segs;
+        // A dark seam with a lit lip behind it, so a join reads as one plate
+        // ending and the next beginning rather than as a stripe.
+        hf_fill_rect(ren, (SDL_FRect){cx - w * 0.5f, y - 1.0f, w, 2.0f}, hf_shade(base, 0.5f));
+        hf_fill_rect(ren, (SDL_FRect){cx - w * 0.40f, y + 1.0f, w * 0.80f, 1.5f}, hf_shade(lit, 1.15f));
+      }
+      // A ganglion on each segment, down the spine, because that is where the
+      // eye goes on a divided body.
+      for (int s = 0; s < segs; s++) {
+        const float y = y0 + body_h * ((float)s + 0.5f) / (float)segs;
+        raise_block(ren, (SDL_FRect){cx - cell * 0.7f, y - cell * 0.35f, cell * 1.4f, cell * 0.7f},
+                    hf_shade(base, 1.28f), 1.5f);
+      }
+      break;
+    }
+    case HF_HULL_SAC: {
+      // Swollen where it carries its spores, taut over the swelling, and lit
+      // from inside. The light is the point: it is the one thing a hull can do
+      // that says there is nobody aboard.
+      const float w = cell * (float)d->gw * 0.54f;
+      const float h = body_h * 0.52f;
+      const float cys = y0 + body_h * 0.46f;
+      raise_block(ren, (SDL_FRect){cx - w, cys - h * 0.5f, w * 2.0f, h}, hf_shade(lit, 1.06f), 2.5f);
+      for (int k = 0; k < 2; k++) {
+        const float rx = w * (0.32f + 0.36f * (float)k);
+        hf_fill_rect(ren, (SDL_FRect){cx - rx, cys - h * 0.44f, 1.0f, h * 0.88f}, hf_shade(base, 0.62f));
+        hf_fill_rect(ren, (SDL_FRect){cx + rx, cys - h * 0.44f, 1.0f, h * 0.88f}, hf_shade(base, 0.62f));
+      }
+      hf_fill_rect(ren, (SDL_FRect){cx - w * 0.28f, cys - h * 0.20f, w * 0.56f, h * 0.40f},
+                   hf_with_alpha(accent, 0.5f));
       break;
     }
     case HF_HULL_DECK: {

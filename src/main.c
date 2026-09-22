@@ -2611,9 +2611,15 @@ static void test_archetypes(hf_gfx *g) {
       if (d.archetype >= HF_HULL_ARCHETYPE_COUNT) in_range = false;
       else seen[f][d.archetype]++;
 
-      // A grown thing has no architecture. If one ever rolls a tower, the
-      // organic faction has stopped being organic.
-      if (hf_faction_is_living((hf_faction)f) && d.archetype != HF_HULL_MONO) living_plain = false;
+      // A grown thing is never *built*. It used to be that the only way to say
+      // that was to allow living factions nothing but MONO — one wedge, every
+      // ship, at every size — which made the least human faction the least
+      // varied one too. Grown forms exist now, so the rule is stated as what it
+      // always meant: no towers, no decks, no outriggers, no ram.
+      if (hf_faction_is_living((hf_faction)f) && !hf_archetype_is_grown(d.archetype) &&
+          d.archetype != HF_HULL_MONO) {
+        living_plain = false;
+      }
       hf_ship_design_free(&d);
     }
   }
