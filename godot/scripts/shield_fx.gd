@@ -564,66 +564,24 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 						Color(flash.r, flash.g, flash.b, a * 0.55))
 
 	# ── the break ──
-	# The shield failing has to be visible — it is the moment the player's buffer
-	# is gone — but it is no longer allowed to be a *halo*. With the field itself
-	# invisible, a screen-filling white discharge around the hull is the bubble
-	# again by another route: it was 39,000 pixels of the death screen, and the
-	# wreck it wrapped wore it for the second the break lasts. So the geometry
-	# stays (the membrane fragments, the field dragged inward, shards thrown
-	# clear) at about half the alpha, a third of the bloom, and half the reach.
+	# A dim, small flash where the emitter was. Nothing else.
+	#
+	# This used to be a whole collapse drawn along the hull's own contour: the
+	# membrane broken into nine fragments, the field dragged in by sixteen
+	# streaks, fourteen shards thrown clear, an expanding wave and a bloom over
+	# the top. On a capital that is a glowing outline the size of the ship, and
+	# on a wreck it is what the death screen is made of. The user, twice: "that
+	# huge outline should not exist at all — after the breakup there is just a
+	# dim small flash and that is all".
+	#
+	# So there is no outline, no fragments, no shards and no wave. A shield that
+	# goes down says so with one small light going out.
 	if collapsing:
-		var t := 1.0 - brk # 0 at the break, 1 when it is over
-		# The collapse is a *discharge*, and it is drawn in the shield's own blue.
-		# It used to be tinted by the health ramp — which at the zero charge a
-		# collapse happens at is red — so every ship that died did it inside a
-		# pink-red halo, and the wreckage it left behind wore that halo for the
-		# second the break lasts. On the death screen that is the whole picture:
-		# measured there, the halo is 38,133 pixels, and `--no-shield` removes
-		# every one of them.
-		var hot_col := HIT_CORE.lerp(Color(0.72, 0.86, 1.0, 1.0), 0.45 * brk)
-		var hot := Color(hot_col.r, hot_col.g, hot_col.b, 1.0)
-		# The membrane breaks into fragments: the same vertices, in runs, with
-		# the gaps between the runs eating further into them as the break runs.
-		var segs := 9
-		var per := maxi(3, n / segs)
-		var drop := int(round(float(per) * (0.15 + 0.62 * t)))
-		for k in segs:
-			var i0 := k * per
-			var i1 := mini(n - 1, i0 + per - drop)
-			if i1 - i0 < 2:
-				continue
-			var frag := PackedVector2Array()
-			for i in range(i0, i1 + 1):
-				frag.append(pts[i])
-			c.draw_polyline(frag, Color(hot.r, hot.g, hot.b, brk * 0.55), lw * (1.1 + 1.0 * brk), true)
-		# The field being dragged in: streaks from outside down to the ring that
-		# is eating it. The shards below fly out, and the two together are what
-		# makes this a collapse rather than a ring that was switched off.
-		var streaks := 16
-		for k in streaks:
-			var i := (k * n) / streaks
-			var d := (pts[i] - pos)
-			if d.length_squared() < 0.0001:
-				continue
-			c.draw_line(pos + d * (1.02 + 0.14 * t), pos + d * 1.01,
-					Color(hot.r, hot.g, hot.b, brk * 0.22), maxf(1.0, 1.6 * brk), true)
-		# The wave of the emitter letting go, thrown clear of the wreck.
-		c.draw_polyline(_closed(_scaled(pts, pos, 1.0 + t * 0.22)),
-				Color(0.84, 0.93, 1.0, brk * brk * 0.30), 1.0 + 1.2 * brk, true)
-		# Shards thrown outward, longest at the start.
-		var shards := 14
-		for k in shards:
-			var i := (k * n) / shards
-			var d := (pts[i] - pos)
-			if d.length_squared() < 0.0001:
-				continue
-			var inner := pos + d * (0.90 + 0.18 * t)
-			var outer := inner + d.normalized() * radius * (0.12 + 0.22 * t)
-			c.draw_line(inner, outer, Color(0.70, 0.85, 1.0, brk * 0.50), maxf(1.0, 1.8 * brk), true)
-		# The bloom of the collapse itself.
-		var br2 := radius * (0.35 + 0.45 * t)
-		c.draw_texture_rect(soft, Rect2(pos.x - br2, pos.y - br2, br2 * 2.0, br2 * 2.0), false,
-				Color(0.44, 0.72, 1.0, brk * 0.10))
+		var t := 1.0 - brk
+		var br := radius * (0.16 + 0.12 * t)
+		c.draw_texture_rect(soft, Rect2(pos.x - br, pos.y - br, br * 2.0, br * 2.0), false,
+				Color(0.58, 0.78, 1.0, brk * 0.30))
+		c.draw_circle(pos, maxf(0.8, radius * 0.05 * brk), Color(0.88, 0.95, 1.0, brk * 0.45))
 
 	# ── down, and coming back ──
 	if state == BROKEN and not collapsing:
