@@ -110,6 +110,17 @@ int main(int argc, char **argv) {
         if (!(r[HF_SM_X] > -1e6f && r[HF_SM_X] < 1e6f && r[HF_SM_Y] > -1e6f && r[HF_SM_Y] < 1e6f)) flash_bad++;
         if (!(r[HF_SM_T] > 0.0f && r[HF_SM_T] <= 1.0f)) flash_bad++;
         if (r[HF_SM_SIZE] <= 0.0f || r[HF_SM_SIZE] > 500.0f) flash_bad++;
+        // Colour is 0..1 everywhere in a snapshot: the weapon table keeps
+        // `int rgb[3]` in 0..255 for the C renderer's sake, and the writer is
+        // supposed to divide. Emitting 0..255 does not look broken, because the
+        // reader clamps — it looks white. Every muzzle flash in the Godot build
+        // was white for exactly that reason, and it was found by eye in a debug
+        // dump rather than by anything failing. Hence this.
+        if (r[HF_SM_R] < 0.0f || r[HF_SM_R] > 1.0f || r[HF_SM_G] < 0.0f || r[HF_SM_G] > 1.0f ||
+            r[HF_SM_B] < 0.0f || r[HF_SM_B] > 1.0f) {
+          flash_bad++;
+        }
+        if (r[HF_SM_R] + r[HF_SM_G] + r[HF_SM_B] <= 0.0f) flash_bad++;
       }
     }
 
@@ -331,8 +342,16 @@ int main(int argc, char **argv) {
       printf("  determinism   FAILED: seed %llu diverged at tick %d\n", (unsigned long long)seed, first_bad);
       determinism_bad = 1;
     } else if (!determinism_bad) {
-      printf("  determinism   %d ticks of seed %llu hashed the same twice (%016llx)\n", got_a,
-             (unsigned long long)seed, (unsigned long long)hash_a[got_a > 0 ? got_a - 1 : 0]);
+      // The fingerprint is a fold over every tick, not the last one. The last
+      // tick's hash was printed here first, and it is a bad fingerprint: a tick
+      // with no muzzle flash does not change when the flash colour does, so a
+      // real change to the snapshot looked like no change at all. The check
+      // itself was never wrong — it compares run against run, tick for tick —
+      // but a diagnostic that cannot move is worse than none.
+      uint64_t whole = 1469598103934665603ull;
+      for (int t = 0; t < got_a; t++) whole = fnv1a(&hash_a[t], sizeof hash_a[t], whole);
+      printf("  determinism   %d ticks of seed %llu hashed the same twice; whole run %016llx\n", got_a,
+             (unsigned long long)seed, (unsigned long long)whole);
     }
   }
 

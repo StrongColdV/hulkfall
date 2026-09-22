@@ -423,9 +423,21 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
         wf(&w, b->player.y + oy);
         wf(&w, wp->aim);
         wf(&w, cal);
-        wf(&w, (float)def->rgb[0]);
-        wf(&w, (float)def->rgb[1]);
-        wf(&w, (float)def->rgb[2]);
+        // Colour is 0..1 in a snapshot, like every other colour in it: the
+        // particle section writes SDL_FColor straight through, and SDL_FColor is
+        // already 0..1. The weapon table keeps `int rgb[3]` in 0..255 because
+        // that is what the C renderer wants, and writing it here without
+        // dividing was a silent break of that convention.
+        //
+        // Silent is the word. Godot's Color(r, g, b) takes 0..1 and clamps, so
+        // 255 came out as 1.0 and *every* muzzle flash in the Godot build was
+        // drawn pure white: the amber autocannon, the blue railgun and the cyan
+        // ion all looked identical at exactly the moment the player is supposed
+        // to tell them apart by. The C build was unaffected, because it reads
+        // the struct and never goes through here.
+        wf(&w, (float)def->rgb[0] / 255.0f);
+        wf(&w, (float)def->rgb[1] / 255.0f);
+        wf(&w, (float)def->rgb[2] / 255.0f);
         wf(&w, fired ? wp->flash : wp->flash * 0.25f);
         wf(&w, (float)def->pattern);
         wf(&w, (float)def->pellets);
