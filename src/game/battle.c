@@ -718,7 +718,16 @@ static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) 
   // disagreement with it.
   const float t = ship->design ? ship->design->length / 180.0f : 0.5f;
   const float blast = is_player ? 180.0f : 18.0f + 172.0f * t * t;
-  hf_fx_blast(&b->fx, &b->fx_rng, ship->x, ship->y, blast, is_player ? 4 : 2);
+  // The number of pieces an explosion throws scales with the hull too, and it
+  // did not: every enemy in the game passed `strength = 2`, so a fighter and a
+  // dreadnought both came apart into six fragments and eight embers and only
+  // the fireball's size differed. The user asked for the flash to follow the
+  // size of what died, and half of "size" is how much stuff comes off it.
+  //
+  // Two at a fighter, eight at a capital, off the same fraction of a capital
+  // that the radius uses, so the two cannot drift apart.
+  const int strength = is_player ? 5 : 2 + (int)(t * 6.0f + 0.5f);
+  hf_fx_blast(&b->fx, &b->fx_rng, ship->x, ship->y, blast, strength);
   if (living) {
     // A corpse rather than a fireball: a great burst of blood and tissue
     // outward from where the thing was, and a little of it still glowing.
