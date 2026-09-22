@@ -477,6 +477,11 @@ var _freeze := false
 var _shot_grace := 3
 var _probe_i := PackedInt32Array()
 var _probe_f := PackedFloat32Array()
+# The mount picker's own probe. Its own buffer rather than a share of _probe_i:
+# the two are asked about in the same frame and one would overwrite the other's
+# answer, which is the kind of bug that only shows up as a screen that will not
+# close.
+var _fit_i := PackedInt32Array()
 
 # Int mirror sections start where the matching float section starts, but packed
 # with their own strides. They are laid out in the same order as the float
@@ -561,6 +566,7 @@ func _ready() -> void:
 	meta_buf.resize(4)
 	_probe_i.resize(128)
 	_probe_f.resize(8)
+	_fit_i.resize(128)
 
 	manual = false
 	if not sim.start(seed_value, bot, 1600):
@@ -631,13 +637,19 @@ func _ready() -> void:
 						break
 					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
 						sim.chest_confirm(0)
+					elif sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+						# A card that handed over a weapon leaves the picker up,
+						# and "waiting for a card" would wait for ever behind it.
+						sim.fit_place(0)
 				# Run the whole thing out, to reach the summary screen. The
 				# ending is the one frame a run only ever shows once, so it is
 				# the one most worth looking at.
 				elif hold == "over":
 					if sim.outcome() != 0:
 						break
-					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+					if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+						sim.fit_place(0)
+					elif sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
 						sim.card_choose(0)
 				# Waiting for a chest means answering every card on the way: the
 				# run is interactive, so the first card would otherwise stop it
@@ -647,6 +659,27 @@ func _ready() -> void:
 						sim.card_choose(0)
 					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
 						break
+				# The mount picker, reached the way a player reaches it: a card
+				# or a chest hands over a weapon and the run stops on the screen
+				# that asks where it goes. Nothing is staged here, which is the
+				# whole point — the frame is a frame the game really shows.
+				elif hold == "install":
+					if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+						break
+					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+						# Prefer a new weapon over an upgrade, so the picker comes
+						# up sooner; any card will do if there is none.
+						var pick := 0
+						for c in 3:
+							if _probe_i[5 + c * 9 + 0] == 0:
+								pick = c
+								break
+						sim.card_choose(pick)
+					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
+						if _probe_i[2] != 0:
+							sim.chest_confirm(0)
+						else:
+							sim.chest_confirm(0)
 				else:
 					# A shield moment, which is not a screen: it is a state of a
 					# hull that lasts a fraction of a second, so waiting for one
@@ -655,7 +688,9 @@ func _ready() -> void:
 					# answer them — and a chest left open would freeze the run on
 					# a chest screen, which is precisely the mistake a first
 					# version of this made.
-					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+					if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+						sim.fit_place(0)
+					elif sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
 						sim.card_choose(0)
 					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
 						sim.chest_confirm(0)
@@ -743,6 +778,8 @@ func _pose_run(ticks: int) -> int:
 	return ticks
 
 func _modal_open() -> bool:
+	if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+		return true
 	if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
 		return true
 	return sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0
@@ -1143,6 +1180,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	# was wired into the --hold path and nowhere else, so a player who was offered
 	# a card had no way to take one. The run stopped there, and every complaint
 	# that followed — no upgrades, no progress — was downstream of it.
+	# The mount picker answers first: it can be up over a card screen or over a
+	# chest, and while a weapon is waiting for a mount it owns the number row.
+	if running and sim != null:
+		if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+			var mount := -1
+			if event.keycode >= KEY_1 and event.keycode < KEY_1 + 6:
+				mount = event.keycode - KEY_1
+			elif event.keycode >= KEY_KP_1 and event.keycode < KEY_KP_1 + 6:
+				mount = event.keycode - KEY_KP_1
+			if mount >= 0:
+				sim.fit_place(mount)
+				get_viewport().set_input_as_handled()
+			return
+
 	if running and sim != null:
 		if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
 			var pick := -1
@@ -1178,6 +1229,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				slot = 1
 			elif event.keycode == KEY_3 or event.keycode == KEY_KP_3:
 				slot = 2
+			elif event.keycode == KEY_4 or event.keycode == KEY_KP_4:
+				slot = 3
+			elif event.keycode == KEY_5 or event.keycode == KEY_KP_5:
+				slot = 4
+			elif event.keycode == KEY_6 or event.keycode == KEY_KP_6:
+				slot = 5
 			# Typed on purpose: `:=` on a comparison continued across a line
 			# does not infer, and the failure is a parse error that stops the
 			# whole script loading — which looks like the game hanging, not
@@ -1185,6 +1242,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			var carry_on: bool = event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER or \
 					event.keycode == KEY_SPACE
 			if choosing:
+				# Six mounts, six keys. The picker's own screen answers first
+				# (above), so this is the path for a chest that is asking for a
+				# mount while the picker is somehow not up — the answer is the
+				# same either way, and it is the chest that resolves it.
 				if slot >= 0:
 					sim.chest_confirm(slot)
 					get_viewport().set_input_as_handled()

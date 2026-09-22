@@ -354,8 +354,15 @@ void hf_battle_open_chest(hf_battle *b, int chest_index);
 // chooses where it goes.
 void hf_battle_confirm_chest(hf_battle *b, int choice);
 
-// True while the run is stopped for a chest, a card screen or an ending.
-static inline bool hf_battle_paused(const hf_battle *b) { return b->choosing || b->opening || b->outcome != HF_RUN_ACTIVE; }
+// Installs the weapon that is waiting into the mount the player picked. The one
+// answer to the picker, whether a chest item or a level-up card put it up.
+void hf_battle_place_weapon(hf_battle *b, int slot);
+
+// True while the run is stopped for a chest, a card screen, a mount picker or an
+// ending.
+static inline bool hf_battle_paused(const hf_battle *b) {
+  return b->choosing || b->opening || b->open_choosing || b->outcome != HF_RUN_ACTIVE;
+}
 
 // Takes one of the three offered cards. This is the only decision the player
 // makes besides where to fly, so it is also the only input the run accepts.

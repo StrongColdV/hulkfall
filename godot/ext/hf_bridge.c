@@ -757,6 +757,96 @@ bool hf_bridge_design_sprite(hf_bridge *br, int design_idx, int32_t meta[4], uin
 
 // ── the modal screens ────────────────────────────────────────────────────────
 
+// Strings cross back through `copy_out`, which is defined with the card names
+// further down: the picker needs it here because it names weapons that no card
+// is offering.
+static int copy_out(const char *src, char *out, int cap);
+
+// ── the mount picker ─────────────────────────────────────────────────────────
+
+int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap) {
+  if (!br->running || !out) return 0;
+  const hf_battle *b = &br->battle;
+  if (cap < HF_UI_FIT_CAP) return 0;
+
+  const bool waiting = b->open_choosing && b->pending_weapon < HF_WPN_COUNT;
+  const hf_weapon_def *pending = waiting ? &HF_WEAPONS[b->pending_weapon] : NULL;
+
+  out[0] = b->open_choosing ? 1 : 0;
+  out[1] = waiting ? (int32_t)b->pending_weapon : -1;
+  out[2] = HF_CARD_WEAPON_NEW;
+  out[3] = b->n_weapons;
+  out[4] = HF_WEAPON_SLOTS;
+  out[5] = pending ? pending->rgb[0] : 200;
+  out[6] = pending ? pending->rgb[1] : 200;
+  out[7] = pending ? pending->rgb[2] : 200;
+  out[8] = pending ? (int32_t)pending->rarity : 0;
+
+  for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
+    int32_t *r = out + HF_UI_FIT_HEADER + i * HF_UI_FIT_STRIDE;
+    memset(r, 0, sizeof(int32_t) * HF_UI_FIT_STRIDE);
+    if (i >= b->n_weapons) {
+      r[0] = -1; // empty
+      continue;
+    }
+    const hf_weapon *w = &b->weapons[i];
+    const bool known = w->id < HF_WPN_COUNT;
+    const hf_weapon_def *d = known ? &HF_WEAPONS[w->id] : NULL;
+    r[0] = known ? (int32_t)w->id : -1;
+    r[1] = (int32_t)HF_CARD_WEAPON_NEW;
+    r[2] = (int32_t)w->level;
+    r[3] = d ? (int32_t)d->mount : 0;
+    r[4] = d ? d->rgb[0] : 200;
+    r[5] = d ? d->rgb[1] : 200;
+    r[6] = d ? d->rgb[2] : 200;
+    r[7] = d ? (int32_t)d->rarity : 0;
+  }
+  return HF_UI_FIT_CAP;
+}
+
+void hf_bridge_fit_place(hf_bridge *br, int slot) {
+  if (!br->running || !br->battle.open_choosing) return;
+  hf_battle_place_weapon(&br->battle, slot);
+}
+
+int hf_bridge_weapon_name(int id, char *out, int cap) {
+  if (id < 0 || id >= HF_WPN_COUNT) return -1;
+  return copy_out(HF_WEAPONS[id].name, out, cap);
+}
+
+int hf_bridge_weapon_desc(int id, char *out, int cap) {
+  if (id < 0 || id >= HF_WPN_COUNT) return -1;
+  return copy_out(HF_WEAPONS[id].short_name, out, cap);
+}
+
+int hf_bridge_player_mounts(hf_bridge *br, float *out, int cap) {
+  if (!br->running || !out) return 0;
+  const hf_ship *p = &br->battle.player;
+  if (!p->design) return 0;
+
+  int n = 0;
+  for (int i = 0; i < p->design->n_mods && n * 2 + 1 < cap; i++) {
+    const hf_module *m = &p->design->mods[i];
+    if (m->kind != HF_CELL_WEAPON) continue;
+    // A mount that has been shot off is not a place to put a gun: the picker
+    // says where the hull's guns are, and a hole in the hull is not one.
+    if (!p->alive[i]) continue;
+    out[n * 2 + 0] = m->wx;
+    out[n * 2 + 1] = m->wy;
+    n++;
+  }
+  return n;
+}
+
+bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id) {
+  if (!br->running) return false;
+  if (weapon_id < 0 || weapon_id >= HF_WPN_COUNT) return false;
+  if (!br->battle.player.design) return false;
+  br->battle.pending_weapon = (uint8_t)weapon_id;
+  br->battle.open_choosing = true;
+  return true;
+}
+
 void hf_bridge_set_interactive(hf_bridge *br, bool on) {
   if (!br->running) return;
   br->battle.interactive = on;

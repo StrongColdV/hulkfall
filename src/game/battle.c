@@ -1423,7 +1423,6 @@ static void tick_drones(hf_battle *b, SDL_Renderer *ren, float dt) {
 // Defined with the rest of the progression code below; the chest screen needs
 // both the moment it applies an item.
 static void apply_stats(hf_battle *b);
-static void add_weapon(hf_battle *b, hf_weapon_id id);
 
 // ── the chest screen ─────────────────────────────────────────────────────────
 
@@ -1435,36 +1434,29 @@ static void add_weapon(hf_battle *b, hf_weapon_id id);
 
 // Applies one item. Kept apart from the reveal so that the reveal can run at
 // its own pace without caring what the items do.
+// A new weapon is not put anywhere by the game: the player chooses the mount,
+// and the world stops while they do.
+//
+// Both ways in come through here — a level-up card and a chest — because a
+// weapon that arrives by a different route must not arrive by a different rule.
+// It did. The chest asked which mount when the fit had room to spare, and only
+// when there was room to spare; the card took the next free mount without
+// asking at all, and once the six mounts were full it threw the card away and
+// said nothing. That is the "module selection does not work" report, and it was
+// two different implementations of one decision.
+static void offer_weapon(hf_battle *b, hf_weapon_id id) {
+  b->pending_weapon = (uint8_t)id;
+  b->open_choosing = true;
+}
+
 static void apply_chest_item(hf_battle *b, const hf_card *c) {
   switch (c->kind) {
-    case HF_CARD_WEAPON_NEW: {
-      // Fill the first free hardpoint. With more than one free there is a
-      // choice to make, and the screen asks rather than deciding for the
-      // player: which mount a weapon lands on is half of what the weapon does.
-      int free_slots = 0, first_free = -1;
-      for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
-        if (i < b->n_weapons) continue;
-        if (first_free < 0) first_free = i;
-        free_slots++;
-      }
-      if (free_slots == 0) {
-        // No room: pay in damage on the first gun rather than nothing at all.
-        for (int i = 0; i < b->n_weapons; i++) {
-          if (b->weapons[i].level < HF_WEAPON_MAX_LEVEL) {
-            b->weapons[i].level++;
-            break;
-          }
-        }
-        break;
-      }
-      if (free_slots > 1) {
-        b->open_choosing = true;
-        b->pending_weapon = c->id;
-        return;
-      }
-      add_weapon(b, (hf_weapon_id)c->id);
+    case HF_CARD_WEAPON_NEW:
+      // Which mount is half of what the weapon does, so the player picks it —
+      // whether the fit is empty, has room to spare, or is full and something
+      // has to be given up. See offer_weapon.
+      offer_weapon(b, (hf_weapon_id)c->id);
       break;
-    }
     case HF_CARD_WEAPON_UP:
       for (int i = 0; i < b->n_weapons; i++) {
         if (b->weapons[i].id != c->id) continue;
@@ -1481,30 +1473,43 @@ static void apply_chest_item(hf_battle *b, const hf_card *c) {
   }
 }
 
-// Puts a new weapon into the slot the player picked, extending the fit if the
-// slot is past the end of the list.
+// Installs the pending weapon in the mount the player picked.
+//
+// An occupied mount is *replaced*, and what was in it is gone. It used to be
+// shuffled to the end of the fit instead, which was fine while the fit was
+// three weapons and meaningless once it was six: with every mount full there is
+// no end to shuffle to, and a fit that silently rearranges itself is a fit the
+// player cannot plan a build around. Empty mounts take the weapon and the fit
+// grows.
 static void place_pending_weapon(hf_battle *b, int slot) {
   if (slot < 0) slot = 0;
   if (slot > HF_WEAPON_SLOTS - 1) slot = HF_WEAPON_SLOTS - 1;
-  if (slot < b->n_weapons) {
-    // Occupied: the new gun takes the slot and the old one is pushed to the
-    // end, which keeps every weapon the player has earned.
-    if (b->n_weapons < HF_WEAPON_SLOTS) {
-      const hf_weapon old = b->weapons[slot];
-      for (int i = b->n_weapons; i > slot; i--) b->weapons[i] = b->weapons[i - 1];
-      b->n_weapons++;
-      b->weapons[slot] = b->weapons[slot + 1];
-      b->weapons[slot + 1] = old;
-      hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->pending_weapon);
-      return;
-    }
-    hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->pending_weapon);
-    return;
+  // A mount past the end of the fit is not a hole to leave: the fit is a list,
+  // and the weapon goes in the next free mount instead. That is what a player
+  // clicking the fourth row of a three-gun fit means.
+  if (slot >= b->n_weapons) slot = b->n_weapons < HF_WEAPON_SLOTS ? b->n_weapons : HF_WEAPON_SLOTS - 1;
+
+  hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->pending_weapon);
+  if (slot >= b->n_weapons) b->n_weapons = slot + 1;
+  if (b->weapons[slot].id == HF_WPN_DRONES) ensure_drones(b, &b->weapons[slot]);
+  b->pending_weapon = HF_WPN_COUNT;
+}
+
+// Where a headless run puts a weapon it was handed.
+//
+// Not a die roll, which is what it was: the first free mount, and if the fit is
+// full, the mount holding the least upgraded weapon. A bot that scatters its
+// guns at random is a bot whose build is noise, and the balance numbers are
+// read off these runs. Deterministic, so the same seed still gives the same run.
+static int bot_mount_choice(const hf_battle *b) {
+  for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
+    if (i >= b->n_weapons) return i;
   }
-  if (b->n_weapons < HF_WEAPON_SLOTS) {
-    hf_weapon_init(&b->weapons[b->n_weapons], (hf_weapon_id)b->pending_weapon);
-    b->n_weapons++;
+  int worst = 0;
+  for (int i = 1; i < b->n_weapons; i++) {
+    if (b->weapons[i].level < b->weapons[worst].level) worst = i;
   }
+  return worst;
 }
 
 void hf_battle_open_chest(hf_battle *b, int chest_index) {
@@ -1533,12 +1538,20 @@ void hf_battle_open_chest(hf_battle *b, int chest_index) {
   hf_snd_play(HF_SND_LEVEL_UP);
 }
 
+// The picker's answer: the mount the player chose for the weapon that is
+// waiting. One entry point for both routes into the picker — a chest item and a
+// level-up card — because it is one screen, and it was two half-screens.
+void hf_battle_place_weapon(hf_battle *b, int slot) {
+  if (!b->open_choosing) return;
+  place_pending_weapon(b, slot);
+  b->open_choosing = false;
+  hf_snd_play(HF_SND_UI_CLICK);
+}
+
 void hf_battle_confirm_chest(hf_battle *b, int choice) {
   if (!b->opening) return;
   if (b->open_choosing) {
-    place_pending_weapon(b, choice);
-    b->open_choosing = false;
-    hf_snd_play(HF_SND_UI_CLICK);
+    hf_battle_place_weapon(b, choice);
     // Everything after the weapon still has to resolve.
     b->open_t = (float)(b->open_shown + 1) * HF_CHEST_ITEM_TIME;
     return;
@@ -1634,21 +1647,19 @@ static void apply_stats(hf_battle *b) {
   b->pickup_radius = b->stats.pickup_radius;
 }
 
-static void add_weapon(hf_battle *b, hf_weapon_id id) {
-  if (b->n_weapons >= HF_WEAPON_SLOTS) return;
-  hf_weapon_init(&b->weapons[b->n_weapons], id);
-  b->n_weapons++;
-}
-
 void hf_battle_choose(hf_battle *b, int card_index) {
   if (!b->choosing || card_index < 0 || card_index >= HF_CARD_CHOICES) return;
+  // A weapon waiting for a mount owns the decision. Answering a second card
+  // while the first weapon is still in the air overwrote `pending_weapon`, and
+  // the weapon the player had already been granted went nowhere: the picker is
+  // answered first, then the next card.
+  if (b->open_choosing) return;
   hf_snd_play(HF_SND_UI_CLICK);
 
   const hf_card c = b->cards[card_index];
   switch (c.kind) {
     case HF_CARD_WEAPON_NEW:
-      add_weapon(b, (hf_weapon_id)c.id);
-      if (c.id == HF_WPN_DRONES) ensure_drones(b, &b->weapons[b->n_weapons - 1]);
+      offer_weapon(b, (hf_weapon_id)c.id);
       break;
     case HF_CARD_WEAPON_UP:
       // A weapon upgrade targets the slot holding that weapon, not the slot
@@ -2542,17 +2553,28 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
     tick_chest_screen(b, dt);
 
     // A headless run resolves its own chests, the same way it picks its own
-    // cards: from the run's seeded stream, so the same seed still produces the
-    // same run. Without this the run simply stops at the first chest and every
-    // long test measures the pause instead of the game.
+    // cards: from a rule rather than from a person, and deterministically, so
+    // the same seed still produces the same run. Without this the run simply
+    // stops at the first chest and every long test measures the pause instead
+    // of the game.
     if (!b->interactive) {
       if (b->open_choosing) {
-        hf_battle_confirm_chest(b, hf_rng_int(&b->rng, 0, HF_WEAPON_SLOTS - 1));
+        hf_battle_place_weapon(b, bot_mount_choice(b));
       } else if (b->open_done) {
         hf_battle_confirm_chest(b, 0);
       }
     }
 
+    hf_fx_tick(&b->fx, dt);
+    return;
+  }
+
+  // The mount picker with no chest behind it: a level-up card handed the player
+  // a weapon. It stops the world exactly as the other two screens do — the
+  // weapon that arrives from a card used to be installed without asking and
+  // without a pause, which is half of why the picker looked broken.
+  if (b->open_choosing) {
+    if (!b->interactive) hf_battle_place_weapon(b, bot_mount_choice(b));
     hf_fx_tick(&b->fx, dt);
     return;
   }

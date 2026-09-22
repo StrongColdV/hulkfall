@@ -36,12 +36,20 @@ var font: Font
 var card_buf := PackedInt32Array()
 var chest_f := PackedFloat32Array()
 var chest_i := PackedInt32Array()
+# The fit, and the player's own gun mounts. Both sizes come from the simulation
+# through ui_caps, like the two above, so a mount added to a hull cannot leave a
+# buffer here one short of it.
+var fit_buf := PackedInt32Array()
+var mount_buf := PackedFloat32Array()
 var caps := PackedInt32Array()
 
 # Which card the pointer is over, or -1. Hover is the only feedback a mouse
 # needs on a screen where every option is always takeable.
 var hover := -1
+# The same, for the mount under the pointer on the install screen.
+var hover_mount := -1
 var shown_names := {}
+var shown_weapons := {}
 var _t := 0.0
 
 func _ready() -> void:
@@ -58,6 +66,8 @@ func bind(b: HulkfallBattle, interactive: bool) -> void:
 		card_buf.resize(caps[0])
 		chest_i.resize(caps[1])
 		chest_f.resize(caps[2])
+		fit_buf.resize(caps[3])
+		mount_buf.resize(caps[4])
 	# A screenshot run stays non-interactive unless it specifically asked to be
 	# held on a screen. That is what keeps a frame comparable with the C
 	# binary's: the run still answers its own cards from the seeded stream, so
@@ -77,12 +87,13 @@ func _process(delta: float) -> void:
 	# PNG.
 	if not battle.frozen():
 		_t += delta
-	var active := card_open() or chest_open()
+	var active := fit_open() or card_open() or chest_open()
 	if active:
 		queue_redraw()
 		# The pointer drives the hover, so the card under it is the card a click
 		# would take.
 		hover = card_open() and _card_at(get_local_mouse_position()) or -1
+		hover_mount = fit_open() and _mount_at(get_local_mouse_position()) or -1
 
 func card_open() -> bool:
 	return battle != null and battle.sim.card_state(card_buf) > 0 and card_buf[0] != 0
@@ -90,11 +101,22 @@ func card_open() -> bool:
 func chest_open() -> bool:
 	return battle != null and battle.sim.chest_state(chest_f, chest_i) > 0 and chest_i[0] != 0
 
+# The mount picker. It can be up on its own — a level-up card handed the player
+# a weapon — or over a chest that is still resolving, which is why it is asked
+# about first everywhere a screen is chosen.
+func fit_open() -> bool:
+	return battle != null and battle.sim.fit_state(fit_buf) > 0 and fit_buf[0] != 0
+
 # ── input ────────────────────────────────────────────────────────────────────
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		if card_open():
+		if fit_open():
+			var m := _mount_at(event.position)
+			if m >= 0:
+				battle.sim.fit_place(m)
+				accept_event()
+		elif card_open():
 			var i := _card_at(event.position)
 			if i >= 0:
 				battle.sim.card_choose(i)
@@ -107,7 +129,14 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	var k: int = event.keycode
-	if card_open():
+	if fit_open():
+		# Six mounts, six keys. It used to be [1] [2] [3] [4] on the chest screen
+		# while the fit had six mounts, so two of them could not be chosen at all
+		# — by keyboard or by anything else, because nothing else was wired up.
+		if k >= KEY_1 and k < KEY_1 + 6:
+			battle.sim.fit_place(k - KEY_1)
+			get_viewport().set_input_as_handled()
+	elif card_open():
 		# Three cards, three keys. A run offers a card every few seconds, so a
 		# choice that needs aiming at costs more than it is worth.
 		if k >= KEY_1 and k < KEY_1 + 3:
@@ -144,7 +173,9 @@ func _card_at(p: Vector2) -> int:
 func _draw() -> void:
 	if battle == null:
 		return
-	if card_open():
+	if fit_open():
+		_draw_install()
+	elif card_open():
 		_draw_cards()
 	elif chest_open():
 		_draw_chest()
@@ -247,6 +278,196 @@ func _name_for(i: int) -> String:
 			shown_names.clear()
 	return shown_names[key]
 
+# ── the mount picker ─────────────────────────────────────────────────────────
+#
+# The third modal screen, and the one the other two hand off to: a weapon does
+# not go where the game decides, it goes where the player puts it.
+#
+# That is not decoration. A fixed mount fires down the hull's own axis, a turret
+# swings inside an arc and an omni mount picks its own targets, so *which* of
+# the six mounts a gun lands on is half of what the gun does — and the player is
+# the only one who knows what they are building. The screen it replaces was a
+# line of text over the chest: "choose a slot — [1] [2] [3] [4]", with six
+# mounts in the fit, no way to reach the last two, no way to see what was
+# already installed, and no way to choose anything at all when the weapon came
+# from a card instead of a chest. Choosing blind is not choosing.
+#
+# So the whole fit is on screen, and so is the hull: the panel on the left is
+# the ship the player is flying, drawn from its own sprite, with the mounts its
+# guns actually sit on. An empty mount is a real answer — the fit grows — and so
+# is an occupied one, which is replaced. Both are said in words on the card, not
+# left to be discovered.
+
+const FIT_HEADER := 9
+const FIT_STRIDE := 8
+
+const MOUNT_W := 330.0
+const MOUNT_H := 186.0
+const MOUNT_GAP := 20.0
+const GRID_X := 516.0
+const GRID_Y := 336.0
+
+func _mount_rect(i: int) -> Rect2:
+	var col := i % 3
+	var row := i / 3
+	return Rect2(GRID_X + float(col) * (MOUNT_W + MOUNT_GAP), GRID_Y + float(row) * (MOUNT_H + MOUNT_GAP),
+			MOUNT_W, MOUNT_H)
+
+func _mount_at(p: Vector2) -> int:
+	var n := int(fit_buf[4])
+	for i in n:
+		if _mount_rect(i).has_point(p):
+			return i
+	return -1
+
+# A weapon's name and designation, asked of the simulation and cached: the call
+# crosses into C and the fit does not change while the screen is up.
+func _weapon_name(id: int) -> String:
+	var key := "n%d" % id
+	if not shown_weapons.has(key):
+		shown_weapons[key] = battle.sim.weapon_name(id)
+		if shown_weapons.size() > 128:
+			shown_weapons.clear()
+	return shown_weapons[key]
+
+func _weapon_desc(id: int) -> String:
+	var key := "d%d" % id
+	if not shown_weapons.has(key):
+		shown_weapons[key] = battle.sim.weapon_desc(id)
+		if shown_weapons.size() > 128:
+			shown_weapons.clear()
+	return shown_weapons[key]
+
+func _draw_install() -> void:
+	_backdrop(0.86)
+	var cx := size.x * 0.5
+	var pending := fit_buf[1]
+	var n_mounts := int(fit_buf[4])
+	var n_weapons := int(fit_buf[3])
+	var accent := Color(fit_buf[5] / 255.0, fit_buf[6] / 255.0, fit_buf[7] / 255.0)
+
+	_text_centred(cx, 84, "INSTALL MODULE", Color(1.0, 0.69, 0.25), 40)
+	_text_centred(cx, 114, "choose the mount the new weapon goes on — an occupied one is replaced",
+			Color(0.66, 0.69, 0.75), 16)
+
+	# What is being installed. Big, because it is the thing the player just won
+	# and the thing every mount below is being compared against.
+	var banner := Rect2(cx - 430.0, 142.0, 860.0, 158.0)
+	draw_rect(banner, Color(0.045, 0.050, 0.068, 0.94), true)
+	draw_rect(banner, Color(accent.r, accent.g, accent.b, 0.75), false, 2.0)
+	draw_rect(Rect2(banner.position + Vector2(1, 1), Vector2(banner.size.x - 2, 4)), accent, true)
+	ICONS.draw_module(self, Vector2(banner.position.x + 88.0, banner.position.y + 86.0), 96.0,
+			0, pending, accent, clampi(fit_buf[8], 0, 3))
+	_text_left_fitted(Vector2(banner.position.x + 156.0, banner.position.y + 66.0), _weapon_name(pending),
+			Color(0.95, 0.96, 0.99), 34, 640.0)
+	_text_left_fitted(Vector2(banner.position.x + 156.0, banner.position.y + 100.0), _weapon_desc(pending),
+			Color(0.62, 0.65, 0.70), 18, 640.0)
+	_text_left_fitted(Vector2(banner.position.x + 156.0, banner.position.y + 132.0),
+			"your fit holds %d of %d mounts" % [n_weapons, n_mounts], Color(0.55, 0.58, 0.64), 15, 640.0)
+
+	_draw_hull_panel(Rect2(56.0, GRID_Y, 420.0, 392.0))
+
+	for i in n_mounts:
+		_draw_mount_card(i)
+
+	_text_centred(cx, GRID_Y + 2.0 * (MOUNT_H + MOUNT_GAP) + 34.0,
+			"[1]–[%d] or click a mount" % n_mounts, Color(0.55, 0.58, 0.64), 17)
+
+func _draw_hull_panel(r: Rect2) -> void:
+	draw_rect(r, Color(0.030, 0.034, 0.046, 0.85), true)
+	draw_rect(r, Color(0.16, 0.17, 0.21, 0.9), false, 1.0)
+	_text_left_fitted(r.position + Vector2(18.0, 28.0), "YOUR HULL", Color(0.55, 0.58, 0.64), 15, r.size.x - 36.0)
+
+	var ship := _player_ship()
+	if ship.is_empty():
+		_text_centred(r.position.x + r.size.x * 0.5, r.position.y + r.size.y * 0.5, "no hull to show",
+				Color(0.45, 0.47, 0.52), 15)
+		return
+	var tex: Texture2D = battle.textures.get(ship["handle"])
+	if tex == null:
+		return
+	var wpp: float = ship["wpp"]
+	# Pixels per world unit, chosen so the longest side of the sprite fills most
+	# of the panel: the hull is the map the mounts are drawn on, and a map with
+	# the mounts off its edge is worse than no map.
+	var span := Vector2(tex.get_width(), tex.get_height()) * wpp
+	var k: float = minf((r.size.x - 96.0) / maxf(1.0, span.x), (r.size.y - 130.0) / maxf(1.0, span.y))
+	var centre := r.position + Vector2(r.size.x * 0.5, r.size.y * 0.54)
+	var size_px := span * k
+	draw_texture_rect(tex, Rect2(centre - size_px * 0.5, size_px), false, Color(0.62, 0.64, 0.70, 1.0))
+
+	var n := battle.sim.player_mounts(mount_buf)
+	var chosen := hover_mount
+	for i in n:
+		var at := centre + Vector2(mount_buf[i * 2], mount_buf[i * 2 + 1]) * k
+		var used := i < int(fit_buf[3])
+		var hit := i == chosen
+		var col := Color(1.0, 0.72, 0.28, 0.95) if hit else (Color(0.72, 0.86, 1.0, 0.75) if used
+				else Color(0.42, 0.45, 0.50, 0.6))
+		draw_circle(at, 7.0 if hit else 5.0, Color(col.r, col.g, col.b, 0.22))
+		draw_arc(at, 7.0 if hit else 5.0, 0.0, TAU, 20, col, 1.6, true)
+		if used:
+			_text_centred(at.x, at.y - 10.0, "%d" % (i + 1), col, 13)
+
+# One mount of the fit. Everything a player needs to choose between six rows:
+# what is in it, how far it has been taken, and what happens if they pick it.
+func _draw_mount_card(i: int) -> void:
+	var r := _mount_rect(i)
+	var b := FIT_HEADER + i * FIT_STRIDE
+	var id := fit_buf[b + 0]
+	var level := fit_buf[b + 2]
+	var empty := id < 0
+	var hot := hover_mount == i
+	var col := Color(0.62, 0.65, 0.70)
+	var accent := Color(0.45, 0.48, 0.54)
+	if not empty:
+		accent = Color(fit_buf[b + 4] / 255.0, fit_buf[b + 5] / 255.0, fit_buf[b + 6] / 255.0)
+		col = RARITY[clampi(fit_buf[b + 7], 0, 3)]
+
+	draw_rect(r, Color(0.038, 0.043, 0.058, 0.92 if hot else 0.82), true)
+	draw_rect(r, Color(col.r, col.g, col.b, 1.0 if hot else 0.45), false, 2.0 if hot else 1.0)
+	draw_rect(Rect2(r.position, Vector2(4.0, r.size.y)), accent, true)
+
+	_text(r.position + Vector2(18.0, 34.0), "[%d]" % (i + 1), Color(0.72, 0.75, 0.80), 20)
+	if empty:
+		_text_left_fitted(r.position + Vector2(60.0, 34.0), "EMPTY MOUNT", Color(0.60, 0.63, 0.68), 22, r.size.x - 80.0)
+		_text(r.position + Vector2(60.0, 62.0), "+1 to the fit", Color(0.45, 0.48, 0.54), 15)
+		return
+
+	ICONS.draw_module(self, Vector2(r.position.x + 74.0, r.position.y + 62.0), 56.0, 0, id, accent, 0)
+	_text_left_fitted(r.position + Vector2(112.0, 58.0), _weapon_name(id), Color(0.93, 0.94, 0.97), 22,
+			r.size.x - 128.0)
+	_text_left_fitted(r.position + Vector2(112.0, 84.0), _weapon_desc(id), Color(0.62, 0.65, 0.70), 14,
+			r.size.x - 128.0)
+
+	var max_level := 8
+	var pip_w := (r.size.x - 40.0) / float(max_level)
+	for p in max_level:
+		var pr := Rect2(r.position + Vector2(20.0 + float(p) * pip_w, 122.0), Vector2(pip_w - 4.0, 9.0))
+		var filled := p < level
+		draw_rect(pr, accent if filled else Color(0.16, 0.17, 0.21), true)
+	_text(r.position + Vector2(20.0, 156.0), "LEVEL %d" % level, accent, 14)
+	_text(r.position + Vector2(20.0, 176.0), "replaced", Color(1.0, 0.55, 0.42, 0.9), 14)
+
+# The player's hull, from the snapshot: the sprite handle, how many world units a
+# sprite pixel is worth, and how long the hull is. Nothing here invents a ship.
+func _player_ship() -> Dictionary:
+	var f: PackedFloat32Array = battle.floats
+	var i: PackedInt32Array = battle.ints
+	var n := int(f[HulkfallBattle.H_N_SHIPS])
+	var ships_at := HulkfallBattle.SH_HEADER + HulkfallBattle.SH_CAMERA + HulkfallBattle.SH_STATS
+	for s in n:
+		var base := battle.i_ships + s * HulkfallBattle.SI_STRIDE
+		if (i[base + HulkfallBattle.SI_FLAGS] & HulkfallBattle.SHIPF_PLAYER) == 0:
+			continue
+		var b := ships_at + s * HulkfallBattle.SH_SHIP
+		return {
+			"handle": i[base + HulkfallBattle.SI_SPRITE],
+			"wpp": f[b + HulkfallBattle.SH_WORLD_PER_PX],
+			"length": f[b + HulkfallBattle.SH_LENGTH],
+		}
+	return {}
+
 func _draw_chest() -> void:
 	_backdrop(0.80)
 	var cx := size.x * 0.5
@@ -300,8 +521,9 @@ func _draw_chest() -> void:
 			draw_rect(r, Color(1.0, 1.0, 1.0, flash * 0.25), true)
 
 	if choosing:
-		_text_centred(cx, top + n * row_h + 46, "choose a slot — [1] [2] [3] [4]",
-				Color(1.0, 0.72, 0.28), 20)
+		# The picker is a screen of its own now and is drawn over this one; all
+		# this says is why the chest has stopped.
+		_text_centred(cx, top + n * row_h + 46, "waiting for a mount…", Color(1.0, 0.72, 0.28), 20)
 	elif done:
 		var pulse := 0.6 + 0.4 * absf(sin(_t * 2.2))
 		_text_centred(cx, top + n * row_h + 46, "SPACE to continue",

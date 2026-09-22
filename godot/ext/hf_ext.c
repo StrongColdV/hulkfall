@@ -160,6 +160,12 @@ typedef enum {
   HF_M_CHEST_STATE,
   HF_M_CHEST_ITEM_NAME,
   HF_M_CHEST_CONFIRM,
+  HF_M_FIT_STATE,
+  HF_M_FIT_PLACE,
+  HF_M_WEAPON_NAME,
+  HF_M_WEAPON_DESC,
+  HF_M_PLAYER_MOUNTS,
+  HF_M_DEBUG_FIT,
   HF_M_UI_CAPS,
   HF_M_SOUND_COUNT,
   HF_M_SOUND_RENDER,
@@ -230,6 +236,16 @@ static const hf_method_def METHODS[] = {
     {"chest_state", HF_M_CHEST_STATE, HF_V_INT, 2, {HF_V_PACKED_F32, HF_V_PACKED_I32}, {"floats", "ints"}},
     {"chest_item_name", HF_M_CHEST_ITEM_NAME, HF_V_STRING, 1, {HF_V_INT}, {"index"}},
     {"chest_confirm", HF_M_CHEST_CONFIRM, HF_V_VOID, 1, {HF_V_INT}, {"choice"}},
+    // The mount picker: what the player's fit is, and where the weapon that is
+    // waiting goes. See hf_bridge_fit_state.
+    {"fit_state", HF_M_FIT_STATE, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
+    {"fit_place", HF_M_FIT_PLACE, HF_V_VOID, 1, {HF_V_INT}, {"slot"}},
+    {"weapon_name", HF_M_WEAPON_NAME, HF_V_STRING, 1, {HF_V_INT}, {"id"}},
+    {"weapon_desc", HF_M_WEAPON_DESC, HF_V_STRING, 1, {HF_V_INT}, {"id"}},
+    {"player_mounts", HF_M_PLAYER_MOUNTS, HF_V_INT, 1, {HF_V_PACKED_F32}, {"out"}},
+    // Development only: hands the player a weapon and leaves the picker up, so
+    // the screen can be photographed at a chosen second. See hf_bridge_debug_fit.
+    {"debug_fit", HF_M_DEBUG_FIT, HF_V_BOOL, 1, {HF_V_INT}, {"weapon_id"}},
     {"ui_caps", HF_M_UI_CAPS, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
     {"sound_count", HF_M_SOUND_COUNT, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
     {"sound_render", HF_M_SOUND_RENDER, HF_V_INT, 2, {HF_V_INT, HF_V_PACKED_F32}, {"id", "out"}},
@@ -508,6 +524,38 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
       if (s->started) hf_bridge_chest_confirm(&s->br, (int)a[0].i);
       return;
 
+    case HF_M_FIT_STATE: {
+      int32_t *out = i32_view(a[0].obj);
+      r->kind = HF_V_INT;
+      r->i = (s->started && out) ? hf_bridge_fit_state(&s->br, out, HF_UI_FIT_CAP) : 0;
+      return;
+    }
+
+    case HF_M_FIT_PLACE:
+      if (s->started) hf_bridge_fit_place(&s->br, (int)a[0].i);
+      return;
+
+    case HF_M_WEAPON_NAME:
+    case HF_M_WEAPON_DESC: {
+      const int n = m->id == HF_M_WEAPON_NAME ? hf_bridge_weapon_name((int)a[0].i, s->text, sizeof s->text)
+                                              : hf_bridge_weapon_desc((int)a[0].i, s->text, sizeof s->text);
+      r->kind = HF_V_STRING;
+      r->s = n >= 0 ? s->text : "";
+      return;
+    }
+
+    case HF_M_PLAYER_MOUNTS: {
+      float *out = f32_view(a[0].obj);
+      r->kind = HF_V_INT;
+      r->i = (s->started && out) ? hf_bridge_player_mounts(&s->br, out, HF_MOUNT_CAP) : 0;
+      return;
+    }
+
+    case HF_M_DEBUG_FIT:
+      r->kind = HF_V_BOOL;
+      r->i = (s->started && hf_bridge_debug_fit(&s->br, (int)a[0].i)) ? 1 : 0;
+      return;
+
     case HF_M_SOUND_COUNT:
       r->kind = HF_V_INT;
       r->i = hf_bridge_sound_count();
@@ -646,8 +694,8 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
         out[0] = HF_UI_CARD_CAP;
         out[1] = HF_UI_CHEST_ICAP;
         out[2] = HF_UI_CHEST_FCAP;
-        out[3] = HF_UI_CARD_MAX;
-        out[4] = HF_UI_CHEST_MAX_ITEMS;
+        out[3] = HF_UI_FIT_CAP;
+        out[4] = HF_MOUNT_CAP;
       }
       r->kind = HF_V_INT;
       r->i = out ? 5 : 0;
@@ -828,12 +876,42 @@ static void hf_method_call(void *method_userdata, GDExtensionClassInstancePtr p_
 // built once at registration into static storage and never freed, which is
 // correct because registration happens once and the engine keeps referring to
 // them for the lifetime of the process.
-#define HF_NAME_POOL 256
+// How many names the registration needs: one per method, two more for a method
+// that returns something (the return's name and its class name, both of which
+// the engine copies), and one per argument. Counted here rather than guessed,
+// because the pool had no count and no guard and the guess of 256 was enough
+// until six methods were added.
+static int name_demand(void) {
+  int n = 1; // the class name itself
+  for (int i = 0; i < HF_METHOD_COUNT; i++) {
+    n += 1;
+    if (METHODS[i].ret != HF_V_VOID) n += 2;
+    n += METHODS[i].n_args;
+  }
+  return n;
+}
+
+// Room for twice the surface this extension has, and a fallback so that running
+// out cannot crash the engine. It could: `make_name` returned NULL, and a NULL
+// StringName reaches Godot's PropertyInfo, which copies it without looking —
+// the whole game died in `hf_initialize` with a signal 11 and no message, which
+// is what sent me looking for a bug in the new drawing code for an hour.
+#define HF_NAME_POOL 1024
 static hf_slot g_names[HF_NAME_POOL];
+static hf_slot g_name_fallback;
 static int g_names_used;
+static bool g_names_overflowed;
 
 static GDExtensionStringNamePtr make_name(const char *s) {
-  if (g_names_used >= HF_NAME_POOL) return NULL;
+  if (g_names_used >= HF_NAME_POOL) {
+    if (!g_names_overflowed) {
+      g_names_overflowed = true;
+      fprintf(stderr, "hulkfall: name pool exhausted: %d names wanted, %d available\n", name_demand(),
+              HF_NAME_POOL);
+    }
+    hf_api.string_name_new_with_latin1_chars(g_name_fallback.bytes, "overflow", false);
+    return g_name_fallback.bytes;
+  }
   hf_slot *slot = &g_names[g_names_used++];
   hf_api.string_name_new_with_latin1_chars(slot->bytes, s, false);
   return slot->bytes;

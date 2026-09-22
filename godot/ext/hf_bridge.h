@@ -563,6 +563,55 @@ int hf_bridge_chest_state(hf_bridge *br, float *fo, int fcap, int32_t *io, int i
 int hf_bridge_chest_item_name(hf_bridge *br, int index, char *out, int cap);
 void hf_bridge_chest_confirm(hf_bridge *br, int choice);
 
+// ── the mount picker ─────────────────────────────────────────────────────────
+//
+// A weapon does not go where the game decides: it goes where the player puts it,
+// and this is the state of that decision. It is up when a weapon is waiting —
+// from a chest item or from a level-up card, which are the same screen here on
+// purpose — and the world is stopped while it is.
+//
+// The fit is reported whole rather than one slot at a time: choosing a mount is
+// a comparison, and a screen that cannot see the other five cannot help make it.
+
+// ints out: { laying_out, pending_id, pending_kind, n_weapons, n_mounts,
+//             pending_rgb_r, pending_rgb_g, pending_rgb_b, pending_rarity }
+//
+// The pending weapon's own colour is in the header rather than looked up from
+// the fit, because the weapon being installed is usually one the player does not
+// own yet: it has no mount to read a colour off.
+#define HF_UI_FIT_HEADER 9
+// Per mount: { id, kind, level, mount, rgb_r, rgb_g, rgb_b, rarity }. An empty
+// mount has id == -1 and nothing else filled in.
+#define HF_UI_FIT_STRIDE 8
+#define HF_UI_FIT_CAP (HF_UI_FIT_HEADER + HF_WEAPON_SLOTS * HF_UI_FIT_STRIDE)
+
+int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap);
+// Installs the waiting weapon in `slot`. Ignored when nothing is waiting.
+void hf_bridge_fit_place(hf_bridge *br, int slot);
+// The display name and the one-line designation of any weapon in the table, by
+// id, with no run involved: the picker names mounts the player may not own.
+int hf_bridge_weapon_name(int id, char *out, int cap);
+int hf_bridge_weapon_desc(int id, char *out, int cap);
+
+// The player's gun mounts, in the hull's own frame and in the snapshot's world
+// units, so a screen can draw them on the hull the player is flying rather than
+// on a diagram of one. Floats out: { x, y } pairs. Returns how many were
+// written. These are the hull's WEAPON modules — where the guns physically are
+// — not the fit's slots, which are a list of what is installed.
+//
+// The cap is generous on purpose: a capital's hull carries more gun mounts than
+// the player has slots, and a cap that fitted the fit would silently hide the
+// mounts of the biggest hull in the game.
+#define HF_MOUNT_CAP 32 // { x, y } pairs
+int hf_bridge_player_mounts(hf_bridge *br, float *out, int cap);
+
+// Development only: puts a weapon in the player's hands and leaves the picker
+// up, so the screen can be photographed without waiting for a chest to drop a
+// weapon at a moment when a screenshot is being taken. Uses the real offer path
+// — the same `offer_weapon` a card uses — so what is photographed is what the
+// game shows.
+bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id);
+
 // Turns the run's own card and chest resolution off, so a window can answer
 // them. Idempotent.
 void hf_bridge_set_interactive(hf_bridge *br, bool on);
