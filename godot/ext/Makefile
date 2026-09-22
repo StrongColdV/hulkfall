@@ -85,7 +85,13 @@ LAYOUT_DEPS := hf_bridge.h $(HFSRC)/engine/core.h $(HFSRC)/game/fx.h $(HFSRC)/ga
 layout:
 	python3 ../tools/gen_layout_gd.py $(LAYOUT_DEPS) $(LAYOUT)
 
+# The generated copy is compared from $(BUILD), which a fresh checkout does not
+# have yet. The generator then cannot write its scratch file, and the target said
+# "hf_layout.gd is out of date" — which is not what happened and is not fixable
+# by running `make layout`. `make check` runs this first, before anything has
+# been compiled, so the directory has to be made here.
 check-layout:
+	@mkdir -p $(BUILD)
 	@python3 ../tools/gen_layout_gd.py $(LAYOUT_DEPS) $(BUILD)/layout.gd 2>/dev/null
 	@diff -u $(LAYOUT) $(BUILD)/layout.gd >/dev/null 2>&1 || { \
 		echo "scripts/hf_layout.gd is out of date with hf_bridge.h -- run 'make layout'"; \
