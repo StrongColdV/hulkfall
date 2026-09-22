@@ -521,6 +521,7 @@ func _ready() -> void:
 	_probe_i.resize(128)
 	_probe_f.resize(8)
 
+	manual = false
 	if not sim.start(seed_value, bot, 1600):
 		push_error("hulkfall: simulation failed to start: %s" % sim.last_error())
 		return
@@ -1090,6 +1091,15 @@ func restart_run() -> void:
 	frame = 0
 	accumulator = 0.0
 	run_index += 1
+	# The new run gets a fresh simulation with the bot armed again, so the
+	# handover flag has to go back with it. It did not, and that is the whole
+	# bug: take the controls once, and from the next run onward `manual` was
+	# still true, so reset_input() was never called again, the C side's bot
+	# stayed "duel", and bot_input() overwrote the player's axes every tick
+	# before tick_player() could read them. The ship flew itself and nothing
+	# the player did reached it — and it looked exactly like the handover never
+	# happening, which is why I spent two fixes on the wrong end of it.
+	manual = false
 	if not sim.start_meta(seed_value + run_index, bot, 1600):
 		push_error("hulkfall: run failed to start: %s" % sim.last_error())
 		return
