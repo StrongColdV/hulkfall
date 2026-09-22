@@ -1285,10 +1285,23 @@ func sample_input() -> void:
 	# the ship and concluded the controls were broken. It was the right
 	# conclusion. The threshold is a few pixels because a mouse that has been
 	# nudged by a pixel is not a decision.
-	var mouse := world.get_global_mouse_position()
+	# Both the handover test and the aim come off the viewport now.
+	#
+	# `world.get_global_mouse_position()` was the previous answer and it is not
+	# reliable here: the camera is a *child* of world, so world's own transform
+	# is identity and what comes back is screen pixels with the camera left out.
+	# A ship sitting five thousand units from the origin would then be told to
+	# aim at a point near the canvas origin.
+	#
+	# The screen position cannot be ambiguous — it is what the pointer is — and
+	# the world position is that run through the inverse of the canvas
+	# transform, which is the transform the camera actually contributes.
+	var vp := get_viewport()
+	var screen := vp.get_mouse_position()
+	var mouse := vp.get_canvas_transform().affine_inverse() * screen
 	if not manual:
-		var moved := manual_mouse != Vector2.ZERO and mouse.distance_to(manual_mouse) > 3.0
-		manual_mouse = mouse
+		var moved := manual_mouse != Vector2.ZERO and screen.distance_to(manual_mouse) > 3.0
+		manual_mouse = screen
 		if thrust != Vector2.ZERO or firing or moved:
 			manual = true
 			sim.reset_input()
