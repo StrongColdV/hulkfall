@@ -1241,9 +1241,26 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, sprite_buf)
 	if img == null:
 		return
+	# A handle is not a sprite, it is a slot, and slots are reused by things that
+	# are not the same size. Wreckage is the case that made this visible: every
+	# shard is cut out of a hull at its own dimensions and put in the first free
+	# slot of the debris pool, so `HF_SPRITE_DEBRIS_BASE + i` is one size this
+	# second and another the next. A ship's own damaged sprite recycles the same
+	# way when an enemy dies and its pool slot is handed to a different class.
+	#
+	# `ImageTexture.update()` refuses an image whose size differs from the
+	# texture's. It does not resize and it does not throw: it prints an error and
+	# leaves the old pixels in place — so the shard is drawn as whatever shard
+	# used that slot before it, at that shard's dimensions. The error line ran on
+	# most frames of every run and had been read as noise.
+	#
+	# So a size change is a new texture, not an update. The membrane goes with it,
+	# because a contour traced around the old hull is the wrong shape for the new
+	# one and the emitter would project a shield onto a ship that is not there.
 	var tex: ImageTexture = textures.get(handle)
-	if tex == null:
+	if tex == null or tex.get_width() != w or tex.get_height() != h:
 		textures[handle] = ImageTexture.create_from_image(img)
+		membranes.erase(handle)
 	else:
 		tex.update(img)
 	# Built on the first upload for a handle and never again, so a hit — which
