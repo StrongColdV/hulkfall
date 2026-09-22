@@ -50,6 +50,21 @@ void hf_debris_pool_free(hf_debris_pool *p, SDL_Renderer *ren);
 bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
                            const hf_chunk *c, float dirx, float diry, hf_rng *rng);
 
+// Throws the modules a hit knocked off a hull that is still a hull.
+//
+// A section that comes loose is a chunk and leaves as one body. A module that
+// dies where it stands used to leave nothing behind but a hole, so a ship under
+// sustained fire was erased plate by plate with nothing to show for it: this is
+// the plate itself, tumbling away, cut from the artwork of the ship it came off.
+//
+// `budget` caps how many bodies one hit may make. A module smaller than
+// HF_FLAKE_MIN_PX across is not worth a texture — it becomes sparks and smoke
+// in the caller instead — and the whole set is cut from a single readback of
+// the sprite, because the readback is the expensive half.
+#define HF_FLAKE_MIN_PX 6
+int hf_debris_spawn_flakes(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
+                           const hf_flake *flakes, int n, float dirx, float diry, int budget, hf_rng *rng);
+
 void hf_debris_tick(hf_debris_pool *p, hf_fx_pool *fx, float dt, hf_rng *rng);
 
 // ── the physics that makes a wreck a wreck ───────────────────────────────────

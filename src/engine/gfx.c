@@ -25,6 +25,18 @@ SDL_FColor hf_with_alpha(SDL_FColor c, float a) { return (SDL_FColor){c.r, c.g, 
 
 // ── context ──────────────────────────────────────────────────────────────────
 
+// How many contexts are up at once.
+//
+// SDL is initialized per context and torn down only when the last one goes.
+// `SDL_Quit` is not a decrement: it shuts the whole library down, renderers and
+// windows included, so a second context stopping used to destroy the first
+// one's renderer. The check harness starts a bridge per drill and keeps the
+// main one running across them, so from the first drill onward that renderer
+// was dead — and the sprite read that proves the pixel path failed with
+// "Parameter 'renderer' is invalid" on a line nobody read. A proof that fails
+// quietly is worse than no proof, because it is believed.
+static int hf_gfx_live;
+
 bool hf_gfx_init(hf_gfx *g, const char *title, int w, int h, bool headless) {
   *g = (hf_gfx){0};
   g->w = w;
@@ -43,6 +55,7 @@ bool hf_gfx_init(hf_gfx *g, const char *title, int w, int h, bool headless) {
     fprintf(stderr, "hulkfall: SDL_Init failed: %s\n", SDL_GetError());
     return false;
   }
+  hf_gfx_live++;
 
   const SDL_WindowFlags flags = headless ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
   g->win = SDL_CreateWindow(title, w, h, flags);
@@ -83,7 +96,8 @@ void hf_gfx_free(hf_gfx *g) {
   if (g->font_big) hf_font_free(g->font_big);
   if (g->ren) SDL_DestroyRenderer(g->ren);
   if (g->win) SDL_DestroyWindow(g->win);
-  SDL_Quit();
+  if (hf_gfx_live > 0) hf_gfx_live--;
+  if (hf_gfx_live == 0) SDL_Quit();
   *g = (hf_gfx){0};
 }
 

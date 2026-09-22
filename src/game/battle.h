@@ -247,6 +247,11 @@ typedef struct {
   uint64_t ricochets;
   uint64_t non_penned;
   uint64_t chunks_detached;
+  // Single modules thrown off a hull that is still flying, as opposed to the
+  // sections counted above. It is the number that says whether "modules come
+  // off" is happening in play or only in the code, and it is the only way to
+  // tell a busy fight from a fight where nothing is being knocked loose.
+  uint64_t plates_knocked;
   uint64_t shots_fired;
   uint64_t enemy_shots;
   uint64_t elites_spawned;

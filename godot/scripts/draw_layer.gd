@@ -321,7 +321,7 @@ func _draw_debris() -> void:
 		battle.draw_ship(self, tex, Vector2(f[b + HulkfallBattle.SD_X], f[b + HulkfallBattle.SD_Y]),
 				f[b + HulkfallBattle.SD_ROT], f[b + HulkfallBattle.SD_SCALE], tint)
 
-# ── small craft, matter, and the boss bar ────────────────────────────────────
+# ── small craft and matter ───────────────────────────────────────────────────
 
 # Living hulls are not drawn here any more. Each is its own lit node — see
 # hull_field.gd — because a material belongs to a canvas item, not to a draw
@@ -330,28 +330,44 @@ func _draw_debris() -> void:
 #
 # What is left is everything about a ship that should not be lit: strike craft,
 # which are drawn shapes rather than sprites and would only smear under a normal
-# derived from luminance, the smoke and blood that occlude, and the boss bar,
-# which is a readout about the world rather than part of it.
+# derived from luminance, and the smoke and blood that occlude.
+#
+# A boss has no health bar. It used to: a red strip over the hull, and the
+# strip was the reason the ship under it did not have to say anything. What
+# says it now is the ship — modules come off it, and a hull with its plating
+# gone reads as a hull that is losing, which is a thing the player can see from
+# anywhere on the field instead of a number they have to look up to read.
 func _draw_ships() -> void:
 	var f: PackedFloat32Array = battle.floats
 	var i: PackedInt32Array = battle.ints
 
-	# A boss gets a health bar over it: the one fight in a level that is a fight
-	# rather than a wave, and the player needs to see it ending.
+	# A ring around an elite, a red double ring around a boss. The C renderer
+	# has drawn these since it existed and this one never did, which is the
+	# reason the boss bar was the only thing in the game marking a boss at all —
+	# and taking the bar away without this would have left a boss with no mark
+	# of any kind. A ring is not a readout about the ship, it is a way to pick
+	# the dangerous hull out of a swarm at a glance: without it an elite is just
+	# another ship that inexplicably takes ten times as long to kill.
+	#
+	# Drawn in world units under the battle camera, so the radius grows with the
+	# hull and the ring stays around it at any zoom.
 	var n_ships := int(f[HulkfallBattle.H_N_SHIPS])
 	var ships_at := _ships_at()
 	for s in n_ships:
 		var b := ships_at + s * HulkfallBattle.SH_SHIP
 		var base := battle.i_ships + s * HulkfallBattle.SI_STRIDE
-		if not (i[base + HulkfallBattle.SI_FLAGS] & HulkfallBattle.SHIPF_BOSS):
+		var flags := i[base + HulkfallBattle.SI_FLAGS]
+		var boss := (flags & HulkfallBattle.SHIPF_BOSS) != 0
+		var elite := (flags & HulkfallBattle.SHIPF_ELITE) != 0
+		if not (boss or elite):
 			continue
+		var pos := Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y])
 		var length := f[b + HulkfallBattle.SH_LENGTH]
-		var bar_w := length * 0.9
-		var bar := Rect2(f[b + HulkfallBattle.SH_X] - bar_w * 0.5,
-				f[b + HulkfallBattle.SH_Y] - length * 0.85, bar_w, maxf(3.0, length * 0.055))
-		draw_rect(bar, Color(0.05, 0.05, 0.07, 0.75), true)
-		draw_rect(Rect2(bar.position, Vector2(bar.size.x * f[b + HulkfallBattle.SH_HULL_FRAC], bar.size.y)),
-				Color(0.92, 0.28, 0.24, 0.95), true)
+		var r := length * 0.5 + (22.0 if boss else 9.0)
+		var col := Color(0.95, 0.22, 0.20, 0.9) if boss else Color(1.0, 0.59, 0.27, 0.63)
+		draw_arc(pos, r, 0.0, TAU, 40, col, 2.0 if boss else 1.0, true)
+		if boss:
+			draw_arc(pos, r * 0.86, 0.0, TAU, 40, Color(0.95, 0.22, 0.20, 0.35), 1.0, true)
 
 	# Matter particles are drawn over the hulls here rather than in the additive
 	# pass, because smoke occludes and blood stains.

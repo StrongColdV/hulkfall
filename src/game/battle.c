@@ -758,6 +758,64 @@ static void spill_chunks(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, const h
   if (hit->n_chunks > 0) hf_ship_remove_chunks(ship, ren, hit);
 }
 
+// What a hit knocked off a hull that is still a hull.
+//
+// `spill_chunks` above answers the section that came loose; this answers the
+// plate, the gun or the bunker that died where it stood. Both matter and they
+// are not the same event: a section leaves as one heavy body, a module leaves
+// as a chip of the ship's own artwork, and the hole it leaves behind is what
+// the player reads as damage. Until this existed, a hull under sustained fire
+// was erased plate by plate with nothing flying and nothing to look at.
+//
+// Every flake gets sparks on the wound. Only the ones big enough to be a shape
+// on screen get a body, and only for hulls near enough to the player to be
+// looked at — the readback that cuts a piece is the expensive half of this, and
+// a fight thirty screens away does not need it.
+#define HF_FLAKE_BODIES 3
+#define HF_FLAKE_NEAR 1200.0f
+
+static void spill_flakes(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, const hf_hit_result *hit, float dirx,
+                         float diry) {
+  if (hit->n_flakes <= 0 || !ship->design) return;
+  const bool living = ship->design->material == HF_MAT_FLESH;
+  const float cr = cosf(ship->rot), sr = sinf(ship->rot);
+
+  for (int i = 0; i < hit->n_flakes; i++) {
+    const hf_flake *f = &hit->flakes[i];
+    const float ox = f->local_x * cr - f->local_y * sr;
+    const float oy = f->local_x * sr + f->local_y * cr;
+    const float len = sqrtf(ox * ox + oy * oy) + 1e-3f;
+    // Outward from the hull's own centre, so a wound on the far side sprays
+    // away from the ship instead of into its middle.
+    const float nx = ox / len, ny = oy / len;
+    const float px = ship->x + ox, py = ship->y + oy;
+
+    // Spark count from the size of what was knocked out: a bunker going throws
+    // more than a vent, and the player can read how bad that hit was from the
+    // spray alone.
+    int n = 4 + (int)f->pw * (int)f->ph / 240;
+    if (n > 14) n = 14;
+    if (living) {
+      hf_fx_blood(&b->fx, &b->fx_rng, px, py, nx, ny, n, 170.0f, true);
+    } else {
+      hf_fx_sparks(&b->fx, &b->fx_rng, px, py, nx, ny, n, 210.0f, hf_rgba(255, 216, 152, 245));
+      // A little comes back the other way: the round that did it went in, and
+      // what it hit comes out of the hole it made.
+      hf_fx_sparks(&b->fx, &b->fx_rng, px, py, -nx, -ny, 3, 95.0f, hf_rgba(255, 148, 66, 215));
+    }
+  }
+
+  const float dx = ship->x - b->player.x, dy = ship->y - b->player.y;
+  if (dx * dx + dy * dy > HF_FLAKE_NEAR * HF_FLAKE_NEAR) return;
+
+  const int made = hf_debris_spawn_flakes(&b->debris, ren, &b->fx, ship, hit->flakes, hit->n_flakes, dirx, diry,
+                                          HF_FLAKE_BODIES, &b->fx_rng);
+  if (made > 0) {
+    b->plates_knocked += (uint64_t)made;
+    if (b->tick % 4 == 0) hf_snd_play_at(HF_SND_SECTION_TORN, ship->x, ship->y, b->player.x, b->player.y);
+  }
+}
+
 // What a round is worth against heavy plate. The projectile kind is the round
 // type the weapon table already chose, so nothing has to be threaded through
 // the firing code: a slug defeats plate, a shell does not care about it, and a
@@ -963,6 +1021,7 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
   }
 
   spill_chunks(b, ren, ship, &hit, dirx, diry, is_player);
+  spill_flakes(b, ren, ship, &hit, dirx, diry);
 
   if (hit.core_lost) ship_destroyed_effects(b, ship, is_player);
   if (out) *out = hit;

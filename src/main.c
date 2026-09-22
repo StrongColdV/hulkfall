@@ -1566,11 +1566,26 @@ static void test_boss(hf_gfx *g) {
 
   check(seen, "boss: the first boss has arrived by its minute");
   const hf_named_hull *first_boss = hf_boss_hull(0);
-  check(seen && first_boss && boss_size == (int)first_boss->size,
-        "boss: it is built on the hull class its roster names");
+  // What the first boss flies is the level's decision, not the roster's.
+  //
+  // Level one is the drawn pirate capitals — the player asked for the drawn
+  // pirates to be the whole level, bosses included — while the roster entry
+  // still supplies the name and the multipliers. This check spent a long time
+  // failing because it kept asserting the roster's hull class against a hull
+  // nobody flies any more, and it was the selftest, which nothing was running:
+  // `make check` is a different suite and it stayed green throughout.
+  const hf_level_boss *first_slot = hf_level_boss_at(&HF_LEVELS[0], 0);
+  const bool first_is_drawn = first_slot && first_slot->art_size >= 0;
+  const int want_size = first_is_drawn ? first_slot->art_size : (first_boss ? (int)first_boss->size : -1);
+  check(seen && first_boss && boss_size == want_size, "boss: it is built on the hull class its level asks for");
   check(seen && first_boss && boss_faction == (int)first_boss->faction, "boss: it belongs to the right faction");
-  check(seen && boss_named == HF_BOSSES[0].named, "boss: the hull on the field is the ship the roster names");
-  check(seen && (float)boss_mods == boss_max_hull, "boss: its module count was recorded for the health bar");
+  // A drawn hull is not a roster hull: it has no entry of its own, so `named`
+  // is -1 on it. The roster entry is still where the reward and the multipliers
+  // come from, and this keeps the two from being taken for each other.
+  check(seen && (first_is_drawn ? boss_named == -1 : boss_named == HF_BOSSES[0].named),
+        "boss: the hull on the field is the one the level asks for");
+  check(seen && (float)boss_mods == boss_max_hull,
+        "boss: its module count was recorded, which is what the hull fraction is measured against");
   check(seen && boss_roster == 0, "boss: it knows which roster entry it is");
 
   // Scaled past a plain hull of its own class, which is the claim that

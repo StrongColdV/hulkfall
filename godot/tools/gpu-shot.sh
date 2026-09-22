@@ -67,7 +67,12 @@ if [ -z "${HF_SHOT_ALLOW_STALE:-}" ]; then
     echo "gpu-shot: no $so; build it with 'make -C godot/ext'" >&2
     exit 4
   fi
-  stale=$(find "$ROOT/src" "$ROOT/godot/ext" \( -name '*.c' -o -name '*.h' \) -newer "$so" 2>/dev/null | head -5)
+  # src/main.c is excluded on purpose: it owns a main() and a command line, the
+  # extension's makefile filters it out, and it is therefore the one source file
+  # that cannot change what a frame looks like. Counting it made the check cry
+  # wolf every time the standalone build was touched, and a guard that fires on
+  # things that cannot matter is a guard people learn to skip.
+  stale=$(find "$ROOT/src" "$ROOT/godot/ext" \( -name '*.c' -o -name '*.h' \) ! -path "$ROOT/src/main.c" -newer "$so" 2>/dev/null | head -5)
   if [ -n "$stale" ]; then
     echo "gpu-shot: the extension predates these sources, so the shot would not contain them:" >&2
     echo "$stale" | sed 's/^/  /' >&2

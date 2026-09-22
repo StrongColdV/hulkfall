@@ -1209,29 +1209,13 @@ static void draw_boss_indicator(hf_gfx *g, const hf_battle *b, const hf_view *v)
   hf_text_center(g->ren, g->font, ix, iy - 6.0f, hf_boss_name(boss->boss_index), hf_with_alpha(HF_RED_F, 0.8f));
 }
 
-// The boss health bar, across the top of the frame. It is the one bar in the
-// game that is worth this much screen.
-static void draw_boss_bar(hf_gfx *g, const hf_battle *b) {
-  if (b->boss_enemy < 0 || b->boss_enemy >= HF_ENEMY_MAX) return;
-  const hf_enemy *boss = &b->enemies.items[b->boss_enemy];
-  if (!boss->alive || boss->ship.destroyed) return;
-
-  const float w = (float)g->w * 0.44f;
-  const SDL_FRect r = {((float)g->w - w) * 0.5f, 26.0f, w, 22.0f};
-  hf_panel(g->ren, r, hf_rgba(10, 5, 8, 205), hf_with_alpha(HF_RED_F, 0.6f));
-
-  const float frac = hf_ship_hull_fraction(&boss->ship);
-  hf_bar(g->ren, (SDL_FRect){r.x + 8, r.y + 11, r.w - 16, 7}, frac, HF_RED_F, hf_rgba(150, 50, 50, 190));
-
-  // The ship's name, and under it what it is: the class line is what turns a
-  // name into a fact the player can act on ("a cruiser" is a plan, "SALT
-  // WIDOW" is a memory).
-  hf_text(g->ren, g->font, r.x + 8, r.y - 22, hf_boss_name(boss->boss_index), HF_RED_F);
-  hf_text(g->ren, g->font, r.x + 8, r.y - 11, hf_boss_class(boss->boss_index), hf_with_alpha(HF_WHITE_F, 0.55f));
-  char buf[64];
-  snprintf(buf, sizeof buf, "%d/%d", boss->ship.n_alive, boss->ship.design->n_mods);
-  hf_text_right(g->ren, g->font, r.x + r.w - 8, r.y - 11, buf, hf_with_alpha(HF_WHITE_F, 0.7f));
-}
+// There is no boss health bar. There was one — a red strip across the top with
+// the ship's name and its module count — and it was removed with the one in the
+// Godot renderer, because a bar over a hull is a number about the ship instead
+// of a state of the ship. What a boss fight has to show is the boss coming
+// apart: plating gone, holes where modules were, pieces tumbling off it. The
+// off-screen arrow below stays, because that is not a readout about the boss,
+// it is how the player finds it at all.
 
 // Salvage, drawn as the wreckage it is: the colour says what it is worth, so
 // the player learns to cross the arena for a core and ignore scrap when it is
@@ -1903,7 +1887,6 @@ void hf_render_battle(hf_gfx *g, const hf_battle *b, const hf_meta *meta, uint64
   hf_gfx_scene_end(g);
 
   render_battle_hud(g, b);
-  draw_boss_bar(g, b);
   draw_boss_indicator(g, b, &v);
   draw_growth_flash(g, b, &v);
   if (b->choosing) draw_card_screen(g, b);

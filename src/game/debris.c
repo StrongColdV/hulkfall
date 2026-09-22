@@ -39,32 +39,22 @@ static hf_debris *claim(hf_debris_pool *p) {
   return worst;
 }
 
-// Copies the chunk's own pixels out of the parent's artwork.
+// Copies the chunk's own pixels out of a surface of the parent's artwork.
 //
 // Every pixel is looked up back to the module that owns it, so the copy keeps
 // exactly the modules in this chunk and drops the neighbours — which is what
 // makes two pieces from the same hull into two different shapes rather than
 // two rectangles of the same wreck.
-static hf_sprite *cut_chunk_sprite(SDL_Renderer *ren, const hf_ship *parent, const hf_chunk *c) {
-  const hf_ship_design *d = parent->design;
-  const hf_sprite *src = hf_ship_sprite(parent);
-  if (!src || c->pw <= 0 || c->ph <= 0) return NULL;
-
-  SDL_Texture *prev = SDL_GetRenderTarget(ren);
-  if (!SDL_SetRenderTarget(ren, src->tex)) return NULL;
-  SDL_Surface *full = SDL_RenderReadPixels(ren, NULL);
-  SDL_SetRenderTarget(ren, prev);
-  if (!full) return NULL;
-
-  SDL_Surface *argb = SDL_ConvertSurface(full, SDL_PIXELFORMAT_ARGB8888);
-  SDL_DestroySurface(full);
-  if (!argb) return NULL;
+//
+// `ox, oy` is where this surface starts inside the sprite: a chunk can be cut
+// from the whole sprite or from a small rectangle read back for it, and the
+// pixel coordinates in the chunk are always sprite coordinates.
+static hf_sprite *cut_sprite_from_argb(SDL_Renderer *ren, const hf_ship_design *d, const hf_chunk *c,
+                                       const SDL_Surface *argb, int ox, int oy) {
+  if (!argb || c->pw <= 0 || c->ph <= 0) return NULL;
 
   SDL_Surface *out = SDL_CreateSurface(c->pw, c->ph, SDL_PIXELFORMAT_ARGB8888);
-  if (!out) {
-    SDL_DestroySurface(argb);
-    return NULL;
-  }
+  if (!out) return NULL;
   SDL_FillSurfaceRect(out, NULL, 0);
 
   uint8_t in_chunk[HF_MOD_MAX];
@@ -77,19 +67,33 @@ static hf_sprite *cut_chunk_sprite(SDL_Renderer *ren, const hf_ship *parent, con
 
   for (int y = 0; y < c->ph; y++) {
     for (int x = 0; x < c->pw; x++) {
-      const int sx = c->px + x, sy = c->py + y;
+      const int sx = c->px + x - ox, sy = c->py + y - oy;
       if (sx < 0 || sy < 0 || sx >= argb->w || sy >= argb->h) continue;
-      const int m = hf_ship_module_at_pixel(d, sx, sy);
+      const int m = hf_ship_module_at_pixel(d, c->px + x, c->py + y);
       if (m < 0 || !in_chunk[m]) continue;
       memcpy(dst_px + (size_t)y * (size_t)dst_pitch + (size_t)x * 4,
              src_px + (size_t)sy * (size_t)src_pitch + (size_t)sx * 4, 4);
     }
   }
 
-  hf_sprite *sp = hf_sprite_from_surface(ren, out);
-  SDL_DestroySurface(argb);
+  hf_sprite *sp = hf_sprite_new(ren, c->pw, c->ph);
+  if (!sp) {
+    SDL_DestroySurface(out);
+    return NULL;
+  }
+  // Uploaded into the texture rather than wrapped in a sprite, and that is not
+  // a shortcut. `hf_sprite_from_surface` keeps a *borrowed* pointer to the
+  // surface it is given, and this one is freed on the next line: the sprite
+  // would be left pointing at freed memory that the bridge reads back when the
+  // renderer asks for this piece. That is the same bug the normal bake shipped
+  // once and had to be dug out of, and it is invisible until the allocator
+  // reuses the block.
+  if (!SDL_UpdateTexture(sp->tex, NULL, out->pixels, out->pitch)) {
+    hf_sprite_free(sp);
+    SDL_DestroySurface(out);
+    return NULL;
+  }
   SDL_DestroySurface(out);
-  if (!sp) return NULL;
 
   // Fresh contour, so a piece of wreckage reads as a solid object exactly the
   // way the intact hull did.
@@ -97,12 +101,70 @@ static hf_sprite *cut_chunk_sprite(SDL_Renderer *ren, const hf_ship *parent, con
   return sp;
 }
 
-bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
-                           const hf_chunk *c, float dirx, float diry, hf_rng *rng) {
-  const hf_ship_design *d = parent->design;
-  if (!d || c->n_mods <= 0) return false;
+// Reads a sprite back into a CPU surface. `roi` is the part wanted, in sprite
+// pixels, or NULL for all of it.
+//
+// The rect matters: reading the whole render target is a 1600x900 copy, and a
+// hull that is being shot apart loses a module several times a second. A chunk
+// is large enough that the whole sprite is the honest thing to read; a knocked
+// off plate is thirty pixels across, and reading the frame to get it would be
+// the kind of cost that only shows up in a real fight.
+//
+// A sprite loaded from a PNG has no pixels to read back: its texture was made
+// from a surface rather than rendered into, and the readback returns noise —
+// which is exactly what a hull covered in noise looked like. The surface it was
+// made from is the real artwork, so the rect comes straight out of that.
+static SDL_Surface *read_sprite_argb(SDL_Renderer *ren, const hf_sprite *src, const SDL_Rect *roi) {
+  if (!src) return NULL;
+  SDL_Rect all = {0, 0, src->w, src->h};
+  SDL_Rect want = all;
+  if (roi) {
+    if (!SDL_GetRectIntersection(roi, &all, &want) || want.w <= 0 || want.h <= 0) return NULL;
+  }
 
-  hf_sprite *sp = cut_chunk_sprite(ren, parent, c);
+  if (src->src) {
+    const SDL_Surface *surf = src->src;
+    const SDL_PixelFormatDetails *f = SDL_GetPixelFormatDetails(surf->format);
+    if (!f || f->bytes_per_pixel != 4) return NULL;
+    SDL_Surface *out = SDL_CreateSurface(want.w, want.h, SDL_PIXELFORMAT_ARGB8888);
+    if (!out) return NULL;
+    for (int y = 0; y < want.h; y++) {
+      const uint8_t *row = (const uint8_t *)surf->pixels + (size_t)(want.y + y) * surf->pitch;
+      uint32_t *dst = (uint32_t *)((uint8_t *)out->pixels + (size_t)y * out->pitch);
+      for (int x = 0; x < want.w; x++) {
+        uint8_t r, g, b, a;
+        SDL_GetRGBA(((const uint32_t *)row)[want.x + x], f, NULL, &r, &g, &b, &a);
+        dst[x] = SDL_MapRGBA(SDL_GetPixelFormatDetails(out->format), NULL, r, g, b, a);
+      }
+    }
+    return out;
+  }
+
+  SDL_Texture *prev = SDL_GetRenderTarget(ren);
+  if (!SDL_SetRenderTarget(ren, src->tex)) return NULL;
+  SDL_Surface *part = SDL_RenderReadPixels(ren, &want);
+  SDL_SetRenderTarget(ren, prev);
+  if (!part) return NULL;
+
+  SDL_Surface *argb = SDL_ConvertSurface(part, SDL_PIXELFORMAT_ARGB8888);
+  SDL_DestroySurface(part);
+  return argb;
+}
+
+static hf_sprite *cut_chunk_sprite(SDL_Renderer *ren, const hf_ship *parent, const hf_chunk *c) {
+  const hf_ship_design *d = parent->design;
+  if (!d) return NULL;
+  SDL_Surface *argb = read_sprite_argb(ren, hf_ship_sprite(parent), NULL);
+  if (!argb) return NULL;
+  hf_sprite *sp = cut_sprite_from_argb(ren, d, c, argb, 0, 0);
+  SDL_DestroySurface(argb);
+  return sp;
+}
+
+// Puts a body in the world for a piece whose sprite has already been cut.
+static bool spawn_body(hf_debris_pool *p, hf_fx_pool *fx, const hf_ship *parent, const hf_chunk *c, hf_sprite *sp,
+                       float dirx, float diry, hf_rng *rng) {
+  const hf_ship_design *d = parent->design;
   if (!sp) return false;
 
   hf_debris *b = claim(p);
@@ -141,6 +203,71 @@ bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx,
   p->spawned++;
   if (fx) hf_fx_smoke(fx, rng, b->x, b->y, 3 + c->n_mods / 3, 14.0f, (float)c->n_mods * 0.5f + 3.0f);
   return true;
+}
+
+bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
+                           const hf_chunk *c, float dirx, float diry, hf_rng *rng) {
+  if (!parent->design || c->n_mods <= 0) return false;
+  hf_sprite *sp = cut_chunk_sprite(ren, parent, c);
+  return spawn_body(p, fx, parent, c, sp, dirx, diry, rng);
+}
+
+int hf_debris_spawn_flakes(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
+                           const hf_flake *flakes, int n, float dirx, float diry, int budget, hf_rng *rng) {
+  const hf_ship_design *d = parent ? parent->design : NULL;
+  if (!d || !d->sprite || n <= 0 || budget <= 0) return 0;
+
+  // One readback for the whole hit, over the smallest rectangle that holds
+  // every flake worth a body. Modules knocked off in one burst are next to each
+  // other, so this is a small rect and not a second full-sprite copy.
+  int x0 = 1 << 20, y0 = 1 << 20, x1 = -1, y1 = -1;
+  int worth = 0;
+  for (int i = 0; i < n && worth < budget; i++) {
+    const hf_flake *f = &flakes[i];
+    if (f->pw < HF_FLAKE_MIN_PX || f->ph < HF_FLAKE_MIN_PX) continue;
+    worth++;
+    if (f->px < x0) x0 = f->px;
+    if (f->py < y0) y0 = f->py;
+    if (f->px + f->pw > x1) x1 = f->px + f->pw;
+    if (f->py + f->ph > y1) y1 = f->py + f->ph;
+  }
+  if (worth == 0) return 0;
+
+  SDL_Rect roi = {x0, y0, x1 - x0, y1 - y0};
+  SDL_Surface *argb = read_sprite_argb(ren, d->sprite, &roi);
+  if (!argb) return 0;
+
+  // The surface holds the intersection of the rect asked for and the sprite, so
+  // where it starts is not necessarily where the rect did.
+  SDL_Rect all = {0, 0, d->sprite->w, d->sprite->h};
+  SDL_Rect got = {0, 0, 0, 0};
+  SDL_GetRectIntersection(&roi, &all, &got);
+
+  int made = 0;
+  for (int i = 0; i < n && made < budget; i++) {
+    const hf_flake *f = &flakes[i];
+    if (f->pw < HF_FLAKE_MIN_PX || f->ph < HF_FLAKE_MIN_PX) continue;
+
+    // The plate as it was designed, not as it is now: the module died on this
+    // hit, so its pixels are already a hole in the damaged copy of the sprite.
+    // A piece of a ship has to look like the ship, not like the hole it left.
+    hf_chunk c;
+    memset(&c, 0, sizeof c);
+    c.mods[0] = f->mod;
+    c.n_mods = 1;
+    c.local_x = f->local_x;
+    c.local_y = f->local_y;
+    c.px = f->px;
+    c.py = f->py;
+    c.pw = f->pw;
+    c.ph = f->ph;
+
+    hf_sprite *sp = cut_sprite_from_argb(ren, d, &c, argb, got.x, got.y);
+    if (spawn_body(p, fx, parent, &c, sp, dirx, diry, rng)) made++;
+  }
+
+  SDL_DestroySurface(argb);
+  return made;
 }
 
 void hf_debris_tick(hf_debris_pool *p, hf_fx_pool *fx, float dt, hf_rng *rng) {

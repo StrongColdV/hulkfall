@@ -86,6 +86,27 @@ typedef struct {
   int hp;                 // total remaining hit points in the group
 } hf_chunk;
 
+// A module that was knocked out by this hit and is still attached to the rest
+// of the hull.
+//
+// A section that loses its path to the core is a chunk, and a chunk is already
+// a flying piece: it leaves as one body and takes its pixels with it. A module
+// that dies where it stands — the common case, and the one a player causes with
+// every burst that lands — used to become a hole and nothing else, which reads
+// as a hull being erased rather than shot apart. What the caller needs in order
+// to answer that is where the module was, how big it was in the artwork, and
+// what it was made of.
+//
+// The list is capped because a magazine chain can kill a dozen modules in one
+// hit, and a dozen bodies is a dozen textures cut out of one hull in one tick.
+#define HF_MAX_FLAKES 8
+typedef struct {
+  uint8_t mod;            // index in the design
+  uint8_t kind;           // hf_cell_kind, so the caller can choose the sparks
+  float local_x, local_y; // centroid in the parent's local frame
+  int16_t px, py, pw, ph; // its rect in the parent's sprite pixels
+} hf_flake;
+
 typedef struct {
   int mods_destroyed; // killed by this hit
   int8_t primary_mod;  // the module the shot landed on, or -1
@@ -125,6 +146,14 @@ typedef struct {
   // Modules this hit left in the critical tier, so the caller can put smoke on
   // a hull that is visibly about to fail before it does.
   int mods_critical;
+
+  // ── what was knocked off it ──
+  //
+  // Only modules that died while the hull is still a hull: once the structure
+  // goes, the whole ship is chunks and those already leave as bodies. A hull
+  // that is merely being shot apart is the case this exists for.
+  int n_flakes;
+  hf_flake flakes[HF_MAX_FLAKES];
 } hf_hit_result;
 
 // How a shield is doing.

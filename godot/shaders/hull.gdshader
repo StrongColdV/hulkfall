@@ -196,7 +196,18 @@ void fragment() {
 		lit += env * u_env_energy * out_col.rgb;
 
 		lit += spec * u_spec_energy;
-		lit += u_flash_col * u_flash * 1.5;
+		// The hit flash rides on the ship's own colour instead of replacing it.
+		//
+		// It used to be a flat `u_flash_col * u_flash * 1.5` added on top, and
+		// that is a white silhouette: measured on a pirate capital under fire
+		// from the duel bot, 49.5% of the hull's box sat above luma 210, and
+		// the same hull with nobody shooting it had no blown pixels at all.
+		// The more a ship is shot, the less of it there is to see — in a game
+		// whose whole subject is watching a hull come apart, and with modules
+		// now flying off it, that is backwards. Light landing on a surface is
+		// reflected by that surface, which is also why a flash on the albedo
+		// picks out the seams and the holes instead of erasing them.
+		lit += u_flash_col * u_flash * (0.22 + 0.80 * out_col.rgb);
 
 		// The last second. `heat` is how far into the fuse the hull is, so the
 		// light grows, whitens and quickens as the breakup approaches.

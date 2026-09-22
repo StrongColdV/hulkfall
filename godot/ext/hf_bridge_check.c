@@ -612,6 +612,11 @@ int main(int argc, char **argv) {
   printf("  shedding      %llu bodies over %.0fs, %llu sections detached\n",
          (unsigned long long)br.battle.debris.spawned, (double)seconds,
          (unsigned long long)br.battle.chunks_detached);
+  // Modules knocked off a hull that is still flying, which is a different event
+  // from a section coming loose and the one a player actually watches happen.
+  // Zero here means the plates are not flying at all, whatever the code says.
+  printf("  plates        %llu knocked off, %llu modules destroyed\n",
+         (unsigned long long)br.battle.plates_knocked, (unsigned long long)br.battle.mods_destroyed);
   const int stats = HF_SNAP_HEADER + HF_SNAP_CAMERA;
   printf("  run           time %.1fs  outcome %d  level %d  kills %.0f\n", br.battle.run_time,
          (int)f32[HF_SH_OUTCOME], (int)f32[HF_SH_LEVEL], f32[stats + HF_SS_KILLS]);

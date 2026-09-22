@@ -857,6 +857,30 @@ static int nearest_alive_module(const hf_ship *s, float lx, float ly, float max_
   return best;
 }
 
+// Records a module that just died where it stood, so the caller can put sparks
+// on the wound and throw the plate that used to be there.
+//
+// Deliberately not called for a module that is leaving as part of a chunk: that
+// module already has a body, and it is the chunk's. This is the other case —
+// the hull is still a hull and a piece of it is gone.
+static void note_flake(hf_ship *s, hf_hit_result *r, int idx) {
+  if (!s->design || idx < 0 || idx >= s->design->n_mods) return;
+  if (r->n_flakes >= HF_MAX_FLAKES) return;
+  for (int i = 0; i < r->n_flakes; i++) {
+    if (r->flakes[i].mod == idx) return;
+  }
+  const hf_module *m = &s->design->mods[idx];
+  hf_flake *f = &r->flakes[r->n_flakes++];
+  f->mod = (uint8_t)idx;
+  f->kind = m->kind;
+  f->local_x = m->wx;
+  f->local_y = m->wy;
+  f->px = m->px;
+  f->py = m->py;
+  f->pw = m->pw;
+  f->ph = m->ph;
+}
+
 // Splash: everything adjacent to the impact loses a share. Without this a hull
 // loses one neat cell per hit and the damage never looks like damage.
 //
@@ -881,6 +905,7 @@ static int splash_neighbours(hf_ship *s, int idx, float amount, hf_hit_result *r
       // module to splash report itself as undamaged.
       s->n_alive--;
       killed++;
+      note_flake(s, r, nb);
     } else {
       s->hp[nb] = (uint8_t)(s->hp[nb] - share);
       if (note_module_hit(s, nb, fx, fy) && hf_ship_module_tier(s, nb) >= HF_DMG_CRITICAL) r->mods_critical++;
@@ -941,6 +966,7 @@ static int detonate(hf_ship *s, hf_hit_result *r, int src, float radius, float p
         s->alive[j] = 0;
         s->n_alive--;
         killed++;
+        note_flake(s, r, j);
         if (m->kind == HF_CELL_MAGAZINE && !queued[j] && tail < (int)(sizeof queue / sizeof queue[0])) {
           queued[j] = 1;
           queue[tail++] = j;
@@ -1202,6 +1228,7 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
     s->alive[idx] = 0;
     s->n_alive--;
     r.mods_destroyed = 1;
+    note_flake(s, &r, idx);
 
     if (killed_kind == HF_CELL_MAGAZINE) {
       // A magazine does not chip: it takes its neighbourhood with it.

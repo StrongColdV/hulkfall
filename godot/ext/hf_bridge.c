@@ -103,14 +103,20 @@ static bool sprite_read_rgba(hf_bridge *br, const hf_sprite *spr, uint8_t *out) 
   if (spr->src) return surface_read_rgba(spr, out);
   SDL_Renderer *ren = br->gfx.ren;
   SDL_Texture *prev = SDL_GetRenderTarget(ren);
+  // Cleared first, because SDL keeps the last error around until something
+  // overwrites it: a read that failed for one reason reported whatever the
+  // previous failure had been, and the message sent the reader after the wrong
+  // thing entirely.
+  SDL_ClearError();
   if (!SDL_SetRenderTarget(ren, spr->tex)) {
-    set_error("cannot target sprite: %s", SDL_GetError());
+    set_error("cannot target sprite %dx%d: %s", spr->w, spr->h, SDL_GetError());
     return false;
   }
+  SDL_ClearError();
   SDL_Surface *surf = SDL_RenderReadPixels(ren, NULL);
   SDL_SetRenderTarget(ren, prev);
   if (!surf) {
-    set_error("sprite readback failed: %s", SDL_GetError());
+    set_error("sprite readback %dx%d failed: %s", spr->w, spr->h, SDL_GetError());
     return false;
   }
 
