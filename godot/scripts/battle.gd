@@ -1065,6 +1065,42 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.card_choose(pick)
 				get_viewport().set_input_as_handled()
 
+	# The chest and the module picker, which had no key at all.
+	#
+	# chest_confirm was wired into the --hold path and nowhere else — the same
+	# mistake card_choose had, in the same file, one screen further on. A chest
+	# came up and stayed up: the reveal could be watched and never answered, and
+	# the run stopped there. The user's words were that the window for getting a
+	# level or choosing a module does not close during play.
+	#
+	# A number picks a slot when the screen is asking for one, and otherwise
+	# hurries the reveal along or closes it. Enter and space only ever hurry or
+	# close, because choosing a module is a decision and it should not be made
+	# by the key that means "carry on".
+	if running and sim != null:
+		if sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
+			var choosing: bool = _probe_i[2] != 0
+			var slot := -1
+			if event.keycode == KEY_1 or event.keycode == KEY_KP_1:
+				slot = 0
+			elif event.keycode == KEY_2 or event.keycode == KEY_KP_2:
+				slot = 1
+			elif event.keycode == KEY_3 or event.keycode == KEY_KP_3:
+				slot = 2
+			# Typed on purpose: `:=` on a comparison continued across a line
+			# does not infer, and the failure is a parse error that stops the
+			# whole script loading — which looks like the game hanging, not
+			# like a syntax mistake, because nothing runs far enough to say so.
+			var carry_on: bool = event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER or \
+					event.keycode == KEY_SPACE
+			if choosing:
+				if slot >= 0:
+					sim.chest_confirm(slot)
+					get_viewport().set_input_as_handled()
+			elif slot >= 0 or carry_on:
+				sim.chest_confirm(0)
+				get_viewport().set_input_as_handled()
+
 # Called by the main menu. Kept here rather than in the menu so that the menu
 # does not have to know the hangar exists, let alone how to open it.
 # Same reason as open_hangar: the menu reports a choice, the scene decides what
