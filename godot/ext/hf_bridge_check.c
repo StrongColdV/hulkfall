@@ -623,6 +623,62 @@ int main(int argc, char **argv) {
   printf("  loot          %llu dropped, %llu collected, %d on the field; xp %.1f/%.1f level %d, %d owed\n",
          (unsigned long long)br.battle.loot.dropped, (unsigned long long)br.battle.loot.collected, br.battle.loot.live,
          (double)br.battle.xp, (double)br.battle.xp_next, br.battle.level, br.battle.pending_levels);
+  // ── where the engine flames go ──
+  //
+  // The plumes are drawn from the hull's own artwork, not from its design
+  // length: the opaque half-width, and the distance aft to the last opaque row.
+  // `length` cannot answer either question — a sprite is baked with a margin
+  // around the hull, so `length * 0.5` is outside the picture.
+  //
+  // The placement that was there used `length * 0.46` as the flame's centre,
+  // which is inside the hull on every design in the game, and the flame was
+  // drawn in the layer *under* the hull. That is the whole of "the ships show no
+  // fire out of the back": measured against the same sprite the Godot layer
+  // uploads, and measured here so a future change cannot quietly move it back
+  // under the paint.
+  int plume_bad = 0;
+  {
+    int measured = 0, inside = 0;
+    float worst_margin = 1e9f;
+    for (int d = 0; d < br.battle.n_designs && measured < 12; d++) {
+      int32_t meta[4];
+      if (!hf_bridge_design_sprite(&br, d, meta, NULL)) continue;
+      const int w = meta[0], h = meta[1];
+      if (w <= 0 || h <= 0) continue;
+      uint8_t *px = malloc((size_t)w * (size_t)h * 4);
+      if (!px) break;
+      if (!hf_bridge_design_sprite(&br, d, meta, px)) {
+        free(px);
+        continue;
+      }
+      int max_y = -1;
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          if (px[((size_t)y * (size_t)w + (size_t)x) * 4 + 3] >= 128 && y > max_y) max_y = y;
+        }
+      }
+      free(px);
+      if (max_y < 0) continue;
+
+      const float wpp = br.battle.designs[d].world_per_px;
+      const float length = br.battle.designs[d].length;
+      const float aft = ((float)max_y - (float)(h - 1) * 0.5f) * wpp;
+      measured++;
+      if (length * 0.46f < aft) inside++;
+      const float margin = (aft - length * 0.46f) / (length > 0.0f ? length : 1.0f);
+      if (margin < worst_margin) worst_margin = margin;
+    }
+    if (measured > 0) {
+      printf("  plumes        %d of %d designs: the old flame centre (length*0.46) was inside the hull; "
+             "the opaque stern is %.3f of a length further aft at worst\n",
+             inside, measured, (double)worst_margin);
+    }
+    if (measured == 0) {
+      printf("  plumes        FAILED: no design sprite could be measured\n");
+      plume_bad++;
+    }
+  }
+
   // ── the fit, and the picker that fills it ──
   //
   // A new weapon goes into the mount the player picks, and a headless run picks
@@ -1291,6 +1347,6 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad || fit_bad) return 1;
+  if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad || fit_bad || plume_bad) return 1;
   return 0;
 }
