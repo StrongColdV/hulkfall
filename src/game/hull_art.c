@@ -277,6 +277,29 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
       SDL_DestroySurface(a->sprite);
       continue;
     }
+    // The slots, if the tool has been run. Missing is not an error: a hull with
+    // no slot file still flies, it just has no nozzles placed on it, and
+    // refusing to load the ship over that would be the tail wagging the dog.
+    {
+      char slot_path[512];
+      snprintf(slot_path, sizeof slot_path, "%s/%.*s.slots", dir, (int)stem, e->d_name);
+      FILE *sf = fopen(slot_path, "r");
+      if (sf) {
+        char line[256];
+        while (fgets(line, sizeof line, sf) && a->n_engines < 8) {
+          char kind[32];
+          float sx, sy, sr;
+          if (line[0] == '#' || line[0] == '\n') continue;
+          if (sscanf(line, "%31s %f %f %f", kind, &sx, &sy, &sr) == 4 && !strcmp(kind, "engine")) {
+            a->engines[a->n_engines].x = sx;
+            a->engines[a->n_engines].y = sy;
+            a->engines[a->n_engines].r = sr;
+            a->n_engines++;
+          }
+        }
+        fclose(sf);
+      }
+    }
     snprintf(a->name, sizeof a->name, "%s", base);
     a->size_class = size_class;
     a->length = length;

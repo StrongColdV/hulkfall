@@ -73,6 +73,12 @@ typedef struct {
   // left and a rotated hull has to turn about its middle, not about the corner
   // of the file it happens to be in.
   float cx, cy;
+  // Hardpoints, in sprite pixels. Engines are found by the tool; guns are not
+  // found at all and are placed by eye, because a wrong gun slot is worse than
+  // no gun slot — the hull looks right and fires from somewhere it has no
+  // barrel, and the only person who would notice is the one who drew it.
+  struct { float x, y, r; } engines[8];
+  int n_engines;
 } hf_hull_art;
 
 typedef struct {
