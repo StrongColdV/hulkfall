@@ -145,12 +145,39 @@ vec3 flare_layer(vec2 uv, float cell_px, float gain) {
 	return tint * (core * 2.2 + glow + spike) * gain * tw;
 }
 
+// ── the wash ─────────────────────────────────────────────────────────────────
+//
+// The floor under everything, and the biggest single difference between the
+// first version of this shader and the reference. That version put black
+// between its clusters, and black is what the frame measured: half of it at
+// luma 0 and a two-hundredth above 32. The reference is the other way round —
+// half of it above 11 and a fifth above 32 — because what sits behind the
+// ships is not a void with dots in it but a haze that covers the frame and has
+// structure in it. So the floor is a colour rather than zero, and it is blue:
+// the reference's darkest tenth is rgb(4,3,8), not rgb(0,0,0).
+//
+// 0.00042 is a feature about 2400 px across: big enough that the frame sits
+// inside one lobe of it rather than looking at noise, small enough that flying
+// changes what is behind the ship.
+vec3 wash(vec2 base) {
+	float n = fbm(base * 0.00042 + seed * 5.1, 3);
+	return mix(vec3(0.012, 0.012, 0.014), vec3(0.030, 0.033, 0.046), smoothstep(0.18, 0.82, n));
+}
+
 // ── nebulae ──────────────────────────────────────────────────────────────────
 //
 // Clusters on a world grid rather than one global noise field. The difference
 // is not subtle: a global field is fog that happens to have structure, whereas
 // clusters are *places* — you fly toward one, through it, and out the other
 // side. It is also what lets each one have its own colour.
+//
+// What the first version got wrong was the *rate* of places. One cell in six
+// carried a cluster and its filaments were cut at 0.44 of the noise and raised
+// to 1.5, so the average frame held a tenth of a nebula and some held none:
+// nine cells is the whole frame, and the gate threw away more than half of
+// them. Now nearly every cell carries one, they overlap their neighbours, and
+// what comes out is a wash with filaments in it rather than filaments with
+// black between them.
 vec3 nebulae(vec2 base) {
 	vec3 col = vec3(0.0);
 	const float cell_px = 1500.0;
@@ -162,56 +189,87 @@ vec3 nebulae(vec2 base) {
 		for (int x = -1; x <= 1; x++) {
 			vec2 c = cell + vec2(float(x), float(y));
 			float h = hash21(c + seed * 13.7);
-			if (h > 0.42) {
-				continue; // most cells are empty space
+			if (h > 0.92) {
+				continue; // only the emptiest cells are left out
 			}
-			vec2 centre = (c + (hash22(c + 4.1) - 0.5) * 0.7) * cell_px;
-			// Kept well inside its own cell. Clusters that reach past their
-			// neighbours overlap, and because the contributions are summed a
-			// few overlapping clusters turn the whole frame into fog — which
-			// is what the first version of this did, and it then washed the
-			// ships out until they were barely legible.
-			float radius = cell_px * (0.34 + 0.42 * hash21(c + 9.4));
+			vec2 centre = (c + (hash22(c + 4.1) - 0.5) * 0.8) * cell_px;
+			// Sized so that a point is inside one cluster or two, not five.
+			// Clusters that all overlap average out: every one a pixel sits
+			// inside adds its own noise to the sum, and the sum of five
+			// independent fields is the flat fog this shader is trying not to
+			// be. A cluster is a place you can be inside of or outside of.
+			float radius = cell_px * (0.45 + 0.40 * hash21(c + 9.4));
 			float d = length(base - centre);
 			if (d > radius) {
 				continue;
 			}
 
-			// Filaments: the noise is raised to a power so its low end is cut
-			// away, turning a soft cloud into something with edges and holes.
-			float n = fbm((base - centre) * 0.0026 + c * 3.3, 4);
-			// A high threshold cuts most of the noise away, which is what turns
-			// a cloud into filaments with black space between them rather than
-			// a coloured haze everywhere.
-			float fil = pow(smoothstep(0.44, 0.92, n), 1.5);
-			float falloff = smoothstep(radius, radius * 0.20, d);
-			float amt = fil * falloff;
+			// 0.0034 puts the ridges about 290 px apart. That matters more
+			// than it looks: at the 0.0022 this started at, one bright lobe
+			// was wider than the screen, and a frame taken inside one measured
+			// at mean luma 46 against the reference's 20 — the sky stopped
+			// being a background and became the subject.
+			float n = fbm((base - centre) * 0.0034 + c * 3.3, 4);
+			// Body and filaments from one field, so the dust lanes below line
+			// up with the ridges they run between and cost nothing extra.
+			// `body` is the dim cloud the cluster is made of, and it is what
+			// keeps the space between the ridges from going black; `fil` is
+			// the lit ridge itself, and it is deliberately narrow. Both keep
+			// their low end — the old cut at 0.44 was raised to 1.5, which
+			// left about a tenth of the noise, and a tenth of a nebula is not
+			// a nebula. The threshold sits a little above the mean of the
+			// field rather than out at its tail, so a ridge exists in every
+			// frame while most of the frame stays dark space.
+			float body = smoothstep(0.06, 0.62, n);
+			float fil = smoothstep(0.50, 0.70, n);
+			float falloff = smoothstep(radius, radius * 0.10, d);
+			// How strong this place is. `pow` skews it: most cells are faint
+			// haze you fly through without noticing, a few are places. The
+			// skew is deliberately mild — a strong cluster next to a weak one
+			// is the difference between flying past a nebula and flying
+			// through one, and the run measured a factor of four in frame
+			// brightness between those two, against a reference that holds
+			// within a few percent.
+			float power = 0.65 + 0.70 * pow(h / 0.92, 1.6);
+			float amt = (0.05 * body + 0.95 * fil) * falloff * power;
 
-			// Three hues, picked per cluster, all of them dim. The glow pass
-			// downstream amplifies anything bright, so a nebula that looks
-			// right in isolation blooms into a wash over the whole frame.
+			// Five hues, picked per cluster, all of them dim and three of them
+			// cold. The reference's dim light is more than twice as blue as it
+			// is red — rgb(31,42,67) in the 32-63 band — so the palette leans
+			// that way: magenta and rust are the exception, not a third each.
 			float hue = hash21(c + 21.3);
 			vec3 tint;
-			if (hue < 0.40) {
-				tint = vec3(0.24, 0.52, 0.86);       // cold blue
-			} else if (hue < 0.70) {
-				tint = vec3(0.72, 0.24, 0.52);       // magenta
-			} else if (hue < 0.92) {
-				tint = vec3(0.46, 0.30, 0.82);       // violet
+			if (hue < 0.44) {
+				tint = vec3(0.30, 0.46, 0.94);       // cold blue
+			} else if (hue < 0.68) {
+				tint = vec3(0.32, 0.58, 0.78);       // teal
+			} else if (hue < 0.86) {
+				tint = vec3(0.50, 0.36, 0.86);       // violet
+			} else if (hue < 0.95) {
+				tint = vec3(0.80, 0.34, 0.64);       // magenta
 			} else {
 				// Rarer and far less saturated than it looks in isolation: an
 				// amber cluster at full strength is a mustard stain, not a
 				// nebula, and it is the brightest thing in the sky.
-				tint = vec3(0.74, 0.46, 0.26);
+				tint = vec3(0.86, 0.58, 0.34);
 			}
-			col += tint * amt * 0.62;
+			col += tint * amt * 1.15;
 
-			// Dust: the same noise subtracted rather than added. Without it a
-			// nebula is coloured fog; with it there are lanes through it.
-			float dust = smoothstep(0.42, 0.80, fbm((base - centre) * 0.0038 + c * 7.9, 4));
-			col *= mix(1.0, 0.30, dust * falloff);
+			// Dust: the same field read the other way — dark where the cloud is
+			// thin. Without it a nebula is coloured fog.
+			float dust = smoothstep(0.44, 0.16, n);
+			col *= mix(1.0, 0.62, dust * falloff);
 		}
 	}
+
+	// A ceiling on what the clusters can sum to. A place has to be brighter
+	// than the space between places — that is what makes it a place — but it
+	// must not be able to flood the frame: with the sum unbounded, a camera
+	// that happened to sit inside a big bright cluster measured a frame mean
+	// of 46 and a p90 of 113, and nothing drawn over that sky reads. Linear
+	// below 0.10 (about luma 20 of cloud light), asymptotic above.
+	float peak = max(col.r, max(col.g, col.b));
+	col *= 1.0 / (1.0 + max(0.0, peak - 0.10) * 2.6);
 	return col;
 }
 
@@ -300,8 +358,13 @@ void fragment() {
 	// below is placed in this space, so the whole sky is world-locked.
 	vec2 base = (UV - 0.5) * view_size + cam_pos;
 
-	vec3 col = vec3(0.008, 0.010, 0.019);
+	// The floor. Deliberately not black: space in the reference is a deep blue
+	// with light in it, and everything above is added to that rather than to
+	// zero. This value plus the dim end of `wash` comes out of the renderer at
+	// roughly rgb(6,6,11), which is where the reference's darkest tenth sits.
+	vec3 col = vec3(0.026, 0.024, 0.030);
 
+	col += wash(base);
 	col += nebulae(base);
 
 	// Stars. The parallax factor rises toward the viewer: `cam_pos * (1 - k)`
