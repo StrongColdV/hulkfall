@@ -114,8 +114,24 @@ if [ "$quick" = "0" ]; then
   shots="$ROOT/.verify"
   timeout 600 ./run.sh -- --shot "$shots/ga.png" --shot-at 150 --seed 7 >"$TMP/ga.log" 2>&1
   timeout 600 ./run.sh -- --shot "$shots/gb.png" --shot-at 150 --seed 7 >"$TMP/gb.log" 2>&1
+  # Three kinds of failure, and the third is the one this project keeps having.
+  #
+  # `SCRIPT ERROR` is a script that will not run, and a render that writes no
+  # file is a build that does not work — both loud. The third is the quiet one:
+  # the game checks its own snapshot arithmetic against the writer's and its own
+  # screens against the viewport, and reports through push_error. Those checks
+  # exist because two bugs of exactly that shape were live and silent for as
+  # long as anyone knows — shield ripples drawn on the wrong hulls, and a screen
+  # whose clickable area was zero by zero — so an error from the game itself is
+  # a failure here rather than a line in a log nobody reads.
+  render_err=""
   if grep -qE 'SCRIPT ERROR|Parse Error' "$TMP/ga.log"; then
-    bad "Godot render" "$(grep -m1 -E 'SCRIPT ERROR|Parse Error' "$TMP/ga.log")"
+    render_err="$(grep -m1 -E 'SCRIPT ERROR|Parse Error' "$TMP/ga.log")"
+  elif grep -qE '^ERROR: hulkfall:' "$TMP/ga.log"; then
+    render_err="$(grep -m1 -E '^ERROR: hulkfall:' "$TMP/ga.log")"
+  fi
+  if [ -n "$render_err" ]; then
+    bad "Godot render" "$render_err"
   elif [ ! -f "$shots/ga.png" ]; then
     bad "Godot render" "no frame was written"
   elif cmp -s "$shots/ga.png" "$shots/gb.png"; then
