@@ -55,8 +55,15 @@ mode=godot
 # the CPU: Godot defaults to Vulkan, this machine has no hardware Vulkan, and
 # the card is reachable only through OpenGL. The flag is what run.sh turns into
 # the renderer arguments. See godot/run.sh and docs/host.md.
-RUNNER="$(pwd)/godot/run.sh --gpu"
-[ "$mode" = godot ] || RUNNER="$TARGET"
+# The path and the flag are separate variables, and the wrapper below quotes
+# them separately. Quoting the pair as one string — which is what this did —
+# makes `--gpu` part of the filename, and the installed launcher fails with
+# "run.sh --gpu: no such file or directory" while the checkout's own run.sh
+# works fine. That is the worst shape for this bug: the thing the developer
+# tests is not the thing the user clicks.
+RUNNER="$(pwd)/godot/run.sh"
+RUNNER_ARGS="--gpu"
+[ "$mode" = godot ] || { RUNNER="$TARGET"; RUNNER_ARGS=""; }
 
 echo "hulkfall: building"
 if [ "$mode" = godot ]; then
@@ -82,7 +89,7 @@ if [ "$mode" = godot ]; then
   cat > "$TARGET" <<WRAP
 #!/bin/sh
 # Installed by hulkfall/install.sh. Runs the Godot build from the checkout.
-exec "${RUNNER}" "\$@"
+exec "${RUNNER}" ${RUNNER_ARGS} "\$@"
 WRAP
   chmod +x "$TARGET"
 else
