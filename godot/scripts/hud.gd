@@ -43,6 +43,7 @@ func _draw() -> void:
 	_draw_run_panel(f, st, vw)
 	_draw_xp_bar(f, st, vw, vh)
 	_draw_banner(f, vw, vh)
+	_draw_control_mode(vh)
 
 	if int(f[HulkfallBattle.H_OUTCOME]) != 0:
 		_draw_summary(f, st, vw, vh)
@@ -64,6 +65,17 @@ func _panel(r: Rect2, border: Color = AMBER, fill: Color = Color(0.03, 0.035, 0.
 	draw_line(r.position + Vector2(0, r.size.y), r.position + Vector2(0, r.size.y - t), border, 1.6)
 	draw_line(r.position + r.size, r.position + r.size - Vector2(t, 0), border, 1.6)
 	draw_line(r.position + r.size, r.position + r.size - Vector2(0, t), border, 1.6)
+
+# Who is flying the ship.
+#
+# It is on the screen because the handover is otherwise invisible. A player
+# pressing keys at a hull that ignores them cannot tell whether the game did not
+# hear the keys or heard them and chose otherwise, and neither could anyone
+# reading a bug report about it. Two words turn that into a fact.
+func _draw_control_mode(vh: float) -> void:
+	var manual: bool = battle.get("manual")
+	_text(Vector2(24.0, vh - 16.0), "MANUAL" if manual else "AUTO",
+			Color(0.45, 1.0, 0.68) if manual else Color(1.0, 0.70, 0.32), 16)
 
 func _bar(r: Rect2, frac: float, fill: Color, back: Color = Color(0.10, 0.11, 0.14, 0.85)) -> void:
 	draw_rect(r, back, true)

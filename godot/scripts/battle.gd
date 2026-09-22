@@ -953,12 +953,16 @@ func _process(delta: float) -> void:
 	# a different run on a different machine.
 	if not _freeze:
 		accumulator += min(delta, 0.25)
+		# Sampled before the step, not after. The other order applies the
+		# player's input to the next frame's tick, which reads as the ship
+		# answering late — and on the frame the handover happens it means the
+		# first keypress is thrown away.
+		sample_input()
 		var steps := 0
 		while accumulator >= HF_TICK_DT and steps < 8:
 			sim.step(HF_TICK_DT)
 			accumulator -= HF_TICK_DT
 			steps += 1
-		sample_input()
 
 	sim.snapshot(floats, ints, int(caps[0]), int(caps[1]))
 	frame += 1
@@ -1002,6 +1006,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	if outcome_reached() and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
 		hangar.open()
 		get_viewport().set_input_as_handled()
+		return
+
+	# The upgrade screen, answered with 1, 2 or 3.
+	#
+	# It could be answered in a screenshot run and not in a real one: card_choose
+	# was wired into the --hold path and nowhere else, so a player who was offered
+	# a card had no way to take one. The run stopped there, and every complaint
+	# that followed — no upgrades, no progress — was downstream of it.
+	if running and sim != null:
+		if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+			var pick := -1
+			if event.keycode == KEY_1 or event.keycode == KEY_KP_1:
+				pick = 0
+			elif event.keycode == KEY_2 or event.keycode == KEY_KP_2:
+				pick = 1
+			elif event.keycode == KEY_3 or event.keycode == KEY_KP_3:
+				pick = 2
+			if pick >= 0:
+				sim.card_choose(pick)
+				get_viewport().set_input_as_handled()
 
 # Called by the main menu. Kept here rather than in the menu so that the menu
 # does not have to know the hangar exists, let alone how to open it.
