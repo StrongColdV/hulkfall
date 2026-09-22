@@ -38,12 +38,8 @@ float    hf_rng_spread(hf_rng *r, float amount);
 typedef enum {
   HF_MODE_PLAY,          // the run, in a real window, in real time
   HF_MODE_SHOT,          // headless: simulate N seconds of the run, write one PNG
-  HF_MODE_PARADE,        // the fleet showcase from milestone 1
   HF_MODE_SELFTEST,      // invariants, exit non-zero on failure
   HF_MODE_BENCH,         // tick cost under a synthetic load
-  HF_MODE_SHIP_PREVIEW,  // a contact sheet of generated hulls
-  HF_MODE_SANDBOX,       // interactive destruction sandbox
-  HF_MODE_HANGAR,        // the screen between runs
   HF_MODE_ICON,          // renders the application icon and exits
   HF_MODE_SPIKE_EXPORT,  // dumps one hull's bake and damage state for the GPU spike
 } hf_mode;

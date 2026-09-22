@@ -53,24 +53,17 @@ float hf_rng_spread(hf_rng *r, float amount) { return (hf_rng_f(r) * 2.0f - 1.0f
 void hf_args_usage(const char *argv0) {
   fprintf(stderr,
           "usage: %s [options]\n"
-          "  --shot PATH        render a frame headlessly to PATH; composes with\n"
-          "                     --ship-preview and --sandbox, and on its own means\n"
-          "                     \"the normal game frame\"\n"
+          "  --shot PATH        render a frame headlessly to PATH; on its own it\n"
+          "                     means \"the normal game frame\"\n"
           "  --sim SECONDS      how much simulated time to run before the shot (default 6)\n"
           "  --seed N           run seed, any integer (default 7)\n"
           "  --bot NAME         scripted pilot: idle|kite|spiral|swarm (default idle)\n"
           "  --size WxH         window / framebuffer size (default 1600x900)\n"
-          "  --parade           the milestone-1 fleet showcase instead of a run\n"
-          "  --named            with --parade: the named hulls instead of the fleet\n"
-          "  --ship-preview     contact sheet of procedurally generated hulls\n"
           "  --icon PATH        render the application icon to PATH and exit\n"
-          "  --hangar           the screen between runs: hulls and refits\n"
-          "  --sandbox          interactive destruction sandbox\n"
           "  --selftest         run invariant checks and exit\n"
           "  --bench            measure tick cost under load and exit\n"
           "  --cards            leave the upgrade screen open in a headless shot\n"
           "  --chest            leave the chest reveal open in a headless shot\n"
-          "  --organic          sandbox: field living hulls only\n"
           "  --shock            leave a shockwave on screen in a headless shot\n"
           "  --styles           fill a headless shot with one round of every\n"
           "                     weapon look the table can produce\n"
@@ -81,9 +74,9 @@ void hf_args_usage(const char *argv0) {
           "  --fresh            ignore the saved record and start from nothing\n"
           "  --spike-export DIR dump one hull's bake and damage state for the\n"
           "                     GPU-damage spike, and exit\n"
-          "  --live             use a real window/GPU even in --shot, --bench or\n"
-          "                     --ship-preview; without it those run headless on\n"
-          "                     SDL's software rasteriser\n"
+          "  --live             use a real window/GPU even in --shot or --bench;\n"
+          "                     without it those run headless on SDL's software\n"
+          "                     rasteriser\n"
           "  --audio            force sound on, even headless\n"
           "  --mute             silence a live run\n",
           argv0);
@@ -161,14 +154,8 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
     } else if (strcmp(arg, "--size") == 0) {
       NEED_VALUE();
       if (!parse_size(a, argv[++i])) return false;
-    } else if (strcmp(arg, "--parade") == 0) {
-      chosen = HF_MODE_PARADE;
-      explicit_modes++;
     } else if (strcmp(arg, "--named") == 0) {
       a->named = true;
-    } else if (strcmp(arg, "--ship-preview") == 0) {
-      chosen = HF_MODE_SHIP_PREVIEW;
-      explicit_modes++;
     } else if (strcmp(arg, "--icon") == 0) {
       NEED_VALUE();
       // Through the same bookkeeping as every other mode. Assigning the mode
@@ -178,12 +165,6 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
       chosen = HF_MODE_ICON;
       explicit_modes++;
       a->shot_path = argv[++i];
-    } else if (strcmp(arg, "--hangar") == 0) {
-      chosen = HF_MODE_HANGAR;
-      explicit_modes++;
-    } else if (strcmp(arg, "--sandbox") == 0) {
-      chosen = HF_MODE_SANDBOX;
-      explicit_modes++;
     } else if (strcmp(arg, "--selftest") == 0) {
       chosen = HF_MODE_SELFTEST;
       explicit_modes++;

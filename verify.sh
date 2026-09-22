@@ -56,31 +56,16 @@ else
   bad "C determinism" "two runs of seed 7 differ"
 fi
 
-# Visible damage on a hull that is still alive is a purely visual effect, and
-# visual effects regress silently: the ship still renders, the game still plays,
-# and the scorching simply stops being drawn. Nobody notices for a week.
+# Visible damage on a hull that is still alive was checked here, by rendering the
+# destruction sandbox twice and diffing the two frames. That asked a question
+# about the artwork through a renderer, and needed imagemagick to answer it.
 #
-# Note what this does and does not check. A whole-frame difference is a poor
-# measure of whether damage *reads* -- that needs an eye, at game zoom, and the
-# numbers once said "6.7% of pixels changed" about an effect nobody could see.
-# It is a perfectly good measure of whether the effect is applied at all, which
-# is the regression worth automating.
-if command -v magick >/dev/null 2>&1; then
-  ./hulkfall --shot "$TMP/dmg-clean.png" --sandbox --sim 1 --seed 7 >/dev/null 2>&1
-  ./hulkfall --shot "$TMP/dmg-hurt.png" --sandbox --sim 14 --seed 7 >/dev/null 2>&1
-  if [ -f "$TMP/dmg-clean.png" ] && [ -f "$TMP/dmg-hurt.png" ]; then
-    pct=$(magick "$TMP/dmg-clean.png" "$TMP/dmg-hurt.png" -compose difference -composite \
-      -colorspace gray -threshold 3% -format "%[fx:mean*100]" info: 2>/dev/null)
-    # 0.05% is far below what the effect produces and far above render noise.
-    if awk -v v="$pct" 'BEGIN{exit !(v+0 > 0.05)}'; then
-      ok "visible damage" "${pct}% of the frame changes between a clean and a wrecked hull"
-    else
-      bad "visible damage" "only ${pct}% differs -- the effect is not being drawn"
-    fi
-  fi
-else
-  row "visible damage" "skipped (no imagemagick)"
-fi
+# The artwork is where the damage actually lives: scorching is baked into the
+# hull's sprite by ship.c, not painted on by whichever renderer draws it. So the
+# check is in the self-test now, as test_damage_reaches_artwork — a hull is shot
+# up and the test asserts that damage on living modules changes the sprite's
+# pixels. Same property, measured where it happens, with no imagemagick and no
+# second renderer to keep alive.
 
 # ── the GDExtension ──────────────────────────────────────────────────────────
 cd "$ROOT/godot/ext" || exit 1

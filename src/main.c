@@ -30,116 +30,6 @@
 
 // ── shot: one deterministic frame, no window, no clock ───────────────────────
 
-static int run_parade_shot(const hf_args *a) {
-  hf_gfx g;
-  if (!hf_gfx_init(&g, "hulkfall", a->width, a->height, !a->live)) return 1;
-  hf_gfx_post_init(&g);
-  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
-
-  hf_world w;
-  hf_world_init(&w, a->seed);
-
-  const uint64_t ticks = (uint64_t)(a->sim_seconds * (float)HF_TICK_HZ + 0.5f);
-  for (uint64_t i = 0; i < ticks; i++) hf_world_tick(&w);
-
-  char label[96];
-  snprintf(label, sizeof label, "SHOT %.1fs  BOT %s", (double)a->sim_seconds, a->bot);
-  hf_render_set_label(label);
-
-  if (a->named) hf_render_named_parade(&g);
-  else hf_render_frame(&g, &w);
-  const bool ok = hf_gfx_screenshot(&g, a->shot_path);
-  hf_gfx_end(&g);
-
-  if (ok) {
-    printf("hulkfall: wrote %s (%dx%d, seed %llu, %llu ticks, world hash %016llx)\n", a->shot_path, a->width,
-           a->height, (unsigned long long)a->seed, (unsigned long long)ticks,
-           (unsigned long long)hf_world_hash(&w));
-  }
-  hf_gfx_free(&g);
-  return ok ? 0 : 1;
-}
-
-// ── play: the real thing ─────────────────────────────────────────────────────
-
-static int run_parade_play(const hf_args *a) {
-  hf_gfx g;
-  if (!hf_gfx_init(&g, "hulkfall", a->width, a->height, false)) return 1;
-  hf_gfx_post_init(&g);
-  hf_gfx_set_bloom(&g, a->bloom);
-
-  hf_world w;
-  hf_world_init(&w, a->seed);
-  hf_render_set_label("LIVE");
-
-  bool running = true;
-  double prev = hf_now();
-  double acc = 0.0;
-  double fps_accum = 0.0;
-  int fps_frames = 0;
-  float fps = 0.0f;
-
-  while (running) {
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-      switch (e.type) {
-        case SDL_EVENT_QUIT:
-          running = false;
-          break;
-        case SDL_EVENT_KEY_DOWN:
-          if (e.key.key == SDLK_ESCAPE) running = false;
-          break;
-        case SDL_EVENT_WINDOW_RESIZED:
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-          g.w = e.window.data1;
-          g.h = e.window.data2;
-          hf_render_reset();
-          break;
-        default:
-          break;
-      }
-    }
-
-    const double now = hf_now();
-    double frame = now - prev;
-    prev = now;
-    // A stall (window drag, breakpoint, laptop suspend) must not be repaid as
-    // a burst of ticks; capping keeps the simulation from teleporting.
-    if (frame > 0.25) frame = 0.25;
-    acc += frame;
-
-    int steps = 0;
-    while (acc >= (double)HF_TICK_DT && steps < 8) {
-      hf_world_tick(&w);
-      acc -= (double)HF_TICK_DT;
-      steps++;
-    }
-
-    fps_accum += frame;
-    fps_frames++;
-    if (fps_accum >= 0.25) {
-      fps = (float)((double)fps_frames / fps_accum);
-      fps_accum = 0.0;
-      fps_frames = 0;
-    }
-    hf_render_set_fps(fps);
-
-    if (a->named) hf_render_named_parade(&g);
-    else hf_render_frame(&g, &w);
-    hf_gfx_end(&g);
-  }
-
-  hf_gfx_free(&g);
-  return 0;
-}
-
-// ── the run ──────────────────────────────────────────────────────────────────
-//
-// One function covers both faces: with --shot it simulates a fixed number of
-// ticks headlessly and writes a frame, without it, it opens a window and runs
-// in real time. Sharing the path is what makes a screenshot evidence about the
-// game rather than about a separate demo build.
-
 // Stages the aircraft fight, for review.
 //
 // The moments this feature is judged on cannot be reached with a seed: a carrier
@@ -463,185 +353,6 @@ static int run_battle(const hf_args *a) {
 // purchase is written to disk immediately: a player who buys something and
 // closes the window must still own it.
 
-static int run_hangar(const hf_args *a) {
-  const bool headless = (a->shot_path != NULL) && !a->live;
-  hf_gfx g;
-  if (!hf_gfx_init(&g, "hulkfall-hangar", a->width, a->height, headless)) return 1;
-  hf_gfx_post_init(&g);
-  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
-
-  hf_meta meta;
-  if (a->fresh) hf_meta_reset(&meta);
-  else hf_meta_load(&meta);
-
-  int cursor = 0;
-  float t = 0.0f;
-
-  if (headless) {
-    // A fresh record with enough scrap to show every state the screen has:
-    // locked, affordable and maxed.
-    if (a->fresh) {
-      meta.scrap = 2400;
-      meta.tracks[HF_META_HULL] = HF_META_TRACKS[HF_META_HULL].max_level;
-      meta.runs = 12;
-      meta.wins = 3;
-      meta.best_kills = 214;
-      meta.best_time_s = 1200;
-    }
-    hf_render_hangar(&g, &meta, a->fresh ? 2 : cursor, t);
-    const bool ok = hf_gfx_screenshot(&g, a->shot_path);
-    if (ok) printf("hulkfall: wrote %s (hangar, %llu salvage)\n", a->shot_path, (unsigned long long)meta.scrap);
-    hf_gfx_free(&g);
-    return ok ? 0 : 1;
-  }
-
-  bool running = true;
-  double prev = hf_now();
-  while (running) {
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_EVENT_QUIT) running = false;
-      if (e.type == SDL_EVENT_KEY_DOWN) {
-        const SDL_Keycode k = e.key.key;
-        if (k == SDLK_ESCAPE) running = false;
-        else if (k == SDLK_Q || k == SDLK_UP) cursor = (cursor + HF_META_TRACK_COUNT - 1) % HF_META_TRACK_COUNT;
-        else if (k == SDLK_E || k == SDLK_DOWN) cursor = (cursor + 1) % HF_META_TRACK_COUNT;
-        else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
-          if (hf_meta_buy_track(&meta, (hf_meta_track)cursor)) hf_meta_save(&meta);
-        } else if (k >= SDLK_1 && k <= SDLK_1 + HF_PLAYER_SHIPS_N - 1) {
-          const int idx = (int)(k - SDLK_1);
-          if (hf_meta_ship_unlocked(&meta, idx)) {
-            meta.selected_ship = (uint32_t)idx;
-            hf_meta_save(&meta);
-          } else if (hf_meta_buy_ship(&meta, idx)) {
-            meta.selected_ship = (uint32_t)idx;
-            hf_meta_save(&meta);
-          }
-        }
-      }
-      if (e.type == SDL_EVENT_WINDOW_RESIZED) {
-        g.w = e.window.data1;
-        g.h = e.window.data2;
-      }
-    }
-    const double now = hf_now();
-    t += (float)(now - prev);
-    prev = now;
-    hf_render_hangar(&g, &meta, cursor, t);
-  }
-
-  hf_gfx_free(&g);
-  return 0;
-}
-
-// ── ship preview: the art review view ────────────────────────────────────────
-//
-// With --shot it renders one headless sheet, which is how ship art gets
-// iterated on. Without it, it opens a window so a hull can be inspected live.
-
-static int run_preview(const hf_args *a) {
-  const bool headless = (a->shot_path != NULL) && !a->live;
-  hf_gfx g;
-  if (!hf_gfx_init(&g, "hulkfall-preview", a->width, a->height, headless)) return 1;
-  hf_gfx_post_init(&g);
-  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
-
-  hf_render_set_label("PREVIEW");
-
-  if (headless) {
-    hf_render_ship_preview(&g, a->seed);
-    const bool ok = hf_gfx_screenshot(&g, a->shot_path);
-    if (ok) printf("hulkfall: wrote %s (ship preview, seed %llu)\n", a->shot_path, (unsigned long long)a->seed);
-    hf_gfx_free(&g);
-    return ok ? 0 : 1;
-  }
-
-  bool running = true;
-  while (running) {
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_EVENT_QUIT) running = false;
-      if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) running = false;
-      if (e.type == SDL_EVENT_WINDOW_RESIZED) {
-        g.w = e.window.data1;
-        g.h = e.window.data2;
-      }
-    }
-    hf_render_ship_preview(&g, a->seed);
-  }
-  hf_gfx_free(&g);
-  return 0;
-}
-
-// ── sandbox: the destruction demo ────────────────────────────────────────────
-//
-// Headless with --shot it becomes a test: the same seed always cuts the same
-// hulls apart in the same order, so a change to the damage model shows up as a
-// different picture rather than as a vague feeling that it looks off.
-
-static int run_sandbox(const hf_args *a) {
-  const bool headless = (a->shot_path != NULL) && !a->live;
-  hf_gfx g;
-  if (!hf_gfx_init(&g, "hulkfall-sandbox", a->width, a->height, headless)) return 1;
-  hf_gfx_post_init(&g);
-  hf_gfx_set_bloom(&g, a->bloom); // failure is not fatal: the game simply does not glow
-
-  hf_sandbox sb;
-  if (!hf_sandbox_init(&sb, g.ren, a->seed, a->organic)) {
-    fprintf(stderr, "hulkfall: sandbox failed to start\n");
-    hf_gfx_free(&g);
-    return 1;
-  }
-
-  if (headless) {
-    const uint64_t ticks = (uint64_t)(a->sim_seconds * (float)HF_TICK_HZ + 0.5f);
-    for (uint64_t i = 0; i < ticks; i++) hf_sandbox_tick(&sb, g.ren, HF_TICK_DT);
-    hf_render_sandbox(&g, &sb);
-    const bool ok = hf_gfx_screenshot(&g, a->shot_path);
-    if (ok) {
-      printf("hulkfall: wrote %s (sandbox, seed %llu, %.1fs, %llu modules destroyed, %llu sections detached)\n",
-             a->shot_path, (unsigned long long)a->seed, (double)a->sim_seconds,
-             (unsigned long long)sb.mods_destroyed, (unsigned long long)sb.chunks_detached);
-    }
-    hf_sandbox_free(&sb, g.ren);
-    hf_gfx_free(&g);
-    return ok ? 0 : 1;
-  }
-
-  bool running = true;
-  double prev = hf_now();
-  double acc = 0.0;
-  while (running) {
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_EVENT_QUIT) running = false;
-      if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) running = false;
-      if (e.type == SDL_EVENT_WINDOW_RESIZED) {
-        g.w = e.window.data1;
-        g.h = e.window.data2;
-      }
-    }
-    const double now = hf_now();
-    double frame = now - prev;
-    prev = now;
-    if (frame > 0.25) frame = 0.25;
-    acc += frame;
-    int steps = 0;
-    while (acc >= (double)HF_TICK_DT && steps < 8) {
-      hf_sandbox_tick(&sb, g.ren, HF_TICK_DT);
-      acc -= (double)HF_TICK_DT;
-      steps++;
-    }
-    hf_render_sandbox(&g, &sb);
-  }
-
-  hf_sandbox_free(&sb, g.ren);
-  hf_gfx_free(&g);
-  return 0;
-}
-
-// ── selftest ─────────────────────────────────────────────────────────────────
-
 static int s_failures = 0;
 
 static void check(bool ok, const char *name) {
@@ -658,14 +369,14 @@ static void test_args(void) {
   // Several cases below are supposed to fail, and the parser explains itself
   // on stderr. That noise is the feature being tested, not a problem.
   printf("  (the complaints on stderr below are the negative cases)\n");
-  // A regression test with a real history: `--ship-preview --shot x.png` used
-  // to run the plain shot path, because --shot assigned the mode and the last
-  // flag won. The preview silently rendered the game frame instead.
+  // A regression test with a real history: a mode that takes a path of its own
+  // used to lose to a later --shot, because --shot assigned the mode and the
+  // last flag won. The mode silently rendered the game frame instead.
   {
-    char *argv[] = {"hulkfall", "--ship-preview", "--shot", "/tmp/x.png", "--seed", "3", NULL};
+    char *argv[] = {"hulkfall", "--icon", "/tmp/i.png", "--shot", "/tmp/x.png", "--seed", "3", NULL};
     hf_args a;
-    const bool ok = hf_args_parse(&a, 6, argv);
-    check(ok && a.mode == HF_MODE_SHIP_PREVIEW, "args: --shot composes with --ship-preview");
+    const bool ok = hf_args_parse(&a, 7, argv);
+    check(ok && a.mode == HF_MODE_ICON, "args: --shot composes with --icon");
     check(ok && a.shot_path && strcmp(a.shot_path, "/tmp/x.png") == 0, "args: --shot keeps its path");
     check(ok && a.seed == 3, "args: later flags still apply after a mode");
   }
@@ -681,11 +392,6 @@ static void test_args(void) {
     check(hf_args_parse(&a, 5, argv) && a.mode == HF_MODE_ICON, "args: --icon keeps its mode");
     check(a.shot_path && strcmp(a.shot_path, "/tmp/i.png") == 0, "args: --icon keeps its path");
     check(a.width == 512 && a.height == 512, "args: --icon keeps its size");
-  }
-  {
-    char *argv[] = {"hulkfall", "--hangar", NULL};
-    hf_args a;
-    check(hf_args_parse(&a, 2, argv) && a.mode == HF_MODE_HANGAR, "args: --hangar keeps its mode");
   }
   {
     char *argv[] = {"hulkfall", "--selftest", "--bench", NULL};
@@ -4410,18 +4116,10 @@ int main(int argc, char **argv) {
     case HF_MODE_SHOT:
     case HF_MODE_PLAY:
       return run_battle(&a);
-    case HF_MODE_PARADE:
-      return a.shot_path ? run_parade_shot(&a) : run_parade_play(&a);
     case HF_MODE_SELFTEST:
       return run_selftest();
     case HF_MODE_BENCH:
       return run_bench(&a);
-    case HF_MODE_SHIP_PREVIEW:
-      return run_preview(&a);
-    case HF_MODE_SANDBOX:
-      return run_sandbox(&a);
-    case HF_MODE_HANGAR:
-      return run_hangar(&a);
     case HF_MODE_SPIKE_EXPORT: {
       // Headless, and deliberately not the live renderer: this reads pixels back
       // out of render targets, which is the one thing that has to behave the
