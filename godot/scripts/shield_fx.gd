@@ -453,46 +453,23 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 				(cos(a) * r) * sn + (sin(a) * r) * cs)
 
 	var lw := maxf(0.9, radius * 0.055) * (1.0 + 0.9 * hit)
-	var rim_a := (0.30 + 0.46 * cover + hit * 0.55) * (1.0 - 0.55 * brk)
-	# The bow. The field is projected forward from the emitter, so it is the
-	# last thing to go and the coverage below is measured from it.
-	var nose := _bin(-PI * 0.5)
 	var closed := _closed(pts)
 
-	if not collapsing and broken:
-		# Only a shield that is down, or coming back, draws a field at all. An
-		# intact one is invisible: what it shows is the flash below, at the point
-		# it was hit, and nothing else. See the head of this file.
-		#
-		# The wash inside the field. Faint on purpose: the field hugs the hull
-		# now, so everything it covers is the ship, and a shield that tints the
-		# ship it is supposed to be showing off is a shield that hides the game.
-		c.draw_colored_polygon(pts, Color(col.r, col.g, col.b, 0.018 + 0.030 * cover))
-
-		# The glow along the contour — the same closed line three times, wide and
-		# faint to narrow and bright. This is the whole of "the shield glows
-		# along the hull": the light is on the hull's own outline, not on a
-		# circle drawn around it, and it falls off into the dark on both sides.
-		var g := 0.35 + 0.65 * cover
-		c.draw_polyline(closed, Color(col.r, col.g, col.b, 0.050 * g), lw * 5.0, true)
-		c.draw_polyline(closed, Color(col.r, col.g, col.b, 0.105 * g), lw * 2.6, true)
-		c.draw_polyline(closed, Color(col.r, col.g, col.b, 0.190 * g), lw * 1.5, true)
-
-		# Two rims, and the difference between them is the shield's charge. The
-		# full outline is a ghost — enough to say there is a field here — and the
-		# bright arc covers exactly as much of it as there is charge, opening
-		# from the bow aft on both sides, so what is missing from the ring is
-		# what is missing from the shield and where it is missing from is the
-		# stern.
-		c.draw_polyline(closed, Color(col.r, col.g, col.b, rim_a * 0.40), maxf(0.7, lw * 0.8), true)
-		var half := int(round(float(n) * clampf(cover, 0.0, 1.0) * 0.5))
-		if half >= n / 2:
-			c.draw_polyline(closed, Color(col.r, col.g, col.b, rim_a), lw, true)
-		elif half > 1:
-			var rim_col := Color(col.r, col.g, col.b, rim_a)
-			c.draw_polyline(_slice(pts, nose, half), rim_col, lw, true)
-			c.draw_polyline(_slice(pts, nose, -half), rim_col, lw, true)
-
+	# ── the field itself: not drawn ──
+	#
+	# A shield that is neither being hit nor collapsing draws *nothing*. There is
+	# no wash inside it, no glow along the contour and no rim, and the reason is
+	# the user's: "remove that red glow, it looks like an attempt at damaged
+	# parts". It was. The outline was drawn in the health ramp's own colour, and
+	# the ramp runs cyan → amber → *red* as the charge falls — so a hull whose
+	# emitter was coming back wore a red glow along its whole silhouette for the
+	# seconds the shield took to reform, which reads as damage, not as a shield.
+	#
+	# The ramp was how the *bubble* reported its health. The bubble is gone (an
+	# intact field is invisible, see the head of this file), so the ramp has
+	# nothing left to report: what says the field is there is the blue flash
+	# where a round lands, the blue arcs when the emitter is failing, and the
+	# blue rim running inward while it reforms.
 	# ── the flash ──
 	# Where the round landed and nowhere else. Each is a disturbance on the
 	# surface around that point: a bright blue bloom where it stopped, and a wave
@@ -639,23 +616,30 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 		# to say that it exists, or the player cannot tell it apart from a ship
 		# that never had one.
 		var flicker := 0.55 + 0.45 * sin(now * 5.3)
-		c.draw_polyline(closed, Color(0.62, 0.18, 0.14, 0.26 + 0.14 * flicker), maxf(1.0, lw), true)
+		c.draw_polyline(closed, Color(0.42, 0.50, 0.62, 0.20 + 0.12 * flicker), maxf(1.0, lw), true)
 		for k in 6:
 			var i := (k * n) / 6
 			var d := (pts[i] - pos)
 			if d.length_squared() < 0.0001:
 				continue
-			c.draw_line(pos + d * 0.94, pos + d, Color(0.80, 0.26, 0.18, 0.45 * flicker), 1.4, true)
+			c.draw_line(pos + d * 0.94, pos + d, Color(0.58, 0.68, 0.82, 0.40 * flicker), 1.4, true)
 	elif state == RISING:
-		# Reforming: a second, in-running rim follows the first, so the field
-		# reads as being rebuilt rather than as merely faint.
+		# Coming back: a rim that runs inward from the hull's own outline to the
+		# emitter, so the field reads as being rebuilt rather than as merely
+		# faint. This is now the *whole* of the tell — with the field body gone
+		# there is nothing else on screen saying a shield is returning — so it
+		# carries a soft wide pass under the bright one. Blue, like the flash and
+		# the arcs: the shield's colour is the shield's, and the hull's own
+		# silhouette is not lit red for it.
 		var inner := _scaled(pts, pos, 0.25 + 0.65 * cover)
-		c.draw_polyline(_closed(inner), Color(0.66, 0.92, 1.0, 0.24 + 0.38 * cover),
-				maxf(0.8, lw * (0.7 + 0.8 * cover)), true)
+		c.draw_polyline(_closed(inner), Color(0.45, 0.80, 1.0, 0.10 + 0.16 * cover),
+				maxf(2.2, lw * 2.6), true)
+		c.draw_polyline(_closed(inner), Color(0.68, 0.93, 1.0, 0.30 + 0.42 * cover),
+				maxf(0.9, lw * (0.7 + 0.8 * cover)), true)
 		for k in 6:
 			var i := (k * n) / 6
 			var d := (pts[i] - pos)
 			if d.length_squared() < 0.0001:
 				continue
 			c.draw_line(pos + d * (0.25 + 0.65 * cover), pos + d * (0.72 + 0.24 * cover),
-					Color(col.r, col.g, col.b, 0.16 + 0.30 * cover), 1.0)
+					Color(0.62, 0.90, 1.0, 0.18 + 0.32 * cover), 1.0)
