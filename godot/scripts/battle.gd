@@ -299,6 +299,9 @@ var _normal_maps := true
 # measure what the shield pass puts on the screen is the same seed and tick with
 # the pass on and off.
 var _shields := true
+# --no-plume: the engine plumes off, for the same reason --no-shield exists — the
+# claim is a difference between two frames, and a difference needs both halves.
+var _plumes := true
 var _normal_debug := OS.get_environment("HF_DBG_NORMAL") != ""
 var _normal_dumps := 0
 var glow_behind: Node2D
@@ -430,6 +433,10 @@ func _parse_args() -> void:
 			skip_seconds = float(args[i + 1])
 		elif args[i] == "--no-glow":
 			_glow = false
+		elif args[i] == "--no-plume":
+			# Development only: the engine plumes off, so the same frame can be
+			# rendered with and without them. See _plumes above.
+			_plumes = false
 		elif args[i] == "--no-shield":
 			# Development only: the shield pass off, so the same frame can be
 			# rendered with and without it and the difference measured rather
@@ -1091,6 +1098,7 @@ func _make_layer(node_name: String, which: int, additive: bool) -> Node2D:
 	# before any layer exists.
 	node.set("wash", _wash)
 	node.set("shields", _shields)
+	node.set("plumes", _plumes)
 	if additive:
 		var mat := CanvasItemMaterial.new()
 		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD

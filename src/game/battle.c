@@ -1447,6 +1447,7 @@ static void apply_stats(hf_battle *b);
 static void offer_weapon(hf_battle *b, hf_weapon_id id) {
   b->pending_weapon = (uint8_t)id;
   b->open_choosing = true;
+  b->mounts_offered++;
 }
 
 static void apply_chest_item(hf_battle *b, const hf_card *c) {
@@ -1489,6 +1490,7 @@ static void place_pending_weapon(hf_battle *b, int slot) {
   // clicking the fourth row of a three-gun fit means.
   if (slot >= b->n_weapons) slot = b->n_weapons < HF_WEAPON_SLOTS ? b->n_weapons : HF_WEAPON_SLOTS - 1;
 
+  if (slot < b->n_weapons) b->mounts_replaced++;
   hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->pending_weapon);
   if (slot >= b->n_weapons) b->n_weapons = slot + 1;
   if (b->weapons[slot].id == HF_WPN_DRONES) ensure_drones(b, &b->weapons[slot]);

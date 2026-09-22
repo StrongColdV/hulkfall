@@ -1330,6 +1330,148 @@ static void test_projectile_reaches_target(hf_gfx *g) {
   hf_battle_free(&b, g->ren);
 }
 
+// A new weapon goes into the mount the player picks — and both routes into the
+// picker go through the same rule.
+//
+// The report was "check that module selection works, and make installing a
+// module into a chosen place a real thing". What was there: a chest asked which
+// mount when the fit had room to spare, a level-up card never asked and dropped
+// the weapon on the floor once the six mounts were full, the chest screen
+// offered four keys for six mounts, and nothing anywhere said what was already
+// installed. Every claim below is one of those.
+static void test_install(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 41, "idle", NULL)) {
+    check(false, "install: the battle starts");
+    return;
+  }
+  check(!b.open_choosing, "install: a fresh run is not waiting for a mount");
+
+  // A person is playing, so the run waits for an answer rather than making one.
+  // Without this the tick below resolves the picker by itself and the two checks
+  // after it measure the bot's rule instead of the player's — which is exactly
+  // how this test failed the first time it was run.
+  b.interactive = true;
+
+  // A full fit, and a card that offers a weapon anyway. This is the case that
+  // used to swallow the card without a word.
+  b.n_weapons = HF_WEAPON_SLOTS;
+  for (int i = 0; i < HF_WEAPON_SLOTS; i++) hf_weapon_init(&b.weapons[i], HF_WPN_AUTOCANNON);
+  hf_weapon_init(&b.weapons[2], HF_WPN_RAILGUN);
+  b.weapons[2].level = 3;
+  b.choosing = true;
+  b.cards[0].kind = HF_CARD_WEAPON_NEW;
+  b.cards[0].id = HF_WPN_PLASMA;
+  b.cards[0].level = 1;
+  hf_battle_choose(&b, 0);
+
+  check(b.open_choosing, "install: a weapon card with a full fit asks where it goes");
+  check(b.pending_weapon == HF_WPN_PLASMA, "install: and says which weapon is waiting");
+  check(hf_battle_paused(&b), "install: the world is stopped while it asks");
+
+  // Stopped means stopped: a tick with the picker up must not move the run on.
+  const uint64_t before = b.tick;
+  hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.tick == before, "install: and a tick with the picker up does not advance the run");
+  check(b.open_choosing && b.pending_weapon == HF_WPN_PLASMA,
+        "install: nor does the run answer the picker for a player who is there to answer it");
+
+  // Answering it: the chosen mount takes the weapon, over whatever was in it.
+  hf_battle_place_weapon(&b, 2);
+  check(!b.open_choosing, "install: the answer closes the picker");
+  check(b.weapons[2].id == HF_WPN_PLASMA, "install: the weapon is in the mount that was chosen");
+  check(b.n_weapons == HF_WEAPON_SLOTS, "install: and a full fit stays full");
+  check(b.weapons[0].id == HF_WPN_AUTOCANNON, "install: the mounts that were not chosen are untouched");
+
+  // An empty mount takes the weapon and the fit grows — the other half of what
+  // the picker says on screen.
+  b.n_weapons = 3;
+  b.pending_weapon = HF_WPN_ION;
+  b.open_choosing = true;
+  hf_battle_place_weapon(&b, 5);
+  check(b.n_weapons == 4, "install: a mount past the end of the fit grows it by one");
+  check(b.weapons[3].id == HF_WPN_ION, "install: and the weapon goes in the first free mount");
+
+  // A headless run has nobody to answer, and must not stop for ever on a screen
+  // no one is looking at: it picks a mount by rule, from the same state.
+  b.n_weapons = 2;
+  b.pending_weapon = HF_WPN_MORTAR;
+  b.open_choosing = true;
+  b.interactive = false;
+  hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(!b.open_choosing, "install: a headless run answers its own picker");
+  check(b.n_weapons == 3 && b.weapons[2].id == HF_WPN_MORTAR, "install: into the first free mount");
+
+  hf_battle_free(&b, g->ren);
+}
+
+// The two modal windows close.
+//
+// "The window for getting a level or choosing a module does not close during
+// play" was the report, and it was true twice over: the keys that answer a card
+// and a chest were wired into the screenshot path and nowhere else. This drives
+// the screens the way a player does — with the run interactive, so nothing is
+// auto-answered — and insists that both windows end up closed and the run
+// running again.
+static void test_modal_screens(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 43, "idle", NULL)) {
+    check(false, "modal: the battle starts");
+    return;
+  }
+  b.interactive = true;
+
+  // ── the card screen ──
+  b.pending_levels = 1;
+  b.choosing = true;
+  b.cards[0].kind = HF_CARD_PASSIVE;
+  b.cards[0].id = HF_PAS_BULKHEAD;
+  b.cards[0].level = 1;
+  hf_battle_choose(&b, 0);
+  check(!b.choosing, "modal: answering a card closes the level-up screen");
+
+  // ── the chest, with a weapon in it ──
+  b.chests.items[0].alive = true;
+  b.chests.items[0].rolls = 1;
+  b.chests.live = 1;
+  hf_battle_open_chest(&b, 0);
+  check(b.opening, "modal: the chest window opens");
+
+  // A chest that pays a weapon, which is the case that used to leave the window
+  // up for ever: the reveal finished and there was nothing that could answer it.
+  b.open_loot.n = 1;
+  b.open_loot.evolved = false;
+  b.open_loot.items[0].kind = HF_CARD_WEAPON_NEW;
+  b.open_loot.items[0].id = HF_WPN_FLAK;
+  b.open_loot.items[0].level = 1;
+
+  int guard = 0;
+  while (!b.open_done && !b.open_choosing && guard++ < 60 * HF_TICK_HZ) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.open_choosing || b.open_done, "modal: the reveal reaches its decision");
+
+  // Answer the picker if it is up — a chest weapon asks where it goes — then
+  // carry on until the window closes. The keys are the ones the game binds.
+  for (int i = 0; i < 400 && b.opening; i++) {
+    if (b.open_choosing) {
+      check(b.weapons[1].id != HF_WPN_FLAK, "modal: the mount is empty before the answer");
+      hf_battle_confirm_chest(&b, 1);
+      check(b.weapons[1].id == HF_WPN_FLAK, "modal: answering a weapon chest installs it where it was told");
+      continue;
+    }
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    if (b.opening && b.open_done) hf_battle_confirm_chest(&b, 0);
+  }
+  check(!b.opening, "modal: and the chest window closes");
+  check(!b.open_choosing, "modal: with nothing left waiting for an answer");
+
+  // And the run is running again: time moves when nothing is on screen.
+  const uint64_t before = b.tick;
+  hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.tick > before, "modal: the run goes on once the windows are closed");
+
+  hf_battle_free(&b, g->ren);
+}
+
 // A round stops on the hull it hits unless its weapon is one of the game's two
 // superweapons.
 //
@@ -3988,6 +4130,8 @@ static int run_selftest(void) {
   test_projectile_reaches_target(&g);
   test_pierce(&g);
   test_beam_stops(&g);
+  test_install(&g);
+  test_modal_screens(&g);
   test_kill_and_wreckage(&g);
   test_battle_determinism(&g);
   test_wave_plan();

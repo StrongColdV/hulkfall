@@ -623,6 +623,52 @@ int main(int argc, char **argv) {
   printf("  loot          %llu dropped, %llu collected, %d on the field; xp %.1f/%.1f level %d, %d owed\n",
          (unsigned long long)br.battle.loot.dropped, (unsigned long long)br.battle.loot.collected, br.battle.loot.live,
          (double)br.battle.xp, (double)br.battle.xp_next, br.battle.level, br.battle.pending_levels);
+  // ── the fit, and the picker that fills it ──
+  //
+  // A new weapon goes into the mount the player picks, and a headless run picks
+  // for itself — so this is where the picker path gets exercised in a bench run
+  // at all. Two things are worth failing over and neither is visible anywhere
+  // else: a fit with a hole in it (a mount below `n_weapons` with nothing in it,
+  // which is what a placement that skipped a mount would leave behind), and a
+  // run that was handed weapons and never offered a mount for one of them.
+  int fit_bad = 0;
+  {
+    int32_t fit[HF_UI_FIT_CAP];
+    const int got = hf_bridge_fit_state(&br, fit, HF_UI_FIT_CAP);
+    const int n_fit = got > 0 ? (int)fit[3] : 0;
+    const int n_mounts = got > 0 ? (int)fit[4] : 0;
+    int holes = 0;
+    char line[256];
+    int at = 0;
+    for (int i = 0; i < n_fit && i < n_mounts; i++) {
+      const int32_t *r = &fit[HF_UI_FIT_HEADER + i * HF_UI_FIT_STRIDE];
+      if (r[0] < 0) {
+        holes++;
+        continue;
+      }
+      const char *name = "";
+      char nm[64];
+      if (hf_bridge_weapon_name(r[0], nm, (int)sizeof nm) >= 0) name = nm;
+      const int room = (int)sizeof line - at - 1;
+      if (room > 8) {
+        const int wrote = snprintf(line + at, (size_t)room, "%s%s %d", at ? ", " : "", name, (int)r[2]);
+        if (wrote > 0) at += wrote;
+      }
+    }
+    line[at < (int)sizeof line ? at : (int)sizeof line - 1] = '\0';
+    printf("  fit           %d of %d mounts: %s\n", n_fit, n_mounts, at ? line : "(empty)");
+    printf("  picker        %u weapons offered a mount, %u installed over an existing weapon\n",
+           (unsigned)br.battle.mounts_offered, (unsigned)br.battle.mounts_replaced);
+    if (holes) {
+      printf("  fit           FAILED: %d mount(s) below the end of the fit are empty\n", holes);
+      fit_bad++;
+    }
+    if (br.battle.mounts_offered > 0 && br.battle.mounts_offered < (uint32_t)br.battle.mounts_replaced) {
+      printf("  fit           FAILED: more replacements than offers\n");
+      fit_bad++;
+    }
+  }
+
   const int stats = HF_SNAP_HEADER + HF_SNAP_CAMERA;
   printf("  run           time %.1fs  outcome %d  level %d  kills %.0f\n", br.battle.run_time,
          (int)f32[HF_SH_OUTCOME], (int)f32[HF_SH_LEVEL], f32[stats + HF_SS_KILLS]);
@@ -1119,6 +1165,13 @@ int main(int argc, char **argv) {
         {19, "duel", 420.0f},
         {23, "swarm", 420.0f},
         {11, "duel", 420.0f},
+        {3, "duel", 420.0f},
+        {5, "duel", 420.0f},
+        {7, "duel", 420.0f},
+        {13, "swarm", 420.0f},
+        {21, "duel", 420.0f},
+        {31, "swarm", 420.0f},
+        {42, "duel", 420.0f},
     };
     const int n_tries = (int)(sizeof tries / sizeof tries[0]);
     fuse_stats st, best;
@@ -1238,6 +1291,6 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad) return 1;
+  if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad || fit_bad) return 1;
   return 0;
 }

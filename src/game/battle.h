@@ -291,6 +291,12 @@ typedef struct {
   int open_slot;      // which slot the player is choosing, when choosing
   bool open_choosing; // the weapon needs a home and there is a choice to make
   uint8_t pending_weapon;
+  // What the picker has done this run. A headless run answers its own picker,
+  // so these are the only evidence that the path runs at all in a bench run —
+  // and a fit with a hole in it (a mount below `n_weapons` with nothing in it)
+  // is a bug that nothing else would notice.
+  uint32_t mounts_offered;
+  uint32_t mounts_replaced;
   float pickup_radius;
   // Set when the run stops. Without this the escort drones kept fighting after
   // the player died, the spawner kept spawning, and a "20 minute run" that
