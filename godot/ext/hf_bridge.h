@@ -145,8 +145,10 @@ enum {
   //
   // Without it a hull on its fuse and a hull that is merely on fire are the
   // same frame to the renderer, which leaves the most consequential second in
-  // the game to a warm tint. `burn` is already 1 for the whole fuse, so the
-  // two states are only distinguishable by this field.
+  // the game to a warm tint: `burn` says how badly a hull is burning, not how
+  // long it has. (Measured while writing this: the tick the fuse lights can
+  // still report burn below 1, because the hit that lit it sets burn from the
+  // hull fraction after hf_ship_tick has already run for that tick.)
   HF_SSH_FUSE,
 };
 // int mirror, same index as the float record

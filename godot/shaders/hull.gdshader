@@ -87,13 +87,13 @@ uniform vec3 u_flash_col : source_color = vec3(1.0, 0.93, 0.85);
 // apart, and 0 on every hull that is not breaking.
 //
 // This is the one moment in the game where a second of warning is the whole
-// mechanic, and it has to be readable from the frame alone. The hull is already
-// burning at that point — the simulation pins `burn` at 1 for the whole fuse —
-// so a warm tint is exactly what a hull that is merely on fire looks like. The
-// term below is therefore not a tint: it is light added on top, it pulses, and
-// it is strongest along the seams and the silhouette, where a hull that is
-// coming apart would show its light first. It is off in --flat-hull, which by
-// definition draws the sprite and nothing else.
+// mechanic, and it has to be readable from the frame alone. The hull is burning
+// hard by then and `burn` sits near 1 through the fuse, so a warm tint is
+// exactly what a hull that is merely on fire looks like. The term below is
+// therefore not a tint: it is light added on top, it pulses, and it is strongest
+// along the seams and the silhouette, where a hull that is coming apart would
+// show its light first. It is off in --flat-hull, which by definition draws the
+// sprite and nothing else.
 uniform float u_fuse : hint_range(0.0, 1.0) = 0.0;
 uniform vec3 u_fuse_cool : source_color = vec3(1.0, 0.38, 0.08);
 uniform vec3 u_fuse_hot : source_color = vec3(1.0, 0.88, 0.66);
