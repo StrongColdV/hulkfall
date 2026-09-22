@@ -39,7 +39,7 @@
 
 // Bumped whenever the layout below changes, so a stale script fails loudly
 // instead of reading floats as if they were something else.
-#define HF_SNAP_VERSION 8
+#define HF_SNAP_VERSION 9
 
 // The float buffer is written in this order, and the reader walks it in the
 // same order: header, camera, stats, ships (count in the header), shots, fx,
@@ -52,7 +52,7 @@
 #define HF_SNAP_HEADER 18
 #define HF_SNAP_CAMERA 8
 #define HF_SNAP_STATS 16
-#define HF_SNAP_SHIP 22
+#define HF_SNAP_SHIP 23
 #define HF_SNAP_SHOT 14
 #define HF_SNAP_FX 10
 #define HF_SNAP_DEBRIS 9
@@ -137,6 +137,17 @@ enum {
   HF_SSH_WORLD_PER_PX, // Godot draws the sprite at this many world units per pixel
   HF_SSH_SHIELD_BREAK, // decays from 1 on the tick the emitter goes down
   HF_SSH_SHIELD_MAX,   // 0 for a hull with no emitter: it has no bubble to draw
+  // The last second of a hull whose structure has failed, as a fraction of the
+  // fuse: 1 on the tick it lights, falling to 0 as it comes apart. 0 means no
+  // fuse. Normalised here rather than sent in seconds so the reader does not
+  // need a second copy of HF_BREAK_FUSE — the two copies would drift, and the
+  // one that drifts is always the one that draws.
+  //
+  // Without it a hull on its fuse and a hull that is merely on fire are the
+  // same frame to the renderer, which leaves the most consequential second in
+  // the game to a warm tint. `burn` is already 1 for the whole fuse, so the
+  // two states are only distinguishable by this field.
+  HF_SSH_FUSE,
 };
 // int mirror, same index as the float record
 enum {

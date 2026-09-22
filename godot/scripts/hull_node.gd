@@ -59,6 +59,14 @@ func shade(tint: Color) -> void:
 func set_flash(v: float) -> void:
 	mat.set_shader_parameter("u_flash", clampf(v, 0.0, 1.0))
 
+# How far into its last second a hull is, from the snapshot's own fuse: 1 the
+# tick its structure fails, falling to 0 as it comes apart, 0 for a hull that is
+# not breaking. A uniform of its own rather than something folded into the tint,
+# because the hull is already burning at that point and a tint is what burning
+# already looks like — the shader turns this into added light instead.
+func set_fuse(v: float) -> void:
+	mat.set_shader_parameter("u_fuse", clampf(v, 0.0, 1.0))
+
 # Lights arrive in world space and are turned into this hull's frame here. The
 # shader compares them against VERTEX, which is local to the sprite, so this is
 # the frame they have to be in.

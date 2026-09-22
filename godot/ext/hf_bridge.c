@@ -284,6 +284,14 @@ static void write_ship(hf_bridge *br, writer *w, const hf_ship *s, const hf_enem
   wf(w, d->world_per_px);
   wf(w, s->shield_break);
   wf(w, s->shield_max);
+  // The hull's last second, as a fraction of the fuse. Clamped rather than
+  // passed through: `fuse` is set to HF_BREAK_FUSE when the structure fails and
+  // counted down by dt, so a value outside [0, 1] would mean this is reading
+  // the wrong float rather than that a hull is breaking unusually hard.
+  {
+    const float fuse = s->fuse > 0.0f ? s->fuse / HF_BREAK_FUSE : 0.0f;
+    wf(w, fuse < 0.0f ? 0.0f : (fuse > 1.0f ? 1.0f : fuse));
+  }
 
   wi(w, handle);
   wi(w, (int32_t)flags);

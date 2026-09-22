@@ -24,14 +24,14 @@ const HF_SNAP_LOOT := 5
 const HF_SNAP_MAX_FLASH := 12
 const HF_SNAP_MAX_STRIKE := 32
 const HF_SNAP_RIPPLE := 4
-const HF_SNAP_SHIP := 22
+const HF_SNAP_SHIP := 23
 const HF_SNAP_SHOCK := 8
 const HF_SNAP_SHOT := 14
 const HF_SNAP_SHOTFX := 10
 const HF_SNAP_STATS := 16
 const HF_SNAP_STRIKE := 8
 const HF_SNAP_STRIKE_INT_STRIDE := 2
-const HF_SNAP_VERSION := 8
+const HF_SNAP_VERSION := 9
 
 # HF_SH
 const HF_SH_BOSS_ALIVE := 14
@@ -85,6 +85,7 @@ const HF_SC_ZOOM := 2
 const HF_SSH_BEAM := 18
 const HF_SSH_BURN := 12
 const HF_SSH_FLASH := 11
+const HF_SSH_FUSE := 22
 const HF_SSH_HULL_FRAC := 10
 const HF_SSH_LENGTH := 17
 const HF_SSH_RADIUS := 14

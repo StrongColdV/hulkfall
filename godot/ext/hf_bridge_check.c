@@ -58,6 +58,123 @@ static uint8_t *read_whole_sprite(hf_bridge *br, int handle, int *w, int *h) {
   return px;
 }
 
+// ── the break fuse ───────────────────────────────────────────────────────────
+//
+// A hull whose structure has failed burns for HF_BREAK_FUSE before it comes
+// apart, and that second is the entire warning the player gets. Until the field
+// crossed the bridge the renderer could not tell it from a hull that was merely
+// on fire: the damage code pins `burn` at 1 for the whole fuse, so both states
+// arrived as the same warm tint.
+//
+// The field is a fraction of the fuse, so 0..1 is the whole legal range and the
+// three ways of getting it wrong all land outside that range: sending seconds
+// through undivided, bumping the stride without writing the field, and reading
+// the record one float late. A range check alone is not enough, though — a
+// column of zeros is perfectly in range and tells the renderer nothing — so the
+// snapshot is also read back against the live simulation on every tick: how many
+// hulls are on a fuse, and the highest fuse among them. A field that is missing,
+// stuck at one value or taken from the wrong hull fails that instead.
+typedef struct {
+  int bad;        // a record out of range, or a lit hull that is not burning
+  int mismatched; // ticks where the snapshot and the simulation disagreed
+  int lit_ticks;  // ticks carrying at least one lit hull
+  int episodes;   // runs of consecutive such ticks
+  int was_lit;    // the previous tick carried one
+  int first_tick; // when the first one started, -1 for none
+  int first_size; // and the class of the hull that was breaking
+  float max_fuse, min_fuse;
+} fuse_stats;
+
+// Reads one tick. `f32` and `i32` are the snapshot the caller has just taken.
+static void fuse_tick(hf_bridge *br, const float *f32, const int32_t *i32, int tick, fuse_stats *st) {
+  const int n_ships = (int)f32[HF_SH_N_SHIPS];
+  const float *ships = &f32[HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS];
+  int snap_lit = 0, snap_size = -1;
+  float snap_max = 0.0f;
+  for (int s = 0; s < n_ships; s++) {
+    const float *rec = ships + s * HF_SNAP_SHIP;
+    const float fuse = rec[HF_SSH_FUSE];
+    if (!(fuse >= 0.0f && fuse <= 1.0f)) {
+      st->bad++;
+      continue;
+    }
+    if (fuse <= 0.0f) continue;
+    snap_lit++;
+    if (fuse > snap_max) {
+      snap_max = fuse;
+      snap_size = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SIZE];
+    }
+    // The fuse is reserved for destroyers and up — see the size gate in
+    // hf_ship_damage — so a lit fuse in a fighter's record means this float is
+    // being read out of some other record. It is the one cross-field claim the
+    // fuse makes, and it is checked against the integer mirror rather than the
+    // float record, so a stride slip on either side shows up here.
+    if (i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SIZE] < HF_SIZE_DESTROYER) st->bad++;
+  }
+
+  // The same question asked of the simulation, which is where the fuse is lit
+  // and counted down. The two are compared as sets rather than record by record:
+  // the snapshot's ship order is the writer's business, and a check that
+  // reproduced it would be a second copy of the rule it is testing.
+  int sim_lit = 0;
+  float sim_max = 0.0f;
+  for (int i = -1; i < HF_ENEMY_MAX; i++) {
+    const hf_ship *sh = NULL;
+    if (i < 0) {
+      if (br->battle.player.destroyed || !br->battle.player.design || !br->battle.player_design.sprite) continue;
+      sh = &br->battle.player;
+    } else {
+      const hf_enemy *e = &br->battle.enemies.items[i];
+      if (!e->alive || e->ship.destroyed || !e->ship.design) continue;
+      sh = &e->ship;
+    }
+    if (sh->fuse <= 0.0f) continue;
+    sim_lit++;
+    const float fuse = sh->fuse / HF_BREAK_FUSE;
+    if (fuse > sim_max) sim_max = fuse;
+  }
+  if (snap_lit != sim_lit) {
+    st->mismatched++;
+  } else if (snap_max > sim_max + 1e-4f || snap_max < sim_max - 1e-4f) {
+    st->mismatched++;
+  }
+
+  if (snap_lit == 0) {
+    st->was_lit = 0;
+    return;
+  }
+  if (!st->was_lit) {
+    st->was_lit = 1;
+    st->episodes++;
+    if (st->first_tick < 0) {
+      st->first_tick = tick;
+      st->first_size = snap_size;
+    }
+  }
+  st->lit_ticks++;
+  if (snap_max > st->max_fuse) st->max_fuse = snap_max;
+  if (snap_max < st->min_fuse) st->min_fuse = snap_max;
+}
+
+// Runs one configuration at the size the game itself runs at, and returns 1 when
+// a hull reached its fuse in it. The run is the real thing: nothing here poses
+// the state, so what comes back is what the game would show.
+static int fuse_run(uint64_t seed, const char *bot, float seconds, fuse_stats *st, float *f32, int32_t *i32) {
+  memset(st, 0, sizeof *st);
+  st->first_tick = -1;
+  st->min_fuse = 2.0f;
+  hf_bridge br;
+  if (!hf_bridge_start(&br, seed, bot, 1600, 900)) return 0;
+  const int ticks = (int)(seconds * HF_TICK_HZ);
+  for (int t = 0; t < ticks; t++) {
+    hf_bridge_step(&br, HF_TICK_DT);
+    hf_bridge_snapshot(&br, f32, HF_SNAP_FLOAT_CAP, i32, HF_SNAP_INT_CAP);
+    fuse_tick(&br, f32, i32, t, st);
+  }
+  hf_bridge_stop(&br);
+  return st->lit_ticks > 0;
+}
+
 int main(int argc, char **argv) {
   const uint64_t seed = argc > 1 ? strtoull(argv[1], NULL, 10) : 7;
   const float seconds = argc > 2 ? strtof(argv[2], NULL) : 20.0f;
@@ -84,6 +201,7 @@ int main(int argc, char **argv) {
   int layout_bad = 0;
   int input_bad = 0;
   int determinism_bad = 0;
+  int fuse_bad = 0;
 
   for (int t = 0; t < ticks; t++) {
     hf_bridge_step(&br, HF_TICK_DT);
@@ -305,6 +423,79 @@ int main(int argc, char **argv) {
     }
   }
 
+  // ── a hull on its break fuse ──────────────────────────────────────────────
+  //
+  // The check that the field above is really there, and really says what it
+  // means. It needs its own run: a hull only reaches its fuse when it has lost
+  // half its spine while still holding a core, which is a late fight between
+  // large ships — the twenty-second run the rest of this file works on never
+  // sees one, and the field would sit at zero through every other check here
+  // without anyone noticing.
+  //
+  // The configurations are a search rather than a list of favourites. Which run
+  // first produces a hull on its fuse is a fact about the balance curve, not
+  // about the bridge, so several are tried and the first hit is enough. If none
+  // of them ever gets there, this fails and says so: a check that can no longer
+  // reach the state it tests has stopped testing anything.
+  {
+    static const struct {
+      uint64_t seed;
+      const char *bot;
+      float seconds;
+    } tries[] = {
+        {15, "swarm", 260.0f}, // first fuse at 208.8 s, and it finishes at 209.9 s
+        {16, "swarm", 260.0f},
+        {19, "duel", 260.0f},
+    };
+    const int n_tries = (int)(sizeof tries / sizeof tries[0]);
+    fuse_stats st;
+    int found = 0, tried = 0;
+    for (int k = 0; k < n_tries && !found; k++) {
+      tried++;
+      if (!fuse_run(tries[k].seed, tries[k].bot, tries[k].seconds, &st, f32, i32)) {
+        fuse_bad += st.bad + st.mismatched;
+        printf("  fuse          seed %llu %s: no hull reached its fuse in %.0fs\n", (unsigned long long)tries[k].seed,
+               tries[k].bot, tries[k].seconds);
+        continue;
+      }
+      found = 1;
+      fuse_bad += st.bad + st.mismatched;
+      printf("  fuse          seed %llu %s: first at %.1fs, %s, %d episode(s), %d lit ticks\n",
+             (unsigned long long)tries[k].seed, tries[k].bot, (double)st.first_tick / HF_TICK_HZ,
+             st.first_size == HF_SIZE_DESTROYER  ? "destroyer"
+             : st.first_size == HF_SIZE_CRUISER ? "cruiser"
+             : st.first_size == HF_SIZE_CAPITAL ? "capital"
+                                                : "other",
+             st.episodes, st.lit_ticks);
+      printf("  fuse          fraction %.3f down to %.3f over the run, %d bad records, %d ticks disagreeing with "
+             "the simulation\n",
+             st.max_fuse, st.min_fuse, st.bad, st.mismatched);
+
+      // Caught at the light, and watched all the way down. A field that is 1.0
+      // whenever a hull is breaking, or 0.02 whenever it is, passes the range
+      // check and the set comparison and still draws the wrong thing: the first
+      // is a warning that never escalates and the second is a warning that is
+      // already over. One tick of the fuse is HF_TICK_DT, so the first tick seen
+      // can be at most that far below 1.
+      const float onset = 1.0f - 2.0f * HF_TICK_DT / HF_BREAK_FUSE;
+      if (st.max_fuse < onset) {
+        printf("  fuse          FAILED: the highest fuse ever seen was %.3f; a fuse that lights is 1.0\n",
+               st.max_fuse);
+        fuse_bad++;
+      }
+      if (st.min_fuse > 0.10f) {
+        printf("  fuse          FAILED: the lowest fuse ever seen was %.3f; a fuse that burns down reaches 0\n",
+               st.min_fuse);
+        fuse_bad++;
+      }
+    }
+    if (!found) {
+      printf("  fuse          FAILED: no hull reached its fuse in %d runs of the real game; the field is untested\n",
+             tried);
+      fuse_bad++;
+    }
+  }
+
   // ── the same seed twice, without a renderer ───────────────────────────────
   //
   // The same seed has to produce the same run. That was checked by rendering a
@@ -355,6 +546,6 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (flash_bad || layout_bad || input_bad || determinism_bad) return 1;
+  if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad) return 1;
   return 0;
 }

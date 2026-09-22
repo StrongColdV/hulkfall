@@ -82,6 +82,22 @@ uniform vec4 u_modulate : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform float u_flash : hint_range(0.0, 1.0) = 0.0;
 uniform vec3 u_flash_col : source_color = vec3(1.0, 0.93, 0.85);
 
+// How far a hull whose structure has failed is into its last second, straight
+// out of the snapshot: 1 on the tick the fuse lights, falling to 0 as it comes
+// apart, and 0 on every hull that is not breaking.
+//
+// This is the one moment in the game where a second of warning is the whole
+// mechanic, and it has to be readable from the frame alone. The hull is already
+// burning at that point — the simulation pins `burn` at 1 for the whole fuse —
+// so a warm tint is exactly what a hull that is merely on fire looks like. The
+// term below is therefore not a tint: it is light added on top, it pulses, and
+// it is strongest along the seams and the silhouette, where a hull that is
+// coming apart would show its light first. It is off in --flat-hull, which by
+// definition draws the sprite and nothing else.
+uniform float u_fuse : hint_range(0.0, 1.0) = 0.0;
+uniform vec3 u_fuse_cool : source_color = vec3(1.0, 0.38, 0.08);
+uniform vec3 u_fuse_hot : source_color = vec3(1.0, 0.88, 0.66);
+
 // Height of a surface point from the texel under it: luminance weighted by
 // coverage, so outside the hull there is no surface and the silhouette edge
 // falls to zero and bevels.
@@ -152,6 +168,26 @@ void fragment() {
 
 		lit += spec * u_spec_energy;
 		lit += u_flash_col * u_flash * 1.5;
+
+		// The last second. `heat` is how far into the fuse the hull is, so the
+		// light grows, whitens and quickens as the breakup approaches.
+		if (u_fuse > 0.0) {
+			float heat = 1.0 - u_fuse;
+			// Phase rather than time: this is a function of the snapshot alone,
+			// so the same seed still produces the same PNG. It starts at about
+			// 1.4 Hz and ends near 11 Hz — a throb that turns into a stutter,
+			// which is the difference between a warning and a countdown.
+			float phase = u_fuse * (10.0 + 34.0 * heat);
+			float pulse = 0.62 + 0.38 * sin(phase);
+			// Where the light shows first. A flat texel has n.z = 1 and glows
+			// least; a steep one is a plate edge, a seam or the rim of a hole,
+			// and glows most. A hull lit evenly would just be a brightness
+			// slider, so the seams carry most of the term.
+			float seams = clamp((1.0 - n.z) * 2.5, 0.0, 1.0);
+			float mask = mix(1.0, seams, 0.65) * out_col.a;
+			lit += mix(u_fuse_cool, u_fuse_hot, heat) * ((0.35 + 0.75 * heat) * pulse * mask);
+		}
+
 		COLOR = vec4(lit, out_col.a);
 	}
 }
