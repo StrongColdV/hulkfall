@@ -79,6 +79,11 @@ static const uint8_t WEAPONS_SMALL[HF_FACTION_COUNT][3] = {
     {HF_WPN_PD_LASER, HF_WPN_ION, HF_WPN_BEAM},             // tri
     {HF_WPN_FLAK, HF_WPN_MORTAR, HF_WPN_MINES},             // ludd
     {HF_WPN_MISSILES, HF_WPN_ARC, HF_WPN_PD_LASER},         // remnant
+    // The living faction, which had no row at all: the table is indexed by
+    // faction and the swarm is the last of the six, so every grown hull in the
+    // game carried row zero — an autocannon — and the faction that is supposed
+    // to be the strangest thing in it fired the most ordinary gun there is.
+    {HF_WPN_ARC, HF_WPN_ION, HF_WPN_FLAK},                  // swarm
 };
 
 static const uint8_t WEAPONS_BIG[HF_FACTION_COUNT][3] = {
@@ -87,6 +92,7 @@ static const uint8_t WEAPONS_BIG[HF_FACTION_COUNT][3] = {
     {HF_WPN_BEAM, HF_WPN_ION, HF_WPN_PLASMA},               // tri
     {HF_WPN_MORTAR, HF_WPN_MINES, HF_WPN_FLAK},             // ludd
     {HF_WPN_PLASMA, HF_WPN_MISSILES, HF_WPN_ARC},           // remnant
+    {HF_WPN_PLASMA, HF_WPN_BEAM, HF_WPN_ARC},               // swarm
 };
 
 static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_size_class size, hf_rng *rng) {
@@ -158,6 +164,20 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->shot_damage = 7.0f;
       e->shot_speed = 240.0f;
       e->contact_dps = 46.0f;
+      break;
+    case HF_FACTION_SWARM:
+      // Grown, not built: no standoff worth the name, quick, and always
+      // closing. It had no case here either, so the living level flew on the
+      // remnant's numbers — a faction that is quick to learn and slow to
+      // master, which is a description of a machine, not of something hungry.
+      e->standoff = big ? 150.0f : 110.0f;
+      e->speed = big ? 210.0f : 320.0f;
+      e->turn_rate = 4.4f;
+      e->fire_rate = 1.1f;
+      e->lead = 0.30f;
+      e->shot_damage = 10.0f;
+      e->shot_speed = 270.0f;
+      e->contact_dps = big ? 50.0f : 34.0f;
       break;
     case HF_FACTION_REMNANT:
     default:

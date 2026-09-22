@@ -196,19 +196,6 @@ void hf_hull_grid_print(const hf_hull_grid *g) {
 
 #include <dirent.h>
 
-// Rows per class, matching what the generated hulls use. Written here rather
-// than read from ship.h so this file does not depend on the thing it exists to
-// replace.
-static int rows_for_class(int size_class) {
-  switch (size_class) {
-    case 0: return 9;  // fighter
-    case 1: return 13; // frigate
-    case 2: return 15; // destroyer
-    case 3: return 21; // cruiser
-    default: return 25; // capital
-  }
-}
-
 static int class_from_name(const char *s) {
   if (!strcmp(s, "fighter")) return 0;
   if (!strcmp(s, "frigate")) return 1;
@@ -316,7 +303,7 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
       fprintf(stderr, "hull_art: %s will not read; skipped\n", png_path);
       continue;
     }
-    if (!hf_hull_grid_build(a->sprite, rows_for_class(size_class), 0.35f, &a->grid)) {
+    if (!hf_hull_grid_build(a->sprite, hf_ship_rows_for_size((hf_size_class)size_class), 0.35f, &a->grid)) {
       fprintf(stderr, "hull_art: %s has nothing opaque; skipped\n", png_path);
       SDL_DestroySurface(a->sprite);
       continue;

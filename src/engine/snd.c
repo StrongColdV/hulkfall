@@ -112,6 +112,11 @@ static struct {
   float master;
   uint32_t rng;
   float peak; // what the last block peaked at, for the self-test
+  // How many voices have been started on a recording since the bank was built.
+  // The seven files were loaded, counted and reported for as long as they have
+  // existed and never once played; a counter is the difference between "the bank
+  // has them" and "the game uses them", and only the second one is audible.
+  uint64_t recordings;
 } S;
 
 // A small xorshift, because the audio thread must not touch the simulation's
@@ -306,11 +311,34 @@ float hf_snd_render_for_test(float *stereo_out, int frames) {
 // relinking.
 #define HF_ASSET_PATH_MAX 4096
 
+// Where the recordings live, checked rather than assumed.
+//
+// This used to try `<exe>/assets/snd`, then `<exe>/../assets/snd`, and return
+// the second one whether or not anything was there. Under the check harness the
+// executable is `godot/ext/hf_bridge_check`, so both candidates miss the
+// repository's `assets/snd` by one directory — and because the search reported
+// success anyway, the bank came up with zero recordings and every sound in the
+// game was synthesised. Seven CC0 files sat in the tree, are listed in the
+// README and in ATTRIBUTION, and had never been heard once.
+//
+// So: a list of places, each probed with a file that has to be in it. A missing
+// directory is still not an error — every one of these sounds has a synthesiser
+// behind it — but "looked in the wrong place" and "there is nothing to find"
+// are different things and only one of them is fine.
+static bool dir_has_recordings(const char *dir) {
+  char path[HF_ASSET_PATH_MAX + 64];
+  snprintf(path, sizeof path, "%s/explosion_big.wav", dir);
+  FILE *f = fopen(path, "rb");
+  if (!f) return false;
+  fclose(f);
+  return true;
+}
+
 static bool find_asset_dir(char out[HF_ASSET_PATH_MAX]) {
   const char *env = SDL_getenv("HF_SND_DIR");
   if (env && env[0]) {
     snprintf(out, HF_ASSET_PATH_MAX, "%s", env);
-    return true;
+    return dir_has_recordings(out);
   }
 
   char exe[3800]; // leaves room for the suffix inside HF_ASSET_PATH_MAX
@@ -320,21 +348,26 @@ static bool find_asset_dir(char out[HF_ASSET_PATH_MAX]) {
     char *slash = strrchr(exe, '/');
     if (slash) {
       *slash = '\0';
-      // Beside the binary, and one level up from it: the build tree keeps the
-      // assets at the top and the binary in it.
-      snprintf(out, HF_ASSET_PATH_MAX, "%s/assets/snd", exe);
-      FILE *probe = fopen(out, "rb"); // a directory opens fine on Linux
-      if (probe) {
-        fclose(probe);
-        return true;
+      // Beside the binary, one level up, and two: the build tree keeps the
+      // assets at the top, the standalone binary in it, and the check harness
+      // two directories down inside godot/ext.
+      static const char *REL[] = {"/assets/snd", "/../assets/snd", "/../../assets/snd"};
+      for (int i = 0; i < 3; i++) {
+        snprintf(out, HF_ASSET_PATH_MAX, "%s%s", exe, REL[i]);
+        if (dir_has_recordings(out)) return true;
       }
-      snprintf(out, HF_ASSET_PATH_MAX, "%s/../assets/snd", exe);
-      return true;
     }
   }
 
+  // And relative to where it was started, which is how Godot runs the game.
+  static const char *CWD[] = {"assets/snd", "../assets/snd", "../../assets/snd"};
+  for (int i = 0; i < 3; i++) {
+    snprintf(out, HF_ASSET_PATH_MAX, "%s", CWD[i]);
+    if (dir_has_recordings(out)) return true;
+  }
+
   snprintf(out, HF_ASSET_PATH_MAX, "assets/snd");
-  return true;
+  return false;
 }
 
 static void load_into(hf_snd_id id, const char *dir, const char *const *names, int n, float gain, float jitter) {
@@ -377,7 +410,7 @@ static void load_into(hf_snd_id id, const char *dir, const char *const *names, i
 // also what lets the self-test run in a bare directory.
 static int load_recordings(void) {
   char dir[HF_ASSET_PATH_MAX];
-  find_asset_dir(dir);
+  const bool found = find_asset_dir(dir);
 
   static const char *EXPL_SMALL[3] = {"explosion_small_a.wav", "explosion_small_b.wav", "explosion_small_c.wav"};
   static const char *EXPL_BIG[1] = {"explosion_big.wav"};
@@ -416,6 +449,12 @@ static int load_recordings(void) {
 
   int total = 0;
   for (int i = 0; i < HF_SND_COUNT; i++) total += SAMPLES[i].n;
+  // Silence about this is how the recordings stayed unplayed: the bank had
+  // none, everything fell back to the synthesiser, and the game sounded
+  // finished. One line, once, when the files are not where they should be.
+  if (!found || total == 0) {
+    fprintf(stderr, "hulkfall: no recordings found (looked from '%s'); every sound will be synthesised\n", dir);
+  }
   return total;
 }
 
@@ -581,6 +620,19 @@ void hf_snd_shutdown(void) {
 
 bool hf_snd_ready(void) { return S.ready; }
 
+// Voices started on a recording rather than the synthesiser. Zero means the
+// files are in the bank and in nobody's ears.
+uint64_t hf_snd_recordings_played(void) { return S.recordings; }
+
+// How many recorded files the bank actually holds. Zero means the assets were
+// not found from this working directory, which is a different failure from
+// "found and never played" and has to be told apart from it.
+int hf_snd_recording_count(void) {
+  int total = 0;
+  for (int i = 0; i < HF_SND_COUNT; i++) total += SAMPLES[i].n;
+  return total;
+}
+
 void hf_snd_set_master(float gain) { S.master = gain < 0.0f ? 0.0f : (gain > 1.0f ? 1.0f : gain); }
 
 // Claims a voice. The oldest playing one is stolen, so a busy fight loses its
@@ -596,13 +648,52 @@ static hf_voice *claim_voice(void) {
   return oldest;
 }
 
+// Starts a recording on this voice, if the bank has one for the sound.
+//
+// The seven CC0 files have been loaded, counted and reported since they were
+// added, and not one of them has ever been heard: `hf_snd_play` set `v->def` and
+// never set `v->sample`, so every sound in the game — including the three
+// explosion variants and the two impacts the files exist for — came out of the
+// synthesiser. The mixer has had the whole playback path the entire time
+// (interpolated, detuned, panned); what was missing was one assignment.
+//
+// Returns false when there is nothing recorded for this id, which is the signal
+// to synthesise it instead. A missing asset is not an error: a binary with no
+// assets beside it still makes every sound in the game.
+static bool start_recording(hf_voice *v, hf_snd_id id) {
+  hf_sample_set *set = &SAMPLES[id];
+  if (set->n <= 0) return false;
+
+  // One of the variants, and a small detune on top. Variants matter more than
+  // they look: a fight fires the same explosion a hundred times, and a hundred
+  // identical plays is the fastest way to make a game sound cheap.
+  S.rng ^= S.rng << 13;
+  S.rng ^= S.rng >> 17;
+  S.rng ^= S.rng << 5;
+  const int pick = (int)(S.rng % (uint32_t)set->n);
+  const hf_sample *sm = &set->variants[pick];
+  if (!sm->loaded || !sm->wav.pcm || sm->wav.frames <= 1) return false;
+
+  v->sample = sm;
+  v->pos = 0.0;
+  // Source rate over output rate, with the detune: a recording played at its
+  // own rate is the same sound every time, which is the thing the variants are
+  // there to avoid.
+  const float jitter = set->jitter > 0.0f ? set->jitter : 0.0f;
+  const float detune = 1.0f + ((float)(S.rng % 2001u) / 1000.0f - 1.0f) * jitter;
+  const float rate = sm->wav.rate > 0 ? (float)sm->wav.rate : (float)HF_SND_RATE;
+  v->step = (rate / (float)HF_SND_RATE) * detune;
+  v->gain = set->gain;
+  S.recordings++;
+  return true;
+}
+
 void hf_snd_play(hf_snd_id id) {
   if (id < 0 || id >= HF_SND_COUNT) return;
   capture_push(id, false, 0.0f, 0.0f, 1.0f);
   hf_voice *v = claim_voice();
   memset(v, 0, sizeof *v);
   v->active = true;
-  v->def = &HF_SND_DEFS[id];
   v->gain = HF_SND_DEFS[id].gain;
   v->pan = 0.0f;
   // Seeded per voice from the mixer's own stream, so two shots in a row are
@@ -611,6 +702,8 @@ void hf_snd_play(hf_snd_id id) {
   S.rng ^= S.rng >> 17;
   S.rng ^= S.rng << 5;
   v->rng = S.rng | 1u;
+  // A recording if there is one, the synthesiser if there is not.
+  if (!start_recording(v, id)) v->def = &HF_SND_DEFS[id];
 }
 
 void hf_snd_play_at(hf_snd_id id, float x, float y, float lx, float ly) {
@@ -632,7 +725,6 @@ void hf_snd_play_at(hf_snd_id id, float x, float y, float lx, float ly) {
   hf_voice *v = claim_voice();
   memset(v, 0, sizeof *v);
   v->active = true;
-  v->def = &HF_SND_DEFS[id];
   v->gain = HF_SND_DEFS[id].gain * atten;
 
   // Panning from the horizontal offset only: the camera looks straight down,
@@ -643,4 +735,12 @@ void hf_snd_play_at(hf_snd_id id, float x, float y, float lx, float ly) {
   S.rng ^= S.rng >> 17;
   S.rng ^= S.rng << 5;
   v->rng = S.rng | 1u;
+  // A recording plays at the loudness it was measured at, and a positional one
+  // is then attenuated like anything else: the set's gain is a balance between
+  // the files, not a licence to ignore distance.
+  if (start_recording(v, id)) {
+    v->gain *= atten;
+  } else {
+    v->def = &HF_SND_DEFS[id];
+  }
 }

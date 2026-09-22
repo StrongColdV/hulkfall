@@ -863,6 +863,44 @@ func ripple_at(f: PackedFloat32Array) -> int:
 	at += int(f[H_N_LOOT]) * SH_LOOT
 	return at
 
+# Where the strike-craft section begins: after the ripples.
+#
+# The ripples are the one section whose size the header does not count — it is
+# per ship and fixed, HF_SHIELD_RIPPLES records of HF_SNAP_RIPPLE floats each —
+# so it is the one step in the running sum that has to be remembered rather than
+# read. It was forgotten in the renderer, which had its own copy of this chain:
+# `_strike_at` came out identically equal to `ripple_at`, and every wing on the
+# field was read out of the ripple records of the first few ships and drawn at
+# the world origin. There is one implementation of the chain now, here, and the
+# check below compares its end against the writer's own count.
+func strike_at(f: PackedFloat32Array) -> int:
+	return ripple_at(f) + int(f[H_N_SHIPS]) * SH_RIPPLES_ALL
+
+# The sections add up, checked against the writer rather than assumed.
+#
+# Every offset above is a running sum written by hand, and the writer's own
+# order lives in another language in another file. That has already cost this
+# project twice — a snapshot that had drifted by one float drew a round's radius
+# as 424 and put a 6800-pixel glow quad over the screen — and it cost it a third
+# time without anyone noticing: `_strike_at` in the renderer skipped the ripple
+# section, so the two functions were identically equal and the whole of the
+# strike wing was read out of another section's records at the world origin.
+#
+# `verify.sh` has claimed for a while that the game "checks its own snapshot
+# arithmetic against the writer's and reports through push_error". It did not.
+# This is that check: the sections the reader walks have to end exactly where
+# the writer stopped. It runs once per run, costs nothing, and reports through
+# push_error, which `verify.sh` treats as a failed verification.
+var _layout_checked := false
+
+func check_snapshot_layout(n_floats: int) -> void:
+	if _layout_checked or n_floats <= 0:
+		return
+	_layout_checked = true
+	var at := strike_at(floats) + int(floats[H_N_STRIKE]) * SH_STRIKE
+	if at != n_floats:
+		push_error("snapshot layout: the sections the reader walks end at %d, the writer wrote %d" % [at, n_floats])
+
 # The renderer, assembled.
 #
 # The glow is a WorldEnvironment rather than anything in this script: Godot's
@@ -1043,7 +1081,7 @@ func _process(delta: float) -> void:
 			accumulator -= HF_TICK_DT
 			steps += 1
 
-	sim.snapshot(floats, ints, int(caps[0]), int(caps[1]))
+	check_snapshot_layout(sim.snapshot(floats, ints, int(caps[0]), int(caps[1])))
 	frame += 1
 
 	var n_ships := int(floats[H_N_SHIPS])

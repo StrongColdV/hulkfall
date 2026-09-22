@@ -339,6 +339,17 @@ bool hf_named_hull_generate(hf_ship_design *d, SDL_Renderer *ren, int index);
 // Builds a hull, its structural grid and its baked artwork. Consumes `rng`
 // deterministically: the same seed, faction and class always produce the same
 // ship, byte for byte.
+// How many grid rows a hull of this class is built with.
+//
+// The generator and the drawn-hull reader each had their own table of this, and
+// they had drifted: the drawn hulls were read as 15 rows at destroyer and 25 at
+// capital where the generator builds 17 and 27. Nothing compared them, and the
+// difference is not cosmetic — the row count is what the module grid is cut
+// from, so a drawn destroyer was described by a coarser grid than a built one of
+// the same class, with different module sizes and a different anatomy. One
+// definition now, and this is it.
+int hf_ship_rows_for_size(hf_size_class size);
+
 bool hf_ship_generate(hf_ship_design *d, SDL_Renderer *ren, hf_rng *rng, hf_faction faction, hf_size_class size);
 
 // Bakes the relief the hull's own construction implies, as a normal map.

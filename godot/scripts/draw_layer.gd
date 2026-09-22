@@ -109,8 +109,12 @@ func _shocks_at(f: PackedFloat32Array) -> int:
 func _shotfx_at(f: PackedFloat32Array) -> int:
 	return _shocks_at(f) + int(f[HulkfallBattle.H_N_SHOCKS]) * HulkfallBattle.SH_SHOCK
 
+# Strike craft come after the ripples. The chain that says where is in battle.gd,
+# which is the only copy of it: this had one of its own and forgot the ripple
+# section, so the whole wing was drawn from another section's records at the
+# world origin. See battle.gd's strike_at and the check that guards it.
 func _strike_at(f: PackedFloat32Array) -> int:
-	return _loot_at(f) + int(f[HulkfallBattle.H_N_LOOT]) * HulkfallBattle.SH_LOOT
+	return battle.strike_at(f)
 
 func _loot_at(f: PackedFloat32Array) -> int:
 	return _shotfx_at(f) + int(f[HulkfallBattle.H_N_SHOTFX]) * HulkfallBattle.SH_SHOTFX + \

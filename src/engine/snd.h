@@ -48,6 +48,10 @@ bool hf_snd_init(bool enabled);
 void hf_snd_shutdown(void);
 bool hf_snd_ready(void);
 
+// Voices started on a recorded file rather than the synthesiser.
+uint64_t hf_snd_recordings_played(void);
+int hf_snd_recording_count(void);
+
 // Plays a sound at a world position. `lx, ly` is the listener — the player —
 // and is used for distance attenuation and a crude stereo position, which is
 // most of what makes a fight feel like it is happening around you rather than

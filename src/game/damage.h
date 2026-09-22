@@ -109,7 +109,11 @@ typedef struct {
 
 typedef struct {
   int mods_destroyed; // killed by this hit
-  int8_t primary_mod;  // the module the shot landed on, or -1
+  // Two bytes, not one: a drawn capital has 134 modules and the index of the
+  // one that was hit was being truncated at 127, so on exactly the hulls where
+  // a hit should throw the most smoke and the biggest blast there was nothing
+  // at all — `primary_mod` came back negative and the caller skipped the effect.
+  int16_t primary_mod; // the module the shot landed on, or -1
 
   // Where that module sits in the world, so the caller can put the burst in
   // the right place. A hit that reports only a count can only be answered with

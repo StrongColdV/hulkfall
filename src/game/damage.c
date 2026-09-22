@@ -1149,7 +1149,7 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
   {
     const hf_module *m = &s->design->mods[idx];
     const float cr = cosf(s->rot), sr = sinf(s->rot);
-    r.primary_mod = (int8_t)idx;
+    r.primary_mod = (int16_t)idx;
     r.primary_x = s->x + m->wx * cr - m->wy * sr;
     r.primary_y = s->y + m->wx * sr + m->wy * cr;
     r.primary_kind = m->kind;

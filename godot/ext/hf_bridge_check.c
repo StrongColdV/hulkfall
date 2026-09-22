@@ -1043,6 +1043,10 @@ int main(int argc, char **argv) {
     }
   }
   printf("  sound events  %d captured over 10s, loudest gain %.2f (id %d)\n", captured, loudest, loudest_at);
+  // The seven recorded files were in the bank and never in a voice. This is the
+  // number that says whether they are heard; zero means the bank is a promise.
+  printf("  recordings    %d files in the bank, %llu voices started on one\n", hf_snd_recording_count(),
+         (unsigned long long)hf_snd_recordings_played());
   if (captured == 0) {
     printf("  FAIL: the mixer produced no events; a window would play nothing\n");
   }

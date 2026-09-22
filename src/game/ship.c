@@ -532,6 +532,11 @@ SDL_FColor hf_faction_accent(hf_faction f) {
 //
 // `with_wings` selects between the full silhouette and the bare hull, which
 // is what lets the wings be drawn as their own surfaces on top.
+int hf_ship_rows_for_size(hf_size_class size) {
+  if ((int)size < 0 || (int)size >= HF_SIZE_COUNT) return SIZES[HF_SIZE_FIGHTER].rows;
+  return SIZES[size].rows;
+}
+
 static float raw_profile(const hf_size_spec *sz, const hf_faction_spec *fa, float f, bool with_wings) {
   const float peak = (fa->peak_at > 0.01f) ? fa->peak_at : sz->peak_at;
   float w;
