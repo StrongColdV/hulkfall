@@ -46,10 +46,27 @@ const M_TRACK0 := 9 # six levels follow
 
 func _ready() -> void:
 	font = ThemeDB.fallback_font
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Anchors pinned to the top-left rather than stretched to the full rect.
+	#
+	# A Control under a CanvasLayer has no parent rect for a layout pass to
+	# measure against, so FULL_RECT anchors never turned into a size: the screen
+	# measured zero by zero while the viewport was 1600x900, _gui_input never
+	# fired because the pointer was never inside it, and nothing on it could be
+	# clicked. Godot also warns when a stretched control has its size set by
+	# hand, which is the same conflict from the other side.
+	#
+	# With the anchors pinned, the size is simply ours, and _fit() sets it.
+	set_anchors_preset(Control.PRESET_TOP_LEFT)
 	set_process(true)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	visible = false
+	# A window that is resized under an open screen would otherwise leave the
+	# clickable area at its old size.
+	get_viewport().size_changed.connect(_fit)
+
+func _fit() -> void:
+	position = Vector2.ZERO
+	size = get_viewport_rect().size
 
 func bind(b: HulkfallBattle) -> void:
 	battle = b
@@ -60,6 +77,16 @@ func bind(b: HulkfallBattle) -> void:
 
 func open() -> void:
 	open_flag = true
+	# Cover the screen, explicitly.
+	#
+	# _gui_input only fires for a pointer inside the control's own rect, and
+	# this control had a rect of zero by zero while the viewport was 1600x900:
+	# set_anchors_preset() sets anchors, but the parent is a CanvasLayer rather
+	# than a Control, so nothing ever ran a layout pass to turn those anchors
+	# into a size. Every click on this screen was landing on nothing, and the
+	# only working input was ENTER.
+	position = Vector2.ZERO
+	size = get_viewport_rect().size
 	visible = true
 	_refresh()
 
@@ -121,14 +148,71 @@ func _gui_input(event: InputEvent) -> void:
 		_click_at(event.position)
 		accept_event()
 
+# ── keyboard ─────────────────────────────────────────────────────────────────
+#
+# The whole screen is reachable without a mouse: A/D change column, W/S change
+# row, ENTER buys or launches.
+#
+# It was click-only until the day the clickable area turned out to be zero by
+# zero and the screen was simply unusable — the size is fixed now, but a screen
+# whose only input path is a pointer is one bug away from being a screen nobody
+# can leave. Two paths fail one at a time; one path fails completely.
+#
+# The cursor is a column and a row rather than a flat index, because the three
+# columns mean different things: systems are bought, hulls are chosen, and the
+# last one is not a row at all but the way out.
+var focus_col := 0  # 0 tracks, 1 ships, 2 launch
+var row := 0
+
+func _col_rows(c: int) -> int:
+	match c:
+		0: return meta[M_N_TRACKS]
+		1: return meta[M_N_SHIPS]
+		_: return 1
+
+func _cursor_row() -> int:
+	var n := _col_rows(focus_col)
+	return row if n > 0 else 0
+
+func _move_col(step: int) -> void:
+	focus_col = wrapi(focus_col + step, 0, 3)
+	row = clampi(row, 0, maxi(0, _col_rows(focus_col) - 1))
+	hover = Vector2i(2, 0) if focus_col == 2 else Vector2i(focus_col, row)
+	queue_redraw()
+
+func _move_row(step: int) -> void:
+	var n := _col_rows(focus_col)
+	if n <= 0:
+		return
+	row = wrapi(row + step, 0, n)
+	hover = Vector2i(2, 0) if focus_col == 2 else Vector2i(focus_col, row)
+	queue_redraw()
+
+func _activate_cursor() -> void:
+	match focus_col:
+		0: _buy_track(row)
+		1: _click_ship(row)
+		_: launch()
+
 func _unhandled_input(event: InputEvent) -> void:
 	if not open_flag:
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
-	if event.keycode == KEY_ENTER or event.keycode == KEY_SPACE:
-		launch()
-		get_viewport().set_input_as_handled()
+	match event.keycode:
+		KEY_A, KEY_LEFT:
+			_move_col(-1)
+		KEY_D, KEY_RIGHT:
+			_move_col(1)
+		KEY_W, KEY_UP:
+			_move_row(-1)
+		KEY_S, KEY_DOWN:
+			_move_row(1)
+		KEY_ENTER, KEY_SPACE, KEY_KP_ENTER:
+			_activate_cursor()
+		_:
+			return
+	get_viewport().set_input_as_handled()
 
 func _click_at(p: Vector2) -> void:
 	for i in meta[M_N_TRACKS]:
@@ -190,6 +274,7 @@ func _draw() -> void:
 	var cx := _vw() * 0.5
 	_text_centred(cx, 62, "CARRIER", AMBER, 40)
 	_text_centred(cx, 90, "what the last run left behind", STEEL, 15)
+	_text_centred(cx, 112, "W A S D to choose     ENTER to buy or launch", AMBER_DIM, 13)
 
 	# Salvage and the record, which is the only reason the number is worth
 	# showing at all.
@@ -210,6 +295,11 @@ func _draw() -> void:
 	if note_t > 0.0:
 		_text_centred(cx, _vh() - 126, note, Color(AMBER.r, AMBER.g, AMBER.b, minf(1.0, note_t)), 15)
 
+# True when the keyboard cursor is on this cell, so the highlight survives the
+# mouse being somewhere else entirely.
+func _focused(which: int, i: int) -> bool:
+	return open_flag and focus_col == which and _cursor_row() == i
+
 func _draw_track(i: int) -> void:
 	if battle.sim.meta_track(i, row_buf) <= 0:
 		return
@@ -218,7 +308,7 @@ func _draw_track(i: int) -> void:
 	var maxl: int = row_buf[1]
 	var cost: int = row_buf[2]
 	var can: bool = row_buf[4] != 0
-	var hot := hover == Vector2i(0, i)
+	var hot := hover == Vector2i(0, i) or _focused(0, i)
 
 	draw_rect(r, Color(0.035, 0.040, 0.055, 0.95 if hot else 0.85), true)
 	draw_rect(r, Color(AMBER.r, AMBER.g, AMBER.b, 0.9 if hot else 0.45), false, 2.0 if hot else 1.0)
@@ -244,7 +334,7 @@ func _draw_ship(i: int) -> void:
 	var unlocked: bool = row_buf[0] != 0
 	var cost: int = row_buf[1]
 	var selected: bool = row_buf[2] != 0
-	var hot := hover == Vector2i(1, i)
+	var hot := hover == Vector2i(1, i) or _focused(1, i)
 
 	draw_rect(r, Color(0.035, 0.040, 0.055, 0.95 if hot else 0.85), true)
 	var border := GREEN if selected else (AMBER if unlocked else Color(0.30, 0.32, 0.38))
@@ -264,7 +354,7 @@ func _draw_ship(i: int) -> void:
 
 func _draw_launch() -> void:
 	var r := _launch_rect()
-	var hot := hover == Vector2i(2, 0)
+	var hot := hover == Vector2i(2, 0) or _focused(2, 0)
 	draw_rect(r, Color(0.10, 0.08, 0.04, 0.95 if hot else 0.8), true)
 	draw_rect(r, AMBER, false, 2.0 if hot else 1.0)
 	_text_centred(r.position.x + r.size.x * 0.5, r.position.y + 35, "LAUNCH", AMBER, 24)

@@ -273,6 +273,7 @@ var hud: Control
 var hud_layer: CanvasLayer
 var screens: Control
 var screens_layer: CanvasLayer
+var main_menu: Control
 var hangar: Control
 var run_index := 0
 var audio: Node
@@ -453,8 +454,15 @@ func _ready() -> void:
 	# run asks for is which hull to take and what to spend. A screenshot run does
 	# not, unless it explicitly asked for the carrier -- it was asked for a frame
 	# of the game, and covering that frame with a menu is not that frame.
-	if hold == "hangar" or (start_in_hangar and not shot_path_is_set):
+	# A run is asked for, not assumed. `--hold hangar` still lands on the
+	# carrier for the screenshots that need it, and a screenshot run never opens
+	# a menu at all.
+	if hold == "hangar":
 		hangar.open()
+	elif hold == "menu":
+		main_menu.open()
+	elif not shot_path_is_set:
+		main_menu.open()
 
 	# Screenshot mode fast-forwards the simulation to the requested second in a
 	# single frame, using the same fixed step the game uses, and then stops
@@ -814,6 +822,14 @@ func _build_scene() -> void:
 	# The carrier lives on the same layer as the modal screens and above them:
 	# between runs it is the whole interface, and while a run is on it is not
 	# there at all.
+	# The menu opens first, under the carrier and above nothing. Added before
+	# the hangar so that the hangar, when it is up, is the one on top.
+	main_menu = Control.new()
+	main_menu.name = "MainMenu"
+	main_menu.set_script(load("res://scripts/main_menu.gd"))
+	main_menu.battle = self
+	screens_layer.add_child(main_menu)
+
 	hangar = Control.new()
 	hangar.name = "Hangar"
 	hangar.set_script(load("res://scripts/hangar.gd"))
@@ -907,6 +923,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	if outcome_reached() and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
 		hangar.open()
 		get_viewport().set_input_as_handled()
+
+# Called by the main menu. Kept here rather than in the menu so that the menu
+# does not have to know the hangar exists, let alone how to open it.
+func open_hangar() -> void:
+	if hangar:
+		hangar.open()
 
 func restart_run() -> void:
 	if sim.is_running():
