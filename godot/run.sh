@@ -63,6 +63,19 @@ else
   # ── software, and that is not timidity ────────────────────────────────────
   export LIBGL_ALWAYS_SOFTWARE=1
   export GALLIUM_DRIVER=llvmpipe
+  # Leave the compositor room. llvmpipe takes one thread per core and a 1600x900
+  # frame with bloom keeps them all for minutes, and on this machine that is the
+  # one thing that has ever frozen the desktop — measured, every freeze of a
+  # whole evening lines up with a software render. Two cores fewer than the
+  # machine has, and the process at the back of the queue, so a frame takes
+  # longer and the desktop keeps drawing while it does. (Plain saturation is not
+  # enough to freeze it — eight spinning shells leave the compositor answering
+  # in 68ms — so this is not the whole story, but it is the cheapest half of it.)
+  if [ -z "${LP_NUM_THREADS:-}" ]; then
+    cores=$(nproc 2>/dev/null || echo 4)
+    [ "$cores" -gt 2 ] && export LP_NUM_THREADS=$((cores - 2)) || export LP_NUM_THREADS=1
+  fi
+  HF_NICE="nice -n 15"
   # Point the Vulkan loader at the software ICD and nothing else. Naming the one
   # that is safe is stronger than hoping the loader picks it: with
   # VK_ICD_FILENAMES set, a driver that would hang is not merely deprioritised,
@@ -72,4 +85,7 @@ else
   done
 fi
 
+if [ "${HF_NICE:-}" != "" ] && command -v nice >/dev/null 2>&1; then
+  exec $HF_NICE "$here/godot" --path "$here" "$@"
+fi
 exec "$here/godot" --path "$here" "$@"

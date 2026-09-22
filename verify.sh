@@ -106,8 +106,22 @@ fi
 if [ "$quick" = "0" ]; then
   cd "$ROOT/godot" || exit 1
   shots="$ROOT/.verify"
-  timeout 600 ./run.sh -- --shot "$shots/ga.png" --shot-at 150 --seed 7 >"$TMP/ga.log" 2>&1
-  timeout 600 ./run.sh -- --shot "$shots/gb.png" --shot-at 150 --seed 7 >"$TMP/gb.log" 2>&1
+  # The GPU path when the card is reachable, and the check is skipped rather than
+  # run on llvmpipe when it is not. The software renderer is what froze this
+  # machine's desktop five times in one evening: a 1600x900 frame with bloom on
+  # llvmpipe is minutes of every core, and the frames here are for the eye and
+  # for byte-identity — the arithmetic they check is already checked above, by
+  # the harness, from the snapshot both builds write from. A verification loop
+  # that can take the desktop with it is not worth the second opinion.
+  render_gpu=0
+  [ -w /dev/dri/renderD128 ] 2>/dev/null && render_gpu=1
+  if [ "$render_gpu" = "1" ]; then
+    timeout 600 ./run.sh --gpu -- --shot "$shots/ga.png" --shot-at 150 --seed 7 >"$TMP/ga.log" 2>&1
+    timeout 600 ./run.sh --gpu -- --shot "$shots/gb.png" --shot-at 150 --seed 7 >"$TMP/gb.log" 2>&1
+  else
+    row "Godot renders" "skipped (no card: llvmpipe is what freezes this desktop)"
+    rm -f "$shots/ga.png" "$shots/gb.png"
+  fi
   # Three kinds of failure, and the third is the one this project keeps having.
   #
   # `SCRIPT ERROR` is a script that will not run, and a render that writes no
@@ -119,7 +133,9 @@ if [ "$quick" = "0" ]; then
   # whose clickable area was zero by zero — so an error from the game itself is
   # a failure here rather than a line in a log nobody reads.
   render_err=""
-  if grep -qE 'SCRIPT ERROR|Parse Error' "$TMP/ga.log"; then
+  if [ "$render_gpu" = "0" ]; then
+    : # nothing was rendered, and the row above already said so
+  elif grep -qE 'SCRIPT ERROR|Parse Error' "$TMP/ga.log"; then
     render_err="$(grep -m1 -E 'SCRIPT ERROR|Parse Error' "$TMP/ga.log")"
   elif grep -qE '^ERROR: hulkfall:' "$TMP/ga.log"; then
     render_err="$(grep -m1 -E '^ERROR: hulkfall:' "$TMP/ga.log")"
