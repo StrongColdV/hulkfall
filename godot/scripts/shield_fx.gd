@@ -1,20 +1,37 @@
 # shield_fx.gd — what a shield bubble looks like, in one place.
 #
-# A shield is a bubble hugging the hull, and everything about it is carried by
+# A shield is a field hugging the hull, and everything about it is carried by
 # how it looks rather than by a number: the player should never have to look at
 # the bar to know whether they still have one, whether it is nearly gone, where
 # they are being hit from, or whether it is about to come back.
 #
-# Three things do that work:
+# **The field is the hull's own outline.** It used to be a bright circle with a
+# honeycomb lattice floating inside it, and the circle was `length * 0.72 + 12`
+# — for a fighter the constant dominated and the bubble stood nearly twice the
+# hull's width clear of it. That reads as a wireframe ball drawn around a ship,
+# not as something the ship is wearing. Here the field is built from the hull:
+# `membrane_from_image` walks the baked sprite's own alpha and takes the
+# farthest covered pixel along each of `BINS` rays, and the outline drawn is
+# that profile pushed out by `PAD_PX`. Nothing is derived from the hull's
+# length, so the field cannot drift away from the hull it belongs to — including
+# on a hull whose sprite is not a circle, which is all of them.
+#
+# Four things do the rest of the work:
 #
 #   * the colour, which runs cyan → amber → red with the charge left, so the
 #     bubble's hue alone reads as shield health;
-#   * the ripples, one per hit that landed on it, expanding from where it landed
-#     and turning with the hull, because the C side records them in the hull's
-#     frame rather than in world space;
-#   * the break, which implodes the bubble, throws shards out of it and leaves a
-#     dead ember rim behind. A shield that vanishes reads as a rendering bug; a
-#     shield that collapses reads as a system failing.
+#   * the ripples, one per hit that landed on it, which bulge the membrane where
+#     the round stopped and then run along the surface from there — the ripple
+#     is carried in the hull's frame, because the C side records it that way, so
+#     it turns with the ship instead of sliding across it;
+#   * the break, which implodes the membrane, throws shards out of it and leaves
+#     a dead ember rim behind. A shield that vanishes reads as a rendering bug; a
+#     shield that collapses reads as a system failing;
+#   * the arcing, which is what a failing emitter does in the last third of its
+#     charge: it flashes, in the shield's own blue, at points that move around
+#     the hull. The colour ramp already says "low"; the flashes say "now", and
+#     they are the only part of this file that is allowed to be bright on a
+#     shield that is otherwise nearly out.
 #
 # It lives in its own file because two callers need the same drawing: the world
 # layer, which draws the live bubble out of the snapshot, and the shield
@@ -41,7 +58,31 @@ const RIPPLE_LY := 1
 const RIPPLE_AGE := 2
 const RIPPLE_POWER := 3
 
-const RIM_R := 0.42
+# How many vertices the membrane has, and they are evenly spaced in angle. That
+# spacing is the whole reason a hit's direction can be turned into a vertex
+# index with one multiply: the ripple record stores a point in the hull's frame,
+# and `_bin` maps that direction straight onto the outline.
+const BINS := 96
+
+# How far clear of the hull the field sits, in sprite pixels. The hull's own
+# baked contour is already two pixels of dilation, so this is three pixels of
+# clean air outside that — enough that the glow and the hull's edge are two
+# lines rather than one, small enough that the field is unmistakably worn.
+const PAD_PX := 3.0
+
+# The alpha at or above which a sprite pixel counts as hull. The bake is hard-
+# edged, so anything between is a rounding artefact.
+const ALPHA_HIT := 128
+
+# The charge below which the emitter starts arcing, and the colour it arcs in.
+# Blue on purpose, and blue rather than the ramp's own amber: the ramp is the
+# situation, the arc is the event, and an event that is the same colour as the
+# situation is not an event. This is the user's own note — "before it breaks,
+# let it give off blue flashes".
+const ARC_BAND := 0.36
+const ARC_BLUE := Color(0.30, 0.70, 1.00)
+const ARC_WHITE := Color(0.84, 0.94, 1.00)
+
 # Shield health as a colour, cool at full and hot as it fails.
 #
 # Two obvious interpolations are both wrong. A straight RGB blend from cyan to
@@ -81,26 +122,208 @@ static func colour(frac: float, state: int) -> Color:
 		c = c.lerp(Color(0.30, 0.62, 0.86), 0.45).darkened(0.15)
 	return c
 
-# One lattice cell: a hexagon outline, drawn as a closed polyline because a
-# six-segment draw_arc leaves visible gaps at this size.
-static func _hexagon(c: CanvasItem, centre: Vector2, r: float, col: Color, width: float) -> void:
-	var pts := PackedVector2Array()
-	for i in 7:
-		var a := TAU * float(i) / 6.0
-		pts.append(centre + Vector2(cos(a), sin(a)) * r)
-	c.draw_polyline(pts, col, width, true)
+# ── the membrane ─────────────────────────────────────────────────────────────
+#
+# The vertices are evenly spaced in angle and each sits at the farthest distance
+# the hull reaches in that direction. Two consequences, and both are wanted:
+# the outline is star-shaped about the hull's own origin, so a hull with a deep
+# notch between a wing and its fuselage gets a field that spans the notch rather
+# than one that dives into it; and a direction maps to a vertex index by
+# arithmetic, which is what the ripples need.
 
-# Draws one bubble. `radius` is the bubble's radius in world units, `rot_deg` the
-# hull's heading so the ripples can be turned out of its frame, and `f`/`rip_base`
-# the ripple records for this hull: HF_SHIELD_RIPPLES records of
-# {lx, ly, age, power}, written by the snapshot.
-static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, radius: float, rot_deg: float,
-		frac: float, state: int, hit: float, brk: float, f: PackedFloat32Array, rip_base: int,
-		now: float) -> void:
+# The vertex index a hull-local direction falls in. A direction rather than an
+# angle because every caller has one: the ripple records store a point.
+static func _bin(a: float) -> int:
+	var i := int(floor((a + PI) / TAU * float(BINS)))
+	i %= BINS
+	return i if i >= 0 else i + BINS
+
+# The angle vertex `i` sits at. The half-step offset is what makes `_bin` of
+# this angle return `i` again.
+static func _angle(i: int) -> float:
+	return -PI + (float(i) + 0.5) * TAU / float(BINS)
+
+# How many vertices apart two bins are, the short way round.
+static func _bin_dist(a: int, b: int) -> int:
+	var d := absi(a - b)
+	return mini(d, BINS - d)
+
+# Turns a radius profile in sprite pixels into a closed outline in hull-local
+# world units, `pad` clear of the hull.
+#
+# The profile is dilated by a bin first and then smoothed, and the smoothed
+# value is floored at the dilated one: an outline that dips inside the hull
+# because two neighbouring rays disagreed is a shield the ship is poking
+# through, and no amount of smoothing is worth that.
+static func _membrane(prof: PackedFloat32Array, world_per_px: float, pad: float) -> PackedVector2Array:
+	var n := prof.size()
+	if n < 8:
+		return PackedVector2Array()
+	# A bin whose ray missed the hull entirely — possible at the tip of a needle
+	# bow, where the hull is thinner than the angle between two rays. Filled from
+	# its neighbours, never from an average, so the field stays outside.
+	for _pass in 3:
+		for b in n:
+			if prof[b] <= 0.0:
+				prof[b] = maxf(prof[(b + n - 1) % n], prof[(b + 1) % n])
+	var raw := prof.duplicate()
+	var out := PackedVector2Array()
+	out.resize(n)
+	var reach := 0.0
+	for b in n:
+		var lo := raw[(b + n - 1) % n]
+		var hi := raw[(b + 1) % n]
+		var wide := maxf(raw[b], maxf(lo, hi))
+		var smooth := (lo + 2.0 * raw[b] + hi) * 0.25
+		var r := maxf(wide, smooth) + pad
+		reach = maxf(reach, r)
+		var a := _angle(b)
+		out[b] = Vector2(cos(a), sin(a)) * (r * world_per_px)
+	if reach <= pad:
+		return PackedVector2Array()
+	return out
+
+# The membrane of a baked hull sprite, read off its own alpha.
+#
+# One ray per bin, marched inward from the edge of the sprite, so the cost is
+# the number of bins times the sprite's radius rather than its area — a 276-pixel
+# capital is about twenty thousand steps, and this runs once for the lifetime of
+# the design rather than once a frame. `battle.gd` caches the result beside the
+# texture it came from.
+static func membrane_from_image(img: Image, world_per_px: float) -> PackedVector2Array:
+	if img == null:
+		return PackedVector2Array()
+	var w := img.get_width()
+	var h := img.get_height()
+	if w < 4 or h < 4:
+		return PackedVector2Array()
+	var data := img.get_data()
+	if data.size() < w * h * 4:
+		return PackedVector2Array()
+	var cx := (float(w) - 1.0) * 0.5
+	var cy := (float(h) - 1.0) * 0.5
+	var reach := sqrt(cx * cx + cy * cy)
+	var prof := PackedFloat32Array()
+	prof.resize(BINS)
+	for b in BINS:
+		var a := _angle(b)
+		var dx := cos(a)
+		var dy := sin(a)
+		var r := reach
+		var hit := 0.0
+		# Coarse to fine. A hull's radius changes slowly from one ray to the
+		# next, so the last few pixels are the only ones worth walking one at a
+		# time: stepping the whole way at one pixel costs the sprite's diagonal
+		# per ray, which on a capital is twenty thousand iterations — and this
+		# runs inside a frame that can be spawning several new designs at once.
+		# A feature thinner than the coarse stride could in principle be stepped
+		# over; the one-bin dilation in `_membrane` is what stops that showing.
+		var stride := 4.0
+		while r > 0.5:
+			var x := int(cx + dx * r)
+			var y := int(cy + dy * r)
+			if x >= 0 and x < w and y >= 0 and y < h and data[(y * w + x) * 4 + 3] >= ALPHA_HIT:
+				if stride <= 1.0:
+					hit = r
+					break
+				r += stride
+				stride = 1.0
+				continue
+			r -= stride
+		prof[b] = hit
+	return _membrane(prof, world_per_px, PAD_PX)
+
+# The membrane of a hand-drawn hull outline, for the sheet and for anything else
+# that has a polygon rather than a sprite. Same construction, same guarantees;
+# the ray is intersected with the polygon's edges instead of with pixels.
+static func membrane_from_points(hull: PackedVector2Array, world_per_px: float, pad: float) -> PackedVector2Array:
+	var m := hull.size()
+	if m < 3:
+		return PackedVector2Array()
+	var prof := PackedFloat32Array()
+	prof.resize(BINS)
+	for b in BINS:
+		var a := _angle(b)
+		var dx := cos(a)
+		var dy := sin(a)
+		var best := 0.0
+		for i in m:
+			var p0 := hull[i]
+			var p1 := hull[(i + 1) % m]
+			var ex := p1.x - p0.x
+			var ey := p1.y - p0.y
+			var den := dx * ey - dy * ex
+			if absf(den) < 1e-9:
+				continue
+			var s := (p0.x * ey - p0.y * ex) / den
+			var t := (p0.x * dy - p0.y * dx) / den
+			if t >= 0.0 and t <= 1.0 and s > best:
+				best = s
+		prof[b] = best
+	return _membrane(prof, world_per_px, pad)
+
+# ── drawing helpers ──────────────────────────────────────────────────────────
+
+# A closed polyline: the first vertex repeated, so the outline has no gap.
+static func _closed(pts: PackedVector2Array) -> PackedVector2Array:
+	var out := pts.duplicate()
+	out.append(pts[0])
+	return out
+
+# A run of vertices, wrapping, `count` of them either way from `from`.
+static func _slice(pts: PackedVector2Array, from: int, count: int) -> PackedVector2Array:
+	var n := pts.size()
+	var out := PackedVector2Array()
+	var step := 1 if count >= 0 else -1
+	var k := 0
+	while true:
+		out.append(pts[((from + k * step) % n + n) % n])
+		if absi(k) >= absi(count):
+			break
+		k += 1
+	return out
+
+# The membrane scaled about a point, for the collapse and for the field
+# reforming inside the old one.
+static func _scaled(pts: PackedVector2Array, about: Vector2, k: float) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	out.resize(pts.size())
+	for i in pts.size():
+		out[i] = about + (pts[i] - about) * k
+	return out
+
+# A run of vertices displaced sideways by a standing wave. Nothing about a
+# discharge is straight — an arc drawn as a clean segment of the hull's outline
+# reads as a piece of the outline that changed colour, which is exactly what it
+# must not read as. The wave is a function of the vertex index and a phase, so it
+# is the same shape every time the same frame is drawn.
+static func _crackle(run: PackedVector2Array, about: Vector2, amp: float, phase: float) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	out.resize(run.size())
+	for i in run.size():
+		var d := run[i] - about
+		var side := Vector2(-d.y, d.x)
+		if side.length_squared() < 0.0001:
+			out[i] = run[i]
+			continue
+		out[i] = run[i] + side.normalized() * amp * sin(float(i) * 2.7 + phase)
+	return out
+
+# Draws one bubble. `membrane` is the hull-local outline from
+# `membrane_from_image` or `membrane_from_points`, `rot_deg` the hull's heading
+# so the field can be turned out of its own frame, and `f`/`rip_base` the ripple
+# records for this hull: HF_SHIELD_RIPPLES records of {lx, ly, age, power},
+# written by the snapshot.
+static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: PackedVector2Array,
+		rot_deg: float, frac: float, state: int, hit: float, brk: float, f: PackedFloat32Array,
+		rip_base: int, now: float) -> void:
+	var n := membrane.size()
+	if n < 8:
+		return
 	var col := colour(frac, state)
 	var broken := state == BROKEN or state == RISING
-	# How much of the lattice is there at all. A half-strength shield is a
-	# half-drawn field; a reforming one grows back from the rim inwards, which
+	# How much of the field is there at all. A half-strength shield is a
+	# half-drawn field; a reforming one grows back from the bow inwards, which
 	# is `cover` climbing from nothing.
 	var cover := frac
 	if state == BROKEN:
@@ -111,58 +334,24 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, radius: fl
 	# The collapse owns the frame while it lasts, so the steady-state drawing is
 	# scaled back under it rather than fighting it.
 	var collapsing := brk > 0.0
-	var r := radius
-	# A break drags the field inward before it goes: the bubble is not switched
-	# off, it is sucked into the emitter.
-	if collapsing:
-		r = radius * (0.10 + 0.90 * brk * brk)
-	var rim_a := (0.30 + 0.46 * cover + hit * 0.55) * (1.0 - 0.55 * brk)
-
-	# The lattice, skipped near the rim so the field does not look clipped.
-	if cover > 0.10 and not collapsing:
-		var hs := r * 0.30
-		var step_x := hs * 1.5
-		var step_y := hs * 1.7320508
-		var limit := r * 0.86
-		var la := 0.10 + 0.30 * cover + hit * 0.40
-		for col_i in range(-4, 5):
-			for row in range(-4, 5):
-				var hx := float(col_i) * step_x
-				var hy := float(row) * step_y + (step_y * 0.5 if col_i & 1 else 0.0)
-				if Vector2(hx, hy).length() > limit:
-					continue
-				_hexagon(c, pos + Vector2(hx, hy), hs * 0.9, Color(col.r, col.g, col.b, la), 0.6)
-
-	# Two rims, and the difference between them is the shield's charge. The full
-	# circle is a ghost — enough to say there is a bubble here — and the bright
-	# arc covers exactly as much of it as there is charge, so what is missing
-	# from the ring is what is missing from the shield.
-	if not collapsing:
-		c.draw_arc(pos, r, 0.0, TAU, 56, Color(col.r, col.g, col.b, rim_a * 0.78), 0.8 + hit * 0.9, true)
-		var span := TAU * clampf(cover, 0.0, 1.0)
-		if span > 0.02:
-			# Start at the top and open both ways, so a half shield reads as a
-			# gap at the bottom rather than as an arbitrary slice.
-			c.draw_arc(pos, r, -PI * 0.5 + (TAU - span) * 0.5, -PI * 0.5 + (TAU + span) * 0.5, 48,
-					Color(col.r, col.g, col.b, minf(1.0, rim_a * 1.25)), 0.7 + 1.0 * cover, true)
-
-	# A limb-brightened wash inside the rim. Several rings at falling alpha,
-	# because a single flat disc reads as a circle drawn on the screen rather
-	# than as a surface.
-	if not collapsing:
-		for k in 5:
-			var u := float(k) / 4.0
-			var rr := r * (0.42 + 0.55 * u)
-			c.draw_arc(pos, rr, 0.0, TAU, 40, Color(col.r, col.g, col.b, (0.020 + 0.048 * u) * (0.4 + cover)),
-					0.6 + 1.5 * u, true)
-
-	# ── ripples ──
-	# Each is a disturbance on the bubble surface around the point the round
-	# landed on: a bright bloom at the point itself, a wave running inward, and
-	# an arc spreading along the rim. The point is carried in the hull's frame,
-	# so it turns with the ship instead of sliding across it.
+	var radius := 0.0
+	for i in n:
+		radius = maxf(radius, membrane[i].length())
+	if radius <= 0.0:
+		return
 	var cs := cos(rot_deg * PI / 180.0)
 	var sn := sin(rot_deg * PI / 180.0)
+
+	# ── the ripples, read before anything is drawn ──
+	#
+	# A hit is not a decal on the field: it is the field being pushed in at one
+	# point and the push travelling outward from there. So the ripples are read
+	# first and folded into the polygon below, and every layer after this one
+	# traces the deformed surface without knowing anything about ripples.
+	var rip_idx := PackedInt32Array([-1, -1, -1, -1])
+	var rip_str := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	var rip_age := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	var rip_n := 0
 	for k in 4:
 		var o := rip_base + k * RIPPLE_STRIDE
 		if o + RIPPLE_POWER >= f.size():
@@ -173,99 +362,197 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, radius: fl
 			continue
 		var lx := f[o + RIPPLE_LX]
 		var ly := f[o + RIPPLE_LY]
-		var local := Vector2(lx, ly)
-		if local.length_squared() < 0.0001:
-			local = Vector2(0.0, -1.0)
-		var dir := local.normalized()
-		var angle := atan2(lx * sn + ly * cs, lx * cs - ly * sn)
+		if lx * lx + ly * ly < 0.0001:
+			lx = 0.0
+			ly = -1.0
+		rip_idx[rip_n] = _bin(atan2(ly, lx))
+		rip_age[rip_n] = age
+		rip_str[rip_n] = clampf(power, 0.0, 1.0) * (1.0 - age)
+		rip_n += 1
+
+	# ── the field itself ──
+	var implode := 1.0
+	if collapsing:
+		# A break drags the field inward before it goes: the bubble is not
+		# switched off, it is sucked into the emitter.
+		implode = 0.10 + 0.90 * brk * brk
+	var pts := PackedVector2Array()
+	pts.resize(n)
+	for i in n:
+		var a := _angle(i)
+		var r := membrane[i].length()
+		for k in rip_n:
+			# The bulge widens and weakens as the wave runs, which is what makes
+			# a hit read as a wave rather than as a dent.
+			var w := 1.0 + 6.0 * rip_age[k]
+			var u := 1.0 - float(_bin_dist(i, rip_idx[k])) / w
+			if u > 0.0:
+				r += radius * 0.085 * rip_str[k] * u * u
+		r *= implode
+		pts[i] = pos + Vector2((cos(a) * r) * cs - (sin(a) * r) * sn,
+				(cos(a) * r) * sn + (sin(a) * r) * cs)
+
+	var lw := maxf(0.9, radius * 0.055) * (1.0 + 0.9 * hit)
+	var rim_a := (0.30 + 0.46 * cover + hit * 0.55) * (1.0 - 0.55 * brk)
+	# The bow. The field is projected forward from the emitter, so it is the
+	# last thing to go and the coverage below is measured from it.
+	var nose := _bin(-PI * 0.5)
+	var closed := _closed(pts)
+
+	if not collapsing:
+		# The wash inside the field. Faint on purpose: the field hugs the hull
+		# now, so everything it covers is the ship, and a shield that tints the
+		# ship it is supposed to be showing off is a shield that hides the game.
+		c.draw_colored_polygon(pts, Color(col.r, col.g, col.b, 0.018 + 0.030 * cover))
+
+		# The glow along the contour — the same closed line three times, wide and
+		# faint to narrow and bright. This is the whole of "the shield glows
+		# along the hull": the light is on the hull's own outline, not on a
+		# circle drawn around it, and it falls off into the dark on both sides.
+		var g := 0.35 + 0.65 * cover
+		c.draw_polyline(closed, Color(col.r, col.g, col.b, 0.050 * g), lw * 5.0, true)
+		c.draw_polyline(closed, Color(col.r, col.g, col.b, 0.105 * g), lw * 2.6, true)
+		c.draw_polyline(closed, Color(col.r, col.g, col.b, 0.190 * g), lw * 1.5, true)
+
+		# Two rims, and the difference between them is the shield's charge. The
+		# full outline is a ghost — enough to say there is a field here — and the
+		# bright arc covers exactly as much of it as there is charge, opening
+		# from the bow aft on both sides, so what is missing from the ring is
+		# what is missing from the shield and where it is missing from is the
+		# stern.
+		c.draw_polyline(closed, Color(col.r, col.g, col.b, rim_a * 0.40), maxf(0.7, lw * 0.8), true)
+		var half := int(round(float(n) * clampf(cover, 0.0, 1.0) * 0.5))
+		if half >= n / 2:
+			c.draw_polyline(closed, Color(col.r, col.g, col.b, rim_a), lw, true)
+		elif half > 1:
+			var rim_col := Color(col.r, col.g, col.b, rim_a)
+			c.draw_polyline(_slice(pts, nose, half), rim_col, lw, true)
+			c.draw_polyline(_slice(pts, nose, -half), rim_col, lw, true)
+
+	# ── ripples ──
+	# Each is a disturbance on the surface around the point the round landed on:
+	# a bright bloom where it stopped, and a wave running away along the field in
+	# both directions. The wave is drawn on the membrane rather than as a ring
+	# centred on the impact, because half of such a ring is outside the field —
+	# that read as a hoop floating in space, which is why the old bubble drew a
+	# spoke instead.
+	for k in rip_n:
+		var i: int = rip_idx[k]
+		var impact := pts[i]
+		var strength: float = rip_str[k]
+		var age: float = rip_age[k]
 		var fade := 1.0 - age
-		var strength := clampf(power, 0.0, 1.0) * fade
-		# Where on the bubble it landed, pushed out to the rim so the ripple is
-		# on the surface even when the round hit the hull inside it.
-		var impact_local := dir * r
-		var impact := pos + Vector2(impact_local.x * cs - impact_local.y * sn,
-				impact_local.x * sn + impact_local.y * cs)
+		var bloom := radius * (0.10 + 0.20 * age)
+		c.draw_texture_rect(soft, Rect2(impact.x - bloom, impact.y - bloom, bloom * 2.0, bloom * 2.0),
+				false, Color(1.0, 0.96, 0.88, strength * 0.46))
+		c.draw_circle(impact, maxf(0.8, radius * 0.035 * fade), Color(1.0, 1.0, 0.98, strength * 0.80))
+		if broken:
+			continue
+		var span := 2 + int(round(11.0 * age))
+		var wave := Color(col.r, col.g, col.b, 1.0).lerp(Color(0.94, 0.99, 1.0), 0.65)
+		for sgn in [1, -1]:
+			var run := _slice(pts, i, span * sgn)
+			c.draw_polyline(run, Color(wave.r, wave.g, wave.b, strength * 0.22), maxf(2.0, lw * 3.0), true)
+			c.draw_polyline(run, Color(wave.r, wave.g, wave.b, strength * 0.85), maxf(0.8, lw * 1.1), true)
 
-		# The bloom at the point of impact, brightest at birth.
-		var bloom := r * (0.11 + 0.22 * age)
-		c.draw_texture_rect(soft, Rect2(impact.x - bloom, impact.y - bloom, bloom * 2.0, bloom * 2.0), false,
-				Color(1.0, 0.96, 0.88, strength * 0.50))
-		c.draw_circle(impact, r * 0.045 * (1.0 - age * 0.4), Color(1.0, 1.0, 0.98, strength * 0.80))
-
-		# The disturbance itself, running from the impact inwards along the
-		# surface: a spoke that lengthens as the wave travels. An expanding ring
-		# centred on the impact was the first attempt and it read as a hoop
-		# floating outside the bubble, because half of it is outside the bubble.
-		var inward := impact - Vector2(dir.x * cs - dir.y * sn, dir.x * sn + dir.y * cs) * r * (0.12 + 0.60 * age)
-		c.draw_line(impact, inward, Color(0.90, 0.97, 1.0, strength * 0.46), maxf(1.4, 3.6 * fade), true)
-
-		# And the same wave seen along the rim: an arc centred on the impact
-		# angle whose span grows with the ripple, drawn in slices so it is
-		# brightest where it started. Two passes per slice — a wide soft one and
-		# a bright thin core — because a single arc in the bubble's own colour
-		# disappears into the rim it is travelling along.
-		if not broken:
-			var span := 0.22 + 1.45 * age
-			var slices := 9
-			for sl in slices:
-				var u0 := float(sl) / float(slices)
-				var u1 := float(sl + 1) / float(slices)
-				var a0 := angle - span * (1.0 - 2.0 * u0)
-				var a1 := angle - span * (1.0 - 2.0 * u1)
-				var edge := 1.0 - absf(u0 + u1 - 1.0) # 1 at the impact, 0 at the ends
-				var lo := minf(a0, a1)
-				var hi := maxf(a0, a1)
-				if strength * edge > 0.004:
-					c.draw_arc(pos, r, lo, hi, 6, Color(col.r, col.g, col.b, strength * 0.18 * edge),
-							5.0 * fade, true)
-				if strength * edge > 0.02:
-					c.draw_arc(pos, r, lo, hi, 6, Color(0.94, 0.99, 1.0, strength * 0.90 * edge),
-							maxf(1.2, 1.8 * fade), true)
+	# ── the emitter arcing ──
+	#
+	# What a failing shield does in the last third of its charge. The ramp has
+	# already said the field is nearly out; this says it is out *now*, and it is
+	# the one thing on a dying shield allowed to be bright. Three arcs, each on
+	# its own fast cycle and each drifting slowly around the hull, so at any
+	# instant some of the field is flashing somewhere and never in the same place
+	# twice. Every input is the snapshot's own clock — no wall time, no random
+	# source — so a screenshot of a given seed still lands on the same frame.
+	if not collapsing and not broken:
+		var danger := clampf((ARC_BAND - frac) / ARC_BAND, 0.0, 1.0)
+		if danger > 0.0:
+			for k in 3:
+				# Powered so the flash is a spike rather than a throb: at the
+				# seventh power three quarters of the cycle is dark.
+				var s := maxf(0.0, sin(now * (6.3 + 2.9 * float(k)) + float(k) * 2.3))
+				var spark := pow(s, 7.0)
+				if spark < 0.02:
+					continue
+				var a := clampf(spark * (0.40 + 0.60 * danger), 0.0, 1.0)
+				var wander := _bin(TAU * (fposmod(now * 0.21 + 0.37 * float(k) + 0.11, 1.0) - 0.5))
+				# A short run at full brightness that stretches as the spark
+				# dies: the discharge starts as a point and runs along the plate.
+				# Both the run and the sideways throw are kept small, because the
+				# field is only a few pixels clear of the hull — an arc big enough
+				# to be unmistakable from across the screen is an arc lying over
+				# the ship it is supposed to be protecting.
+				var span := 2 + int(round(6.0 * (1.0 - a)))
+				var run := PackedVector2Array()
+				for j in range(-span, span + 1):
+					run.append(pts[((wander + j) % n + n) % n])
+				run = _crackle(run, pos, radius * (0.015 + 0.040 * a), now * 37.0 + float(k) * 1.9)
+				var flash := ARC_BLUE.lerp(ARC_WHITE, a * a)
+				# Three passes: a wide soft sheath, the arc itself, and a hot core.
+				# One pass of any width would be a coloured stretch of the rim; the
+				# sheath is what makes it read as light coming off the field.
+				c.draw_polyline(run, Color(flash.r, flash.g, flash.b, a * 0.18), maxf(2.6, lw * 3.0), true)
+				c.draw_polyline(run, Color(flash.r, flash.g, flash.b, a * 0.70), maxf(1.4, lw * 1.6), true)
+				c.draw_polyline(run, Color(flash.r, flash.g, flash.b, a), maxf(0.7, lw * 0.75), true)
+				var at: Vector2 = pts[wander]
+				var br := radius * (0.10 + 0.16 * a)
+				c.draw_texture_rect(soft, Rect2(at.x - br, at.y - br, br * 2.0, br * 2.0), false,
+						Color(flash.r, flash.g, flash.b, a * 0.55))
+			# The field's own light stutters with it, so the arcs read as coming
+			# out of the emitter rather than being painted on top of it.
+			var flicker := 0.12 * danger * maxf(0.0, sin(now * 41.0) * sin(now * 17.3 + 1.1))
+			if flicker > 0.0:
+				c.draw_polyline(closed, Color(0.45, 0.78, 1.0, flicker), lw * 2.4, true)
 
 	# ── the break ──
 	# The shield failing is the one moment a player must not miss, so it is the
-	# one moment the bubble is allowed to be loud: the rim fragments, the field
-	# is dragged inward, and shards are thrown clear of it.
+	# one moment the bubble is allowed to be loud: the membrane fragments, the
+	# field is dragged inward, and shards are thrown clear of it.
 	if collapsing:
 		var t := 1.0 - brk # 0 at the break, 1 when it is over
-		var collapse_r := radius * (0.10 + 0.90 * brk * brk)
-		# The ring breaks into fragments, in a colour running from the shield's
-		# own toward white-hot: the emitter is failing, not fading.
 		var hot_col := col.lerp(Color(1.0, 0.94, 0.88), 0.55 * brk)
+		var hot := Color(hot_col.r, hot_col.g, hot_col.b, 1.0)
+		# The membrane breaks into fragments: the same vertices, in runs, with
+		# the gaps between the runs eating further into them as the break runs.
 		var segs := 9
-		var gap := 0.10 + 1.5 * t
+		var per := maxi(3, n / segs)
+		var drop := int(round(float(per) * (0.15 + 0.62 * t)))
 		for k in segs:
-			var a0 := TAU * float(k) / float(segs) + gap * 0.5
-			var a1 := TAU * float(k + 1) / float(segs) - gap * 0.5
-			if a1 <= a0:
+			var i0 := k * per
+			var i1 := mini(n - 1, i0 + per - drop)
+			if i1 - i0 < 2:
 				continue
-			c.draw_arc(pos, collapse_r, a0, a1, 8, Color(hot_col.r, hot_col.g, hot_col.b, brk * 0.95),
-					1.6 + 1.6 * brk, true)
-		# The field being dragged in: streaks from outside the bubble down to the
-		# ring that is eating it. The shards below fly out, and the two together
-		# are what makes this a collapse rather than a ring that was switched off.
+			var frag := PackedVector2Array()
+			for i in range(i0, i1 + 1):
+				frag.append(pts[i])
+			c.draw_polyline(frag, Color(hot.r, hot.g, hot.b, brk * 0.95), lw * (1.4 + 1.4 * brk), true)
+		# The field being dragged in: streaks from outside down to the ring that
+		# is eating it. The shards below fly out, and the two together are what
+		# makes this a collapse rather than a ring that was switched off.
 		var streaks := 16
 		for k in streaks:
-			var a := TAU * float(k) / float(streaks) + 0.21 * float(k % 3)
-			var d := Vector2(cos(a), sin(a))
-			var outer := pos + d * radius * (1.05 + 0.35 * t)
-			var inner := pos + d * collapse_r * 1.02
-			c.draw_line(outer, inner, Color(hot_col.r, hot_col.g, hot_col.b, brk * 0.42),
-					maxf(1.0, 2.4 * brk), true)
+			var i := (k * n) / streaks
+			var d := (pts[i] - pos)
+			if d.length_squared() < 0.0001:
+				continue
+			c.draw_line(pos + d * (1.05 + 0.35 * t), pos + d * 1.02,
+					Color(hot.r, hot.g, hot.b, brk * 0.42), maxf(1.0, 2.4 * brk), true)
 		# The wave of the emitter letting go, thrown clear of the wreck.
-		c.draw_arc(pos, radius * (1.0 + t * 0.55), 0.0, TAU, 48, Color(1.0, 0.95, 0.88, brk * brk * 0.65),
-				1.2 + 1.8 * brk, true)
+		c.draw_polyline(_closed(_scaled(pts, pos, 1.0 + t * 0.55)),
+				Color(1.0, 0.95, 0.88, brk * brk * 0.65), 1.2 + 1.8 * brk, true)
 		# Shards thrown outward, longest at the start.
 		var shards := 14
 		for k in shards:
-			var a := TAU * float(k) / float(shards) + 0.13 * float(k % 3)
-			var d := Vector2(cos(a), sin(a))
-			var inner := pos + d * radius * (0.75 + 0.55 * t)
-			var outer := inner + d * radius * (0.35 + 0.60 * t)
+			var i := (k * n) / shards
+			var d := (pts[i] - pos)
+			if d.length_squared() < 0.0001:
+				continue
+			var inner := pos + d * (0.75 + 0.55 * t)
+			var outer := inner + d.normalized() * radius * (0.35 + 0.60 * t)
 			c.draw_line(inner, outer, Color(1.0, 0.80, 0.68, brk * 0.85), maxf(1.0, 2.6 * brk), true)
 		# The bloom of the collapse itself.
-		var br := radius * (0.5 + 1.1 * t)
-		c.draw_texture_rect(soft, Rect2(pos.x - br, pos.y - br, br * 2.0, br * 2.0), false,
+		var br2 := radius * (0.5 + 1.1 * t)
+		c.draw_texture_rect(soft, Rect2(pos.x - br2, pos.y - br2, br2 * 2.0, br2 * 2.0), false,
 				Color(1.0, 0.55, 0.42, brk * 0.30))
 
 	# ── down, and coming back ──
@@ -274,19 +561,23 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, radius: fl
 		# to say that it exists, or the player cannot tell it apart from a ship
 		# that never had one.
 		var flicker := 0.55 + 0.45 * sin(now * 5.3)
-		c.draw_arc(pos, radius, 0.0, TAU, 40, Color(0.62, 0.18, 0.14, 0.26 + 0.14 * flicker), 1.2, true)
+		c.draw_polyline(closed, Color(0.62, 0.18, 0.14, 0.26 + 0.14 * flicker), maxf(1.0, lw), true)
 		for k in 6:
-			var a := TAU * float(k) / 6.0 + now * 0.25
-			var d := Vector2(cos(a), sin(a))
-			c.draw_line(pos + d * radius * 0.94, pos + d * radius,
-					Color(0.80, 0.26, 0.18, 0.45 * flicker), 1.4, true)
+			var i := (k * n) / 6
+			var d := (pts[i] - pos)
+			if d.length_squared() < 0.0001:
+				continue
+			c.draw_line(pos + d * 0.94, pos + d, Color(0.80, 0.26, 0.18, 0.45 * flicker), 1.4, true)
 	elif state == RISING:
 		# Reforming: a second, in-running rim follows the first, so the field
 		# reads as being rebuilt rather than as merely faint.
-		var inner := radius * (0.25 + 0.65 * cover)
-		c.draw_arc(pos, inner, 0.0, TAU, 36, Color(0.66, 0.92, 1.0, 0.24 + 0.38 * cover), 0.9 + 1.1 * cover, true)
+		var inner := _scaled(pts, pos, 0.25 + 0.65 * cover)
+		c.draw_polyline(_closed(inner), Color(0.66, 0.92, 1.0, 0.24 + 0.38 * cover),
+				maxf(0.8, lw * (0.7 + 0.8 * cover)), true)
 		for k in 6:
-			var a := TAU * float(k) / 6.0
-			var d := Vector2(cos(a), sin(a))
-			c.draw_line(pos + d * inner, pos + d * radius * (0.72 + 0.24 * cover),
+			var i := (k * n) / 6
+			var d := (pts[i] - pos)
+			if d.length_squared() < 0.0001:
+				continue
+			c.draw_line(pos + d * (0.25 + 0.65 * cover), pos + d * (0.72 + 0.24 * cover),
 					Color(col.r, col.g, col.b, 0.16 + 0.30 * cover), 1.0)

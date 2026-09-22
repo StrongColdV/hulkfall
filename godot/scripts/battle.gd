@@ -24,6 +24,12 @@ extends Node2D
 # these aliases keep the short names this file reads better with. A name that
 # disagrees with C is now a parse error rather than a silently wrong offset.
 const L := preload("res://scripts/hf_layout.gd")
+# The shield's field is built from the hull's own outline, so something has to
+# turn a baked sprite into one. That lives with the drawing (shield_fx.gd) and
+# is called from here, because this is the one place a sprite's pixels are
+# already in hand: `_touch_sprite` unpacks them, and reading them back off the
+# GPU afterwards would be a stall in exchange for nothing.
+const SHIELD := preload("res://scripts/shield_fx.gd")
 const HF_TICK_HZ := L.HF_TICK_HZ
 const HF_TICK_DT := L.HF_TICK_DT
 const SNAP_VERSION := L.HF_SNAP_VERSION
@@ -201,6 +207,7 @@ const FX_SPARK := L.HF_FX_SPARK
 const FX_SMOKE := L.HF_FX_SMOKE
 const FX_EMBER := L.HF_FX_EMBER
 const FX_FLASH := L.HF_FX_FLASH
+const FX_FLARE := L.HF_FX_FLARE
 const FX_BLOOD := L.HF_FX_BLOOD
 const FX_ICHOR := L.HF_FX_ICHOR
 const SD_X := L.HF_SD_X
@@ -340,6 +347,12 @@ var pose_name := ""
 # only ever visible a few at a time, in whatever a run happens to be doing.
 var stage_styles := false
 
+# Development only: a single staged explosion and how far into it the frame is
+# taken. Radius 0 means none, which is every ordinary run.
+var blast_radius := 0.0
+var blast_age := 0.45
+var blast_strength := 3
+
 # Development only: render the hulls with the lighting switched off, so the same
 # frame can be rendered lit and flat and the difference measured. See set_flat()
 # in hull_node.gd for why that is the only honest way to check a lighting model.
@@ -372,6 +385,16 @@ func _parse_args() -> void:
 			zoom_gain = float(args[i + 1])
 		elif args[i] == "--styles":
 			stage_styles = true
+		elif args[i] == "--blast" and i + 1 < args.size():
+			# Development only: one explosion, aged to a chosen moment. The peak
+			# of a fireball is a fifth of a second wide and cannot be caught by
+			# playing until a capital ship happens to die, so it is placed. The
+			# radius is optional and defaults to a capital's.
+			blast_age = float(args[i + 1])
+			blast_radius = 190.0
+			blast_strength = 3
+			if i + 2 < args.size() and not args[i + 2].begins_with("--"):
+				blast_radius = float(args[i + 2])
 		elif args[i] == "--flat-hull":
 			flat_hull = true
 		elif args[i] == "--skip" and i + 1 < args.size():
@@ -395,9 +418,16 @@ func _parse_args() -> void:
 			# The icons are what the card screen is judged by, and judging 33 of
 			# them one card at a time is 33 runs.
 			icons_path = args[i + 1]
-		elif args[i] == "--shields" and i + 1 < args.size():
+		elif args[i] == "--shields":
 			# Development only: draw the shield bubble's states side by side.
-			shields_path = args[i + 1]
+			# The path is optional and falls back to `--shot`, so the documented
+			# `gpu-shot.sh out.png --shields` writes where it says it will; a
+			# flag that silently does nothing because it wanted an argument the
+			# caller had already given once is a flag that wastes an afternoon.
+			if i + 1 < args.size() and not args[i + 1].begins_with("--"):
+				shields_path = args[i + 1]
+			else:
+				shields_path = shot_path
 		elif args[i] == "--pose" and i + 1 < args.size():
 			# Development only: pose the player's shield before the shot, so each
 			# of the bubble's states can be photographed in a live fight.
@@ -424,6 +454,13 @@ var i_loot := 0
 var textures := {}
 var tex_version := {}
 var tex_seen := {}
+# The shield membrane per sprite handle: the hull's outline read off the sprite,
+# in hull-local world units. Built once, when the sprite is first unpacked, and
+# deliberately *not* rebuilt when the artwork changes underneath a hit — a
+# shield emitter projects the field its hull was built with, so a ship that has
+# lost a wing keeps the bubble it launched with. That is both the right reading
+# and the cheap one, because the alternative is a contour walk per hit.
+var membranes := {}
 var frame := 0
 
 # Scratch for the draw pass, reused so a frame allocates nothing.
@@ -1049,6 +1086,7 @@ func restart_run() -> void:
 	textures.clear()
 	tex_version.clear()
 	tex_seen.clear()
+	membranes.clear()
 	frame = 0
 	accumulator = 0.0
 	run_index += 1
@@ -1069,6 +1107,22 @@ func _maybe_save_shot() -> void:
 	_shot_grace -= 1
 	if _shot_grace > 0:
 		return
+	if blast_radius > 0.0:
+		# Same reason as the styles parade: through the simulation, so both
+		# builds stage the identical explosion and the two frames are
+		# comparable particle for particle.
+		var radius := blast_radius
+		blast_radius = 0.0
+		var n := sim.stage_blast(radius, blast_strength, blast_age)
+		print("hulkfall: staged a %.0f-unit blast at %.2fs (%d particles)" % [radius, blast_age, n])
+		sim.snapshot(floats, ints, int(caps[0]), int(caps[1]))
+		_sync_sprites()
+		_sync_hulls()
+		debris_layer.queue_redraw()
+		ships_layer.queue_redraw()
+		glow_behind.queue_redraw()
+		glow_front.queue_redraw()
+		await RenderingServer.frame_post_draw
 	if stage_styles:
 		# Through the simulation, so the rounds are the same ones the C build
 		# stages and the two frames are comparable shape for shape.
@@ -1109,16 +1163,20 @@ func _sync_hulls() -> void:
 
 func _sync_sprites() -> void:
 	var n_ships := int(floats[H_N_SHIPS])
+	var ships_at := SH_HEADER + SH_CAMERA + SH_STATS
 	for s in n_ships:
-		var base := SH_HEADER + SH_CAMERA + SH_STATS + s * SH_SHIP
-		_touch_sprite(ints[i_ships + s * SI_STRIDE + SI_SPRITE])
+		var base := ships_at + s * SH_SHIP
+		_touch_sprite(ints[i_ships + s * SI_STRIDE + SI_SPRITE], floats[base + SH_WORLD_PER_PX])
+	# Debris wears cut-out pieces of a hull, and a hull's outline says nothing
+	# about the shape of one of its own shards — so debris is touched without a
+	# scale, which is how `_touch_sprite` is told not to build a field for it.
 	var n_debris := int(floats[H_N_DEBRIS])
 	for d in n_debris:
-		_touch_sprite(ints[i_debris + d * SDI_STRIDE])
+		_touch_sprite(ints[i_debris + d * SDI_STRIDE], 0.0)
 	if frame % 180 == 0:
 		_prune_textures()
 
-func _touch_sprite(handle: int) -> void:
+func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 	tex_seen[handle] = frame
 	if handle <= 0:
 		return
@@ -1142,7 +1200,23 @@ func _touch_sprite(handle: int) -> void:
 		textures[handle] = ImageTexture.create_from_image(img)
 	else:
 		tex.update(img)
+	# Built on the first upload for a handle and never again, so a hit — which
+	# re-uploads the artwork — costs nothing here. The first upload of a design's
+	# handle is its pristine sprite, which is the shape the emitter was built to
+	# project.
+	if world_per_px > 0.0 and not membranes.has(handle):
+		membranes[handle] = SHIELD.membrane_from_image(img, world_per_px)
 	tex_version[handle] = version
+
+# The field a hull wears, in hull-local world units. Empty when the hull has no
+# sprite of its own yet, which cannot happen for a ship the draw layer can see:
+# `_sync_sprites` runs before the canvas is redrawn, so every handle a frame
+# draws has been through `_touch_sprite` at least once.
+func shield_membrane(handle: int) -> PackedVector2Array:
+	var m = membranes.get(handle)
+	if m == null:
+		return PackedVector2Array()
+	return m
 
 func _prune_textures() -> void:
 	var dead := []
@@ -1153,6 +1227,7 @@ func _prune_textures() -> void:
 		textures.erase(handle)
 		tex_version.erase(handle)
 		tex_seen.erase(handle)
+		membranes.erase(handle)
 
 func _update_camera() -> void:
 	camera.position = Vector2(floats[CAM + C_X], floats[CAM + C_Y])

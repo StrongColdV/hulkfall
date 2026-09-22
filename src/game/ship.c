@@ -66,8 +66,8 @@ typedef struct {
   int aft_steps; // 0 for a smooth stern taper, 2+ for terraces
 } hf_faction_spec;
 
-// Each faction gets one silhouette idea and one palette. The idea is stated
-// the way a shipyard would state it, because that is what it has to be worth:
+// Each faction gets one silhouette idea and one palette. The idea is stated the
+// way a shipyard would state it, because that is what it has to be worth:
 //
 //   PIRATE     a welded raft with a blunt rammed prow and a deep scavenged
 //              waist — no two of its hulls are quite the same shape
@@ -81,24 +81,48 @@ typedef struct {
 //              back out around the engines
 //   SWARM      the tadpole: one broad head holding the whole beam, then a
 //              single long taper to a point
+//
+// ── why the hull colours are warm ───────────────────────────────────────────
+//
+// Measured against the reference, this fleet was neutral grey lit by a white
+// sun: the ratio of mean red to mean blue over the lit pixels of a ship came
+// out at 0.80 to 0.86, band by band. The reference comes out at 1.75 to 1.93 —
+// it lights rust. That is a property of the paint, not of the lamp, and this
+// table is where the paint is: every plate, belt, deck and wing below is mixed
+// from `hull rgb`, and the renderers only ever blit what this bakes.
+//
+// Putting the warmth here rather than in the Godot hull shader is the whole
+// point. The standalone renderer draws these sprites with a white tint and no
+// lighting at all, so a tint applied in the shader would be a colour the two
+// builds disagree about — the exact class of silent divergence this project has
+// already paid for. A palette here changes both renderers at once, and changes
+// nothing about the simulation: no colour is drawn from the RNG, so balances
+// and every seeded frame of the run are untouched.
+//
+// Six warm hulls still have to be told apart at a glance, so they are spread
+// across value and across hue *inside* the warm band — from near-white bone
+// down to near-black oxide, by way of rust, sand and olive. The accents are not
+// touched: a hull is one warm family now, and the accent is what carries the
+// faction.
 static const hf_faction_spec FACTIONS[HF_FACTION_COUNT] = {
     // name, beam, nose^, tail_frac, tail^, wing, hull rgb, accent rgb,
     // peak_at, bow_cap, waist_at, waist_amt, shoulder_at, shoulder_amt, steps
-    [HF_FACTION_PIRATE] = {"PIRATE", 1.10f, 1.05f, 0.56f, 1.7f, 1.30f, {150, 134, 112}, {206, 108, 48},
-                           0.0f, 0.34f, 0.52f, 0.20f, 0.26f, 0.10f, 0},
-    [HF_FACTION_HEGEMONY] = {"HEGEMONY", 1.02f, 1.00f, 0.90f, 3.6f, 0.75f, {138, 150, 166}, {216, 174, 64},
-                             0.0f, 0.26f, -1.0f, 0.0f, -1.0f, 0.0f, 0},
-    [HF_FACTION_TRI] = {"TRI-TACHYON", 0.82f, 1.95f, 0.34f, 1.1f, 1.45f, {172, 190, 210}, {96, 200, 234},
-                        0.0f, 0.06f, 0.36f, 0.06f, -1.0f, 0.0f, 0},
-    [HF_FACTION_LUDD] = {"LUDD", 1.12f, 0.52f, 0.62f, 2.6f, 0.60f, {128, 122, 104}, {198, 128, 62},
-                         0.46f, 0.44f, -1.0f, 0.0f, 0.32f, 0.10f, 3},
-    [HF_FACTION_REMNANT] = {"REMNANT", 0.94f, 1.35f, 0.44f, 1.5f, 1.60f, {118, 150, 140}, {126, 240, 188},
-                            0.0f, 0.18f, 0.50f, 0.30f, 0.29f, 0.20f, 0},
+    //                                        hull   r/b    hue    what it is
+    [HF_FACTION_PIRATE] = {"PIRATE", 1.10f, 1.05f, 0.56f, 1.7f, 1.30f, {150, 96, 58}, {206, 108, 48},
+                           0.0f, 0.34f, 0.52f, 0.20f, 0.26f, 0.10f, 0}, // 2.59  20°  rusted scrap
+    [HF_FACTION_HEGEMONY] = {"HEGEMONY", 1.02f, 1.00f, 0.90f, 3.6f, 0.75f, {180, 146, 104}, {216, 174, 64},
+                             0.0f, 0.26f, -1.0f, 0.0f, -1.0f, 0.0f, 0}, // 1.73  33°  sand-khaki, the lightest built hull
+    [HF_FACTION_TRI] = {"TRI-TACHYON", 0.82f, 1.95f, 0.34f, 1.1f, 1.45f, {202, 138, 88}, {96, 200, 234},
+                        0.0f, 0.06f, 0.36f, 0.06f, -1.0f, 0.0f, 0}, // 2.30  26°  bone over rust, the brightest
+    [HF_FACTION_LUDD] = {"LUDD", 1.12f, 0.52f, 0.62f, 2.6f, 0.60f, {132, 96, 58}, {198, 128, 62},
+                         0.46f, 0.44f, -1.0f, 0.0f, 0.32f, 0.10f, 3}, // 2.28  30°  old ochre, dark
+    [HF_FACTION_REMNANT] = {"REMNANT", 0.94f, 1.35f, 0.44f, 1.5f, 1.60f, {150, 132, 80}, {126, 240, 188},
+                            0.0f, 0.18f, 0.50f, 0.30f, 0.29f, 0.20f, 0}, // 1.88  44°  warm olive, grown not painted
     // The living one. A blunt, rounded head rather than a nose, a tapering
     // tail instead of a cut-off stern, and oversized fins: nothing about the
     // profile should read as something that was assembled.
-    [HF_FACTION_SWARM] = {"SWARM", 1.05f, 0.50f, 0.12f, 1.25f, 1.70f, {112, 92, 106}, {208, 84, 92},
-                          0.42f, 0.28f, -1.0f, 0.0f, -1.0f, 0.0f, 0},
+    [HF_FACTION_SWARM] = {"SWARM", 1.05f, 0.50f, 0.12f, 1.25f, 1.70f, {126, 82, 70}, {208, 84, 92},
+                          0.42f, 0.28f, -1.0f, 0.0f, -1.0f, 0.0f, 0}, // 1.80  10°  dried flesh, darkest
 };
 
 // Whether a faction's ships are grown rather than built. Everything downstream

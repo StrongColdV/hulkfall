@@ -25,6 +25,12 @@ extends Node2D
 
 const SHIELD := preload("res://scripts/shield_fx.gd")
 
+# The generated snapshot layout, read here directly rather than through
+# HulkfallBattle, for the reason shot_fx.gd gives: the re-export is a second
+# place a constant can go missing from, and this file has already been bitten by
+# a value that was in the header and not in the re-export.
+const L := preload("res://scripts/hf_layout.gd")
+
 enum Layer { BEHIND, DEBRIS, SHIPS, FRONT }
 
 @export var layer: Layer = Layer.SHIPS
@@ -149,8 +155,12 @@ func gather_lights() -> int:
 	for p in n_fx:
 		var b := fx_at + p * HulkfallBattle.SH_FX
 		var kind := i[battle.i_fx + p * HulkfallBattle.SFI_STRIDE]
-		# Smoke and blood do not glow; a burning hull does.
-		if kind == HulkfallBattle.FX_SMOKE or kind == HulkfallBattle.FX_BLOOD:
+		# Smoke and blood do not glow; a burning hull does. Neither does the
+		# flare: it is the camera inventing light that is not there, and the
+		# fireball underneath it is already in this list. Counting both lit every
+		# explosion twice.
+		if kind == HulkfallBattle.FX_SMOKE or kind == HulkfallBattle.FX_BLOOD \
+				or kind == HulkfallBattle.FX_FLARE:
 			continue
 		var life := f[b + HulkfallBattle.SF_LIFE]
 		if life <= 0.01:
@@ -385,12 +395,41 @@ func _draw_front() -> void:
 						Color(col.r, col.g, col.b, life * 0.85))
 				draw_circle(pos, r * 0.27, Color(col.r, col.g, col.b, life))
 			HulkfallBattle.FX_FLASH:
-				# A single hot puff, the core of an explosion.
-				var s := size * (0.6 + 0.9 * (1.0 - life))
+				# A single hot puff, the core of an explosion. `size` has already
+				# grown in the simulation — hf_fx_tick adds growth * dt every tick —
+				# so the 1.5x this used to apply on top of that was a second growth
+				# curve the other renderer did not have, and it is why the same
+				# staged blast measured nearly twice as wide here as in C.
+				var s := size
 				draw_texture_rect(soft, Rect2(pos.x - s, pos.y - s, s * 2.0, s * 2.0), false,
 						Color(col.r, col.g, col.b, life * 0.9))
-				draw_texture_rect(soft, Rect2(pos.x - s * 0.4, pos.y - s * 0.4, s * 0.8, s * 0.8), false,
-						Color(1.0, 0.97, 0.9, life))
+				# A white core sitting inside the coloured body. Without it the
+				# middle of a fireball is the same orange as its edge, and the
+				# reference's is a warm white — the one part of an explosion that
+				# is hot rather than merely bright.
+				draw_texture_rect(soft, Rect2(pos.x - s * 0.42, pos.y - s * 0.42, s * 0.84, s * 0.84), false,
+						Color(1.0, 0.98, 0.93, life))
+			HulkfallBattle.FX_FLARE:
+				# The camera failing to render a bright thing, not a bright thing.
+				# Its own kind rather than a branch inside FLASH, because a blast is
+				# several lobes and a flare on each of them is a pile of bars: this
+				# is one particle per explosion, at the centre, drawn with the soft
+				# radial sprite stretched along each axis so the streaks have edges
+				# that fade instead of stopping.
+				var half := size * 3.0
+				var thick := maxf(1.5, size * 0.16)
+				var fa := sqrt(life) * 0.60
+				draw_texture_rect(soft, Rect2(pos.x - half, pos.y - thick, half * 2.0, thick * 2.0), false,
+						Color(col.r, col.g, col.b, fa))
+				var vh := half * 0.42
+				var vth := maxf(1.5, size * 0.12)
+				draw_texture_rect(soft, Rect2(pos.x - vth, pos.y - vh, vth * 2.0, vh * 2.0), false,
+						Color(col.r, col.g, col.b, fa * 0.75))
+				# No third disc behind the two streaks. There was one — a round
+				# halo at a sixth of the alpha — and over a dark blue sky an
+				# additive warm colour at low alpha is grey, so it read as a huge
+				# flat grey ring around every explosion. A star flare is the two
+				# streaks and nothing else.
 			HulkfallBattle.FX_ICHOR:
 				# The glowing kind, for the parts that were still alive.
 				var r2 := maxf(1.2, size * 0.9) * 4.0
@@ -437,8 +476,8 @@ func _draw_front() -> void:
 	var now := f[HulkfallBattle.CAM + HulkfallBattle.C_TIME]
 	for s in n_ships:
 		var b := ships_at + s * HulkfallBattle.SH_SHIP
-		var tex: Texture2D = battle.textures.get(i[battle.i_ships + s * HulkfallBattle.SI_STRIDE + \
-				HulkfallBattle.SI_SPRITE])
+		var handle := i[battle.i_ships + s * HulkfallBattle.SI_STRIDE + HulkfallBattle.SI_SPRITE]
+		var tex: Texture2D = battle.textures.get(handle)
 		if tex == null:
 			continue
 		var pos := Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y])
@@ -469,11 +508,16 @@ func _draw_front() -> void:
 		# moment in a fight the player must not miss, and after it a dead rim is
 		# what tells them the bubble is not merely quiet.
 		if visible and worth and (state != 2 or f[b + HulkfallBattle.SH_SHIELD_BREAK] > 0.0):
-			# The bubble hugs the hull, a little clear of it. The radius is the
-			# same formula the standalone renderer uses — length × 0.72 + 12 —
-			# so the field is the same size relative to the ship in both builds;
-			# the drawing itself lives in shield_fx.gd, shared with the sheet.
-			SHIELD.draw_bubble(self, soft, pos, f[b + HulkfallBattle.SH_LENGTH] * 0.72 + 12.0,
+			# The field is the hull's own outline, pushed a few pixels clear of
+			# it — no longer a circle sized from the hull's length, which for a
+			# fighter was mostly the constant and stood well outside the ship it
+			# was supposed to be wrapped around. The outline is built from the
+			# sprite once per design by battle.gd; the drawing lives in
+			# shield_fx.gd, shared with the sheet.
+			var membrane: PackedVector2Array = battle.shield_membrane(handle)
+			if membrane.is_empty():
+				continue
+			SHIELD.draw_bubble(self, soft, pos, membrane,
 					rot, f[b + HulkfallBattle.SH_SHIELD_FRAC], state, f[b + HulkfallBattle.SH_BEAM],
 					f[b + HulkfallBattle.SH_SHIELD_BREAK], f, ripple_at + s * HulkfallBattle.SH_RIPPLES_ALL,
 					now)
