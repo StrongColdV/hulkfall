@@ -325,8 +325,11 @@ def macro(name):
 
 
 def build(dirpath, templates_only=False):
+    # A leading underscore means "not a hull": reference sheets, notes, anything
+    # kept beside the drawings. Without this the sheet of twelve pirates was
+    # traced as one impossible ship the moment it was dropped in the directory.
     names = sorted(f[:-4] for f in os.listdir(dirpath)
-                   if f.endswith(".png") and not f.endswith("_wing.png"))
+                   if f.endswith(".png") and not f.endswith("_wing.png") and not f.startswith("_"))
     if not names:
         raise SystemExit(f"trace-hull: no .png in {dirpath}")
 
@@ -452,7 +455,8 @@ def main():
     if args.preview:
         os.makedirs(args.preview, exist_ok=True)
         for base in sorted(f[:-4] for f in os.listdir(args.dir)
-                           if f.endswith(".png") and not f.endswith("_wing.png")):
+                           if f.endswith(".png") and not f.endswith("_wing.png")
+                           and not f.startswith("_")):
             sf = os.path.join(args.dir, base + ".txt")
             cfg = read_sidecar(sf, "cruiser")
             _, _, mask = load_mask(os.path.join(args.dir, base + ".png"))

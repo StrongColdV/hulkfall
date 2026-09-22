@@ -62,3 +62,8 @@ __pycache__/
 # Redrawn hull previews: written next to the drawings by trace-hull.py --preview
 # and regenerated in a second.
 assets/hulls/*_trace.png
+
+# Reference sheets and anything else kept beside the drawings rather than being
+# one. The leading underscore is the convention; this keeps the big ones out of
+# the history as well.
+assets/hulls/_*
