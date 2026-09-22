@@ -1,0 +1,2 @@
+class = capital
+length = 174.0

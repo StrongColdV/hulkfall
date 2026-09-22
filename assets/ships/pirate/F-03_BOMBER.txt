@@ -1,0 +1,2 @@
+class = fighter
+length = 54.7

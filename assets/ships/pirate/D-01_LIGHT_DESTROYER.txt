@@ -1,0 +1,2 @@
+class = cruiser
+length = 162.2

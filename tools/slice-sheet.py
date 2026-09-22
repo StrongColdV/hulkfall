@@ -175,5 +175,14 @@ def main():
     return 0
 
 
+# The invocation that produced assets/ships/pirate/, kept here because a sheet
+# gets re-exported and the thresholds are the part that is not obvious:
+#
+#   tools/slice-sheet.py SHEET.png /tmp/out --min-area 700 --min-height 36
+#
+# Twelve regions for twelve ships, in the order the labels are printed. The
+# first attempt used --min-area 4000 --min-height 60 and found eighteen regions
+# for twelve ships, because a label has plenty of area and is only flat.
+
 if __name__ == "__main__":
     sys.exit(main())

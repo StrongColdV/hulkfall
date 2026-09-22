@@ -1,0 +1,2 @@
+class = frigate
+length = 84.3

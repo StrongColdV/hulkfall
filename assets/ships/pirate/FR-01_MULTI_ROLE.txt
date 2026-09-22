@@ -1,0 +1,2 @@
+class = destroyer
+length = 91.7
