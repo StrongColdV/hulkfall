@@ -55,3 +55,6 @@ __pycache__/
 # The render queue and its requests. Device-local, regenerated in seconds, and
 # meaningless on any other machine.
 .render/
+
+# `make check` dumps a sprite next to wherever it was run from.
+/bridge-sprite.png
