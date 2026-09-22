@@ -505,56 +505,25 @@ func _draw_front() -> void:
 # bulbs. That split is made on the C side along with the position, because which
 # hardpoint a volley left from is simulation knowledge — see HF_SNAP_FLASH.
 func _draw_flashes(f: PackedFloat32Array) -> void:
+	var fx := preload("res://scripts/shot_fx.gd")
 	var n := int(f[HulkfallBattle.H_N_FLASH])
 	var at := _flash_at(f)
 	for k in n:
 		var b := at + k * HulkfallBattle.SH_MUZZLE
-		var pos := Vector2(f[b + HulkfallBattle.SM_X], f[b + HulkfallBattle.SM_Y])
-		var aim := f[b + HulkfallBattle.SM_AIM]
-		var cal := f[b + HulkfallBattle.SM_SIZE]
-		var hot := Color(f[b + HulkfallBattle.SM_R], f[b + HulkfallBattle.SM_G], f[b + HulkfallBattle.SM_B])
-		var t := f[b + HulkfallBattle.SM_T]
-		var fwd := Vector2(cos(aim), sin(aim))
-
-		# The flash grows as it fades, which is what sells it as an expansion
-		# rather than as a lamp switching off.
-		var r := cal + cal * 1.6 * t
-
-		match int(f[b + HulkfallBattle.SM_PATTERN]):
-			HulkfallBattle.SPREAD_CONE:
-				if int(f[b + HulkfallBattle.SM_PELLETS]) > 1:
-					# A fan of light down the cone the pellets just went down.
-					var spread := f[b + HulkfallBattle.SM_SPREAD]
-					for j in range(-1, 2):
-						var a := aim + float(j) * spread * 0.75
-						var rr := r if j == 0 else r * 0.62
-						_blob(pos + Vector2(cos(a), sin(a)) * 7.0, rr, Color(hot.r, hot.g, hot.b, 0.75 * t))
-				else:
-					_blob(pos, r, Color(hot.r, hot.g, hot.b, 0.85 * t))
-			HulkfallBattle.SPREAD_RING, HulkfallBattle.SPREAD_STAR:
-				# The ring the rounds just left on.
-				var count := 8 if int(f[b + HulkfallBattle.SM_PELLETS]) > 6 else 5
-				for j in count:
-					var a := TAU * float(j) / float(count) + aim
-					_blob(pos + Vector2(cos(a), sin(a)) * r * 1.1, r * 0.45, Color(hot.r, hot.g, hot.b, 0.75 * t))
-				_blob(pos, r * 0.8, Color(1.0, 1.0, 1.0, 1.0))
-			HulkfallBattle.SPREAD_LANCE, HulkfallBattle.SPREAD_RIPPLE:
-				# A lance, down the line the queue is already travelling.
-				var len := r * (1.0 + float(int(f[b + HulkfallBattle.SM_PELLETS])) * 0.55)
-				draw_line(pos, pos + fwd * len, Color(hot.r, hot.g, hot.b, 0.75 * t), _lw(0.6), true)
-				_blob(pos, r, Color(1.0, 1.0, 1.0, 1.0))
-			HulkfallBattle.SPREAD_SCATTER:
-				# Crude: one big, off-centre flash. The offset walks with the
-				# volley counter rather than with any random stream, because the
-				# renderer must never draw from the simulation's RNG — doing so
-				# would make the frame rate part of the simulation.
-				var wob := sin(float(k) * 2.1) * r * 0.35
-				_blob(pos + Vector2(wob, -wob * 0.6), r * 1.35, Color(hot.r, hot.g, hot.b, 0.8 * t))
-			_:
-				_blob(pos, r, Color(hot.r, hot.g, hot.b, 0.85 * t))
-
-		if f[b + HulkfallBattle.SM_FIRED] > 0.5:
-			_blob(pos, r * 0.42, Color(1.0, 250.0 / 255.0, 230.0 / 255.0, minf(1.0, 235.0 / 255.0 * t)))
+		# One call per gun: the shape is chosen from the pattern the weapon
+		# declared, and everything it needs comes out of the flash record. See
+		# shot_fx.gd for why each of the eight patterns has a shape of its own.
+		fx.flash(self, soft,
+				Vector2(f[b + HulkfallBattle.SM_X], f[b + HulkfallBattle.SM_Y]),
+				f[b + HulkfallBattle.SM_AIM], f[b + HulkfallBattle.SM_SIZE],
+				Color(f[b + HulkfallBattle.SM_R], f[b + HulkfallBattle.SM_G], f[b + HulkfallBattle.SM_B]),
+				f[b + HulkfallBattle.SM_T], int(f[b + HulkfallBattle.SM_PATTERN]),
+				int(f[b + HulkfallBattle.SM_PELLETS]), f[b + HulkfallBattle.SM_SPREAD],
+				f[b + HulkfallBattle.SM_FIRED] > 0.5)
+	# The far end of the same subject: where the rounds that left those muzzles
+	# landed, and what it cost. Drawn from the particle pool, which is the only
+	# record of an arrival the snapshot carries.
+	fx.impact_light(self, soft, f, battle.ints, _fx_at(f), battle.i_fx, int(f[HulkfallBattle.H_N_FX]))
 
 # ── rounds in flight ─────────────────────────────────────────────────────────
 #
@@ -580,6 +549,7 @@ func _draw_flashes(f: PackedFloat32Array) -> void:
 # closes in. That reads as a physical object rather than a screen artefact,
 # which is the better of the two, but it is a difference and not an accident.
 func _draw_shots(f: PackedFloat32Array, i: PackedInt32Array) -> void:
+	var fx := preload("res://scripts/shot_fx.gd")
 	var n_shots := int(f[HulkfallBattle.H_N_SHOTS])
 	var shots_at := _shots_at(f)
 
@@ -591,13 +561,12 @@ func _draw_shots(f: PackedFloat32Array, i: PackedInt32Array) -> void:
 		var kind := i[ib + HulkfallBattle.SPI_KIND]
 
 		var col := Color(f[b + HulkfallBattle.SP_R], f[b + HulkfallBattle.SP_G], f[b + HulkfallBattle.SP_B], 1.0)
-		# Enemy fire is cooled off so the player can tell at a glance which
-		# tracers are theirs and which are about to hit them. This has no
-		# counterpart in the C renderer, which draws a round in its weapon's own
-		# colour whoever fired it — one of the few places the Godot build is
-		# deliberately ahead rather than behind.
+		# Enemy fire is drawn cooler and dimmer than the player's, and in its own
+		# colour: hostile() in shot_fx.gd explains why the transform that used to
+		# stand here — which squeezed every enemy round towards a warm grey — paid
+		# for the friend-or-foe cue with the only thing a round says about itself.
 		if not from_player:
-			col = Color(col.r * 0.50 + 0.28, col.g * 0.40 + 0.10, col.b * 0.30 + 0.12)
+			col = fx.hostile(col)
 
 		var pos := Vector2(f[b + HulkfallBattle.SP_X], f[b + HulkfallBattle.SP_Y])
 		var prev := Vector2(f[b + HulkfallBattle.SP_PX], f[b + HulkfallBattle.SP_PY])
@@ -610,87 +579,7 @@ func _draw_shots(f: PackedFloat32Array, i: PackedInt32Array) -> void:
 		var sp := vel.length()
 		var u := vel / sp if sp > 0.0001 else Vector2.RIGHT
 
-		match style:
-			HulkfallBattle.PS_BLOOM:
-				# Plasma: a ball of light that swells as it flies, not a streak.
-				# The breathing is driven by the round's own spin, so it pulses
-				# at a fixed rate rather than flickering with the frame rate.
-				var pulse := 1.0 + 0.16 * sin(spin * 1.7)
-				var r := radius * pulse
-				_blob(pos, r * 2.6, Color(col.r, col.g, col.b, 0.22))
-				_blob(pos, r * 1.5, Color(col.r, col.g, col.b, 0.45))
-				_blob(pos, r * 0.7, Color(1.0, 1.0, 1.0, 1.0))
-
-			HulkfallBattle.PS_ARC:
-				# Ion: a bolt rather than a streak. Three short segments hung off
-				# the line of travel and jittered by the round's spin, so it
-				# crackles as it goes instead of sliding along like a tracer.
-				var len := radius * 3.6
-				var p := pos
-				for seg in range(1, 4):
-					var frac := float(seg) / 3.0
-					var j := sin(spin * 2.7 + float(seg) * 2.1) * radius * 0.85
-					var nx := pos - u * len * frac - Vector2(-u.y, u.x) * j
-					draw_line(p, nx, Color(col.r, col.g, col.b, 0.80), _lw(0.35), true)
-					p = nx
-				_blob(pos, radius * 0.9, Color(1.0, 1.0, 1.0, 1.0))
-
-			HulkfallBattle.PS_CHARGE:
-				# A mine is matter, not light, so it is drawn solid — with a lamp
-				# on it that blinks. The blink is the whole tell that the charge
-				# is live and not a piece of someone's wreckage. The C renderer
-				# switches blend mode mid-round for the dark body; here the body
-				# is simply drawn dark under an additive layer, which is what the
-				# blend switch was buying.
-				var blink := 0.22 + 0.78 * maxf(0.0, sin(spin * 1.1))
-				draw_circle(pos, radius * 0.85, Color(58.0 / 255.0, 54.0 / 255.0, 50.0 / 255.0, 240.0 / 255.0))
-				_blob(pos, radius * 0.5, Color(col.r, col.g, col.b, 0.30 + 0.70 * blink))
-
-			HulkfallBattle.PS_NEEDLE:
-				# Thin, very fast, barely there: a long hairline and a small head.
-				draw_line(pos, pos - u * 11.0, Color(col.r, col.g, col.b, 0.90), _lw(0.3), true)
-				_blob(pos, radius * 1.4, Color(1.0, 1.0, 1.0, 1.0))
-
-			HulkfallBattle.PS_DRONE:
-				# An escort's gun: small, cool, green. Rounder and dimmer than a
-				# needle, with the glow doing more of the work than the streak.
-				draw_line(pos, pos - u * 9.0, Color(col.r, col.g, col.b, 0.85), _lw(0.4), true)
-				_blob(pos, radius * 1.8, Color(col.r, col.g, col.b, 0.55))
-
-			HulkfallBattle.PS_LANCE:
-				# A lance is a line rather than a dot, and its length comes from
-				# its own speed, so the lance battery draws a longer one than the
-				# railgun without either of them stating a length.
-				var llen := 18.0 + sp * 0.022
-				draw_line(pos, pos - u * llen, Color(col.r, col.g, col.b, 0.95), _lw(0.5), true)
-				draw_line(pos, pos - u * llen * 0.55, Color(1.0, 1.0, 1.0, 1.0), _lw(0.5), true)
-				_blob(pos, radius * 1.7, Color(1.0, 1.0, 1.0, 1.0))
-
-			_:
-				# No style declared, so fall back on what the round is. Kind is
-				# the older and coarser of the two questions, and it still has to
-				# answer for anything the style list does not cover.
-				match kind:
-					HulkfallBattle.PK_SLUG:
-						# A railgun round is a line, not a dot: the length is the
-						# tell that it will go through whatever it meets.
-						var slen := 26.0
-						draw_line(pos, pos - u * slen, Color(col.r, col.g, col.b, 0.95), _lw(0.5), true)
-						draw_line(pos, pos - u * slen * 0.5, Color(1.0, 1.0, 1.0, 1.0), _lw(0.5), true)
-					HulkfallBattle.PK_SHELL:
-						_blob(pos, radius * 1.5, Color(col.r, col.g, col.b, 0.95))
-					HulkfallBattle.PK_MISSILE:
-						draw_line(pos, pos - u * 12.0, Color(1.0, 150.0 / 255.0, 60.0 / 255.0, 150.0 / 255.0),
-								_lw(0.4), true)
-						_blob(pos, radius * 1.1, Color(1.0, 1.0, 1.0, 1.0))
-					_:
-						# Everything else is a tracer: the streak from last tick's
-						# position to this one, which is what makes fast fire
-						# legible.
-						var tail := prev if prev.distance_squared_to(pos) > 0.01 else pos - u * 6.0
-						draw_line(tail, pos, Color(col.r, col.g, col.b, 0.45), _lw(radius * 1.6), true)
-						draw_line(tail, pos, col, _lw(radius * 0.8), true)
-						_blob(pos, radius * 4.0, Color(col.r, col.g, col.b, 0.5))
+		fx.shot(self, soft, style, kind, pos, prev, u, sp, radius, spin, col)
 
 # One glowing disc. The C renderer builds these as a triangle fan with the core
 # colour at the hub and a transparent rim; this uses the same radial falloff
