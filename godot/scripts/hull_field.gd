@@ -64,6 +64,7 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 				Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y]),
 				f[b + HulkfallBattle.SH_ROT])
 		node.shade(tint)
+		node.set_flash(f[b + HulkfallBattle.SH_FLASH])
 		node.light_with(lpos, lcol, lrad, n_lights)
 		node.visible = true
 

@@ -52,6 +52,13 @@ func place(t: Texture2D, world_per_px: float, at: Vector2, rot_deg: float) -> vo
 func shade(tint: Color) -> void:
 	mat.set_shader_parameter("u_modulate", tint)
 
+# How hard the hull was just hit, from the snapshot's own counter. A uniform of
+# its own rather than something folded into the tint, because a hit adds light
+# rather than replacing colour, and it has to read on a hull that is already
+# bright.
+func set_flash(v: float) -> void:
+	mat.set_shader_parameter("u_flash", clampf(v, 0.0, 1.0))
+
 # Lights arrive in world space and are turned into this hull's frame here. The
 # shader compares them against VERTEX, which is local to the sprite, so this is
 # the frame they have to be in.

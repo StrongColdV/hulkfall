@@ -71,6 +71,17 @@ uniform float u_light_radius[MAX_LIGHTS];
 // Multiplied into the drawn tint so the burning/arriving fades still apply.
 uniform vec4 u_modulate : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 
+// How hard the hull was just hit, 0..1, straight out of the snapshot. Added on
+// top of everything else rather than multiplied into it: a hit is light coming
+// off the plate, not the plate changing colour, and it has to read even where
+// the hull is already at full brightness.
+//
+// The C renderer has drawn this since it existed. The port did not, so for a
+// while a hull in the Godot build took damage without ever saying so — the same
+// class of silent divergence as the shields ripple and the weapon styles.
+uniform float u_flash : hint_range(0.0, 1.0) = 0.0;
+uniform vec3 u_flash_col : source_color = vec3(1.0, 0.93, 0.85);
+
 // Height of a surface point from the texel under it: luminance weighted by
 // coverage, so outside the hull there is no surface and the silhouette edge
 // falls to zero and bevels.
@@ -140,6 +151,7 @@ void fragment() {
 		lit += env * u_env_energy * out_col.rgb;
 
 		lit += spec * u_spec_energy;
+		lit += u_flash_col * u_flash * 1.5;
 		COLOR = vec4(lit, out_col.a);
 	}
 }

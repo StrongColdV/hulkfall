@@ -32,6 +32,33 @@ out=$1
 shift
 
 mkdir -p "$Q"
+
+# One caller at a time. The queue identifies a request by a fixed filename, so
+# two callers that overlap clobber each other's request and done marker — and
+# then one of them is told "exit status 0" about a render that was somebody
+# else's, or about no render at all. That happened, and it cost an afternoon of
+# believing a change had broken the shot path.
+#
+# An atomic mkdir is the lock: it either succeeds or it does not. A caller that
+# was killed leaves the lock behind, so a lock older than any render could
+# plausibly take is broken rather than waited on for ever.
+LOCK="$Q/.shot-lock"
+held=0
+while ! mkdir "$LOCK" 2>/dev/null; do
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+    echo "gpu-shot: breaking a stale queue lock" >&2
+    rmdir "$LOCK" 2>/dev/null || true
+    continue
+  fi
+  held=$((held + 1))
+  if [ "$held" -ge "$WAIT" ]; then
+    echo "gpu-shot: another caller has held the queue for ${WAIT}s" >&2
+    exit 2
+  fi
+  sleep 1
+done
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+
 # A `done` left over from an earlier render would be read as this one finishing,
 # which is the one way this protocol can lie.
 rm -f "$Q/done"

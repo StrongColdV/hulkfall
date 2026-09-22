@@ -444,9 +444,13 @@ func _draw_front() -> void:
 		var pos := Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y])
 		var rot := f[b + HulkfallBattle.SH_ROT]
 		var wpp := f[b + HulkfallBattle.SH_WORLD_PER_PX]
-		var flash := f[b + HulkfallBattle.SH_FLASH]
-		if flash > 0.001:
-			battle.draw_ship(self, tex, pos, rot, wpp, Color(1.0, 1.0, 1.0, flash * 0.5))
+		# The hit flash is not drawn here any more. It used to be a second,
+		# additive copy of the whole hull sprite at half alpha, which cost a full
+		# draw for every flashing ship and flattened the hull into a white
+		# silhouette at exactly the moment the player is trying to see what is
+		# being hit. It is an emissive term in the hull shader now: it lights the
+		# plate rather than replacing it, and costs no extra draw. See u_flash in
+		# shaders/hull.gdshader.
 		var state := int(f[b + HulkfallBattle.SH_SHIELD_STATE])
 		# Which hulls get a bubble. Every ship in the simulation carries a
 		# shield pool, so this is a drawing decision rather than a data one, and
