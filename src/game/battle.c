@@ -243,7 +243,8 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
         // twelve can appear this way. Widening it so all twelve do is the next
         // step and is a change to this table rather than to any of the above.
         const int drawn = (f == HF_FACTION_PIRATE) ? hf_hull_art_of_class(&b->art, (int)sizes[s], 0) : -1;
-        if (drawn >= 0 && hf_hull_art_design(&b->art.items[drawn], ren, &b->designs[b->n_designs], b->seed + 31u * (uint64_t)s)) {
+        if (drawn >= 0 && hf_hull_art_design(&b->art.items[drawn], ren, &b->designs[b->n_designs],
+                                          b->seed + 31u * (uint64_t)s, (hf_faction)f)) {
           b->n_designs++;
           continue;
         }

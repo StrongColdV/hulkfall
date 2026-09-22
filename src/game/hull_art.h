@@ -143,6 +143,7 @@ int hf_hull_art_modules(const hf_hull_art *a, hf_module *mods, int mod_cap, uint
 // the grid: the half-widths from the widest covered cell in each row, the cell
 // size from the length over the row count, the engines from the slot file, and
 // the reactor from the module the conversion marked.
-bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design *out, uint64_t seed);
+bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design *out, uint64_t seed,
+                       hf_faction faction);
 
 #endif // HF_HULL_ART_H

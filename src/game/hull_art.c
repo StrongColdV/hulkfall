@@ -417,10 +417,21 @@ int hf_hull_art_modules(const hf_hull_art *a, hf_module *mods, int mod_cap, uint
 
 // ── a drawn hull as a design ─────────────────────────────────────────────────
 
-bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design *out, uint64_t seed) {
+bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design *out, uint64_t seed,
+                       hf_faction faction) {
   if (!a || !out || !a->sprite) return false;
   memset(out, 0, sizeof *out);
 
+  // Faction and size, which the roster and the level's own faction filter both
+  // read, and which I left zeroed on the first pass. Zero is not "unset" here:
+  // it is HF_FACTION_PIRATE and HF_SIZE_FIGHTER, so all twelve drew hulls
+  // claimed to be pirate fighters and the roster's frigate and destroyer slots
+  // were filled with fighters.
+  //
+  // The faction is a parameter because a drawing does not say whose it is. The
+  // size comes from the sidecar, which is the only place it was ever written.
+  out->faction = faction;
+  out->size = (hf_size_class)a->size_class;
   out->name = a->name;
   out->class_line = a->name;
   out->named = -1; // drawn hulls are not in HF_NAMED_HULLS
