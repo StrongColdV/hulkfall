@@ -180,6 +180,18 @@ func _draw() -> void:
 	elif chest_open():
 		_draw_chest()
 
+	# A modal screen is up and the window does not have the keyboard. Everything
+	# on these screens is answered with a number key, so a player whose focus is
+	# in a browser on the other half of the screen sees three cards, presses 1,
+	# and nothing happens — which is indistinguishable from a broken choice, and
+	# was reported as one. One line, in the corner, saying what to do about it.
+	if not DisplayServer.window_is_focused():
+		var msg := "this window does not have the keyboard — click it, then press 1, 2 or 3"
+		var w := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+		draw_rect(Rect2(size.x * 0.5 - w * 0.5 - 18.0, size.y - 62.0, w + 36.0, 34.0),
+				Color(0.30, 0.06, 0.05, 0.85), true)
+		_text_centred(size.x * 0.5, size.y - 38.0, msg, Color(1.0, 0.86, 0.72), 18)
+
 func _backdrop(a: float) -> void:
 	# Dimming the battle rather than hiding it: the player should still be able
 	# to see what is shooting at them while they decide.

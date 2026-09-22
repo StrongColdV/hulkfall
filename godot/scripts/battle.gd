@@ -489,6 +489,14 @@ var _probe_f := PackedFloat32Array()
 # answer, which is the kind of bug that only shows up as a screen that will not
 # close.
 var _fit_i := PackedInt32Array()
+# HF_DBG_KEYS=1 prints every key the window receives, with what was on screen
+# when it arrived. It exists because "the choice of three does not work" has two
+# completely different causes that look identical from the player's seat: the
+# game never saw the key (the window did not have keyboard focus — a browser on
+# the other half of the screen does, while a person reads the chat), or the game
+# saw it and did not act. The log tells them apart in one line, and without it I
+# spent an hour looking for a bug in code that works.
+var _key_debug := OS.get_environment("HF_DBG_KEYS") != ""
 
 # Int mirror sections start where the matching float section starts, but packed
 # with their own strides. They are laid out in the same order as the float
@@ -1179,6 +1187,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
+	if _key_debug:
+		var on_card := sim.card_state(_probe_i) > 0 and _probe_i[0] != 0
+		var on_chest := sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0
+		var on_fit := sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0
+		print("hulkfall: key %d card=%s chest=%s fit=%s focused=%s" % [event.keycode, on_card, on_chest, on_fit,
+				DisplayServer.window_is_focused()])
 	if outcome_reached() and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
 		hangar.open()
 		get_viewport().set_input_as_handled()
