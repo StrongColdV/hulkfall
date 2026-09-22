@@ -13,6 +13,21 @@
 
 #define HF_PROJ_MAX 2048
 
+// How large a round is drawn on screen, as a fraction of the collision radius
+// that sits next to it in `hf_proj`.
+//
+// It is here, in the header both renderers already read, because it is the one
+// number in the round's appearance that both of them have to agree on and it is
+// not a simulation quantity — nothing about a hit changes when this moves. The
+// long form of why it exists is in shot_fx.gd; the measurement is in
+// docs/reference.md §4. Short form: a round's bright core is already the right
+// size and the glow painted around it is not, so the glow is what shrinks.
+//
+// GDScript gets it from here too, through tools/gen_layout_gd.py — the same
+// route the snapshot layout takes, for the same reason, which is that two
+// copies of a number drift.
+#define HF_PROJ_DRAW 0.45f
+
 typedef enum {
   HF_PROJ_BULLET = 0, // straight and fast: an autocannon round
   HF_PROJ_SLUG,       // drawn as a streak and passes through hulls

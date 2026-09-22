@@ -714,6 +714,21 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
     const float sp = sqrtf(b->vx * b->vx + b->vy * b->vy) + 1e-3f;
     const float ux = b->vx / sp, uy = b->vy / sp;
 
+    // How large a round is drawn, as a fraction of its collision radius. The
+    // long explanation is in shot_fx.gd next to ROUND_DRAW, and the measurement
+    // behind it is in docs/reference.md §4: the bright core of a round is
+    // already the right size in both games and the glow drawn around it is not,
+    // so the glow is what shrinks. Every shape below is a multiple of this, so
+    // one factor cannot leave one of them out — and the two hard-coded lengths
+    // in the style switch are not multiples of it and are deliberately not
+    // scaled, because length is the one dimension the reference has more of
+    // than we do.
+    //
+    // This is the second renderer and it has to agree with the first: the same
+    // change is in shot_fx.gd, and a screenshot of one against the other is the
+    // only thing that keeps them honest.
+    const float pr = b->radius * HF_PROJ_DRAW;
+
     // The style comes first, because it is what the weapon said it was. Kind
     // alone was not enough: an ion bolt, a plasma bolt and a point-defence
     // needle are all "a bullet" to the collision code and nothing like each
@@ -726,7 +741,7 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
         // breathing is driven by the round's own spin, so it pulses at a fixed
         // rate rather than flickering with the frame rate.
         const float pulse = 1.0f + 0.16f * sinf(b->spin * 1.7f);
-        const float r = b->radius * z * pulse;
+        const float r = pr * z * pulse;
         hf_blob(ren, sx, sy, r * 2.6f, hf_with_alpha(b->color, 0.22f), hf_with_alpha(b->color, 0.0f), 14);
         hf_blob(ren, sx, sy, r * 1.5f, hf_with_alpha(b->color, 0.45f), hf_with_alpha(b->color, 0.0f), 12);
         hf_blob(ren, sx, sy, r * 0.7f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 8);
@@ -736,18 +751,18 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
         // Ion: a bolt rather than a streak. Three short segments hung off the
         // line of travel and jittered by the round's spin, so it crackles as
         // it goes instead of sliding along like a tracer.
-        const float len = b->radius * z * 3.6f;
+        const float len = pr * z * 3.6f;
         float px = sx, py = sy;
         for (int k = 1; k <= 3; k++) {
           const float f = (float)k / 3.0f;
-          const float j = sinf(b->spin * 2.7f + (float)k * 2.1f) * b->radius * z * 0.85f;
+          const float j = sinf(b->spin * 2.7f + (float)k * 2.1f) * pr * z * 0.85f;
           const float nx = sx - ux * len * f - uy * j;
           const float ny = sy - uy * len * f + ux * j;
           hf_line(ren, px, py, nx, ny, hf_with_alpha(b->color, 0.80f));
           px = nx;
           py = ny;
         }
-        hf_blob(ren, sx, sy, b->radius * z * 0.9f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
+        hf_blob(ren, sx, sy, pr * z * 0.9f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
         break;
       }
       case HF_PROJ_STYLE_CHARGE: {
@@ -756,19 +771,19 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
         // and not a piece of someone's wreckage.
         const float blink = 0.22f + 0.78f * fmaxf(0.0f, sinf(b->spin * 1.1f));
         hf_blend(ren, SDL_BLENDMODE_BLEND);
-        hf_blob(ren, sx, sy, b->radius * z * 0.85f, hf_rgba(58, 54, 50, 240), hf_rgba(30, 28, 26, 0), 7);
+        hf_blob(ren, sx, sy, pr * z * 0.85f, hf_rgba(58, 54, 50, 240), hf_rgba(30, 28, 26, 0), 7);
         hf_blend(ren, SDL_BLENDMODE_ADD);
-        hf_blob(ren, sx, sy, b->radius * z * 0.5f, hf_with_alpha(b->color, 0.30f + 0.70f * blink),
+        hf_blob(ren, sx, sy, pr * z * 0.5f, hf_with_alpha(b->color, 0.30f + 0.70f * blink),
                 hf_with_alpha(b->color, 0.0f), 8);
         break;
       }
       case HF_PROJ_STYLE_NEEDLE:
         hf_line(ren, sx, sy, sx - ux * 11.0f * z, sy - uy * 11.0f * z, hf_with_alpha(b->color, 0.90f));
-        hf_blob(ren, sx, sy, b->radius * z * 1.4f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
+        hf_blob(ren, sx, sy, pr * z * 1.4f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
         break;
       case HF_PROJ_STYLE_DRONE:
         hf_line(ren, sx, sy, sx - ux * 9.0f * z, sy - uy * 9.0f * z, hf_with_alpha(b->color, 0.85f));
-        hf_blob(ren, sx, sy, b->radius * z * 1.8f, hf_with_alpha(b->color, 0.55f), hf_with_alpha(b->color, 0.0f), 8);
+        hf_blob(ren, sx, sy, pr * z * 1.8f, hf_with_alpha(b->color, 0.55f), hf_with_alpha(b->color, 0.0f), 8);
         break;
       case HF_PROJ_STYLE_LANCE: {
         // A lance is a line rather than a dot, and its length comes from its
@@ -777,7 +792,7 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
         const float len = (18.0f + sp * 0.022f) * z;
         hf_line(ren, sx, sy, sx - ux * len, sy - uy * len, hf_with_alpha(b->color, 0.95f));
         hf_line(ren, sx, sy, sx - ux * len * 0.55f, sy - uy * len * 0.55f, HF_WHITE_F);
-        hf_blob(ren, sx, sy, b->radius * z * 1.7f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 8);
+        hf_blob(ren, sx, sy, pr * z * 1.7f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 8);
         break;
       }
       default:
@@ -796,16 +811,16 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
         break;
       }
       case HF_PROJ_SHELL:
-        hf_blob(ren, sx, sy, b->radius * z * 1.5f, hf_with_alpha(b->color, 0.95f), hf_rgba(255, 90, 20, 0), 10);
+        hf_blob(ren, sx, sy, pr * z * 1.5f, hf_with_alpha(b->color, 0.95f), hf_rgba(255, 90, 20, 0), 10);
         break;
       case HF_PROJ_MISSILE: {
         hf_line(ren, sx, sy, sx - ux * 12.0f * z, sy - uy * 12.0f * z, hf_rgba(255, 150, 60, 150));
-        hf_blob(ren, sx, sy, b->radius * z * 1.1f, HF_WHITE_F, hf_rgba(255, 160, 60, 0), 8);
+        hf_blob(ren, sx, sy, pr * z * 1.1f, HF_WHITE_F, hf_rgba(255, 160, 60, 0), 8);
         break;
       }
       default:
         hf_line(ren, sx, sy, sx - b->vx * 0.012f * z, sy - b->vy * 0.012f * z, hf_with_alpha(b->color, 0.95f));
-        hf_blob(ren, sx, sy, b->radius * z, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
+        hf_blob(ren, sx, sy, pr * z, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
         break;
     }
   }

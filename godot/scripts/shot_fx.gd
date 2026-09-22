@@ -90,6 +90,40 @@ static func phase_of(pos: Vector2, aim: float) -> float:
 
 # ── rounds in flight ─────────────────────────────────────────────────────────
 
+# How large a round is drawn, as a fraction of its collision radius.
+#
+# The user's words were "снаряды меньше" — make the rounds smaller — and the
+# measurement says something more specific than that. Counted off a reference
+# frame and off one of ours (`tools/look-at-frame.py`, tables in
+# docs/reference.md §4), a round in flight is 2 to 3 pixels wide and 5 to 6 long
+# in both games: the bright core is already the right size and always was.
+#
+# What is not the right size is what the core is drawn on top of. An autocannon
+# round is a white blob of `radius * 1.1` sitting inside a glow of
+# `radius * 4.0`, which at zoom 1.35 is a 7-pixel head in a 27-pixel halo. The
+# eye reads the halo, so the round reads as a fat pill — and no threshold that
+# finds the core will ever report that, which is why this took a measurement
+# rather than an opinion. Starsector's rounds have almost no halo: they are a
+# bright line with a bright head and the dark is right up against them.
+#
+# Scaling `radius` once, here, is deliberately the whole implementation. Every
+# shape below is expressed as a multiple of `radius`, so one factor shrinks the
+# heads, the halos, the shell bodies and the tracer underlays together and
+# cannot leave one of them out. The two hard-coded lengths below — the needle's
+# 11-unit hairline and the missile's 12-unit exhaust — are *not* multiples of
+# the radius and are *not* scaled, because length is the one dimension the
+# reference has more of than we do, not less.
+#
+# The number itself is not written here. It lives in src/game/projectile.h and
+# arrives through the generated layout, because the C renderer draws the same
+# rounds and two copies of a constant is how the two renderers stop agreeing —
+# which this project has already paid for once.
+#
+# The collision radius in the simulation is untouched: this is the fourth
+# question a round is asked (what it is, what it does, what it looks like, how
+# big it is drawn), and only the last one moves.
+const ROUND_DRAW := L.HF_PROJ_DRAW
+
 # One round. `style` is what the weapon declared itself to be; `kind` is how the
 # collision layer treats it. Style wins, because an ion bolt, a plasma bolt and a
 # point-defence needle are all "a bullet" to the collision code and nothing alike
@@ -100,6 +134,7 @@ static func phase_of(pos: Vector2, aim: float) -> float:
 static func shot(c: CanvasItem, soft: Texture2D, style: int, kind: int, pos: Vector2, prev: Vector2, u: Vector2,
 		sp: float, radius: float, spin: float, col: Color) -> void:
 	var side := u.orthogonal()
+	radius *= ROUND_DRAW
 	match style:
 		HulkfallBattle.PS_BLOOM:
 			# Plasma: a ball of light that swells as it flies, not a streak. The

@@ -117,14 +117,29 @@ extends RefCounted
 
 
 def parse_defines(text):
-    """#define NAME value, skipping anything that is not a plain integer."""
+    """#define NAME value, for plain integers and plain floats.
+
+    Floats were skipped until HF_PROJ_DRAW needed to cross the bridge. It is a
+    drawing constant rather than a layout offset, but it is the same problem —
+    one number that both renderers must agree on — and the answer that already
+    exists here is better than a second copy in a script. The float branch only
+    fires for names the integer branch rejected, so nothing that was emitted
+    before can be emitted differently now, and `make check-layout` is the check
+    on that claim rather than this comment.
+    """
     out = {}
     for m in re.finditer(r"^#define\s+(HF_[A-Z0-9_]+)\s+(.+?)\s*(?://.*)?$", text, re.M):
         name, raw = m.group(1), m.group(2).strip()
         try:
             out[name] = int(raw, 0)
+            continue
         except ValueError:
-            continue  # expressions and string macros are not layout
+            pass
+        # C floats carry an f suffix — 0.45f — which Python will not read.
+        try:
+            out[name] = float(raw.rstrip("fF"))
+        except ValueError:
+            continue  # expressions and string macros are not constants
     return out
 
 
@@ -189,7 +204,7 @@ def main():
             continue
         body.append("\n# %s" % prefix.rstrip("_"))
         for name, val in group:
-            body.append("const %s := %d" % (name, val))
+            body.append("const %s := %s" % (name, val if isinstance(val, int) else repr(float(val))))
 
     # A couple of values GDScript wants that are expressions in C.
     body.append("\n# derived")
