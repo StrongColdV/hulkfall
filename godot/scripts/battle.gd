@@ -345,6 +345,13 @@ var stage_styles := false
 # in hull_node.gd for why that is the only honest way to check a lighting model.
 var flat_hull := false
 
+# Development only: fast-forward the run before handing over the controls, so a
+# late level can be looked at without playing the twenty minutes in front of it.
+# The bot flies the ship while it skips — the run has to survive being skipped —
+# and the first touch of the controls takes it back, which is the same handover
+# that already exists for a player who starts moving.
+var skip_seconds := 0.0
+
 func _parse_args() -> void:
 	var args := OS.get_cmdline_user_args()
 	for i in args.size():
@@ -367,6 +374,8 @@ func _parse_args() -> void:
 			stage_styles = true
 		elif args[i] == "--flat-hull":
 			flat_hull = true
+		elif args[i] == "--skip" and i + 1 < args.size():
+			skip_seconds = float(args[i + 1])
 		elif args[i] == "--no-glow":
 			_glow = false
 		elif args[i] == "--sky-gain" and i + 1 < args.size():
@@ -478,6 +487,15 @@ func _ready() -> void:
 	if not sim.start(seed_value, bot, 1600):
 		push_error("hulkfall: simulation failed to start: %s" % sim.last_error())
 		return
+
+	if skip_seconds > 0.0:
+		# Stepped, not ticked over time: this is the same fixed step the game
+		# runs, so a skipped run is the run it would have been.
+		var steps := int(skip_seconds * 60.0)
+		for _i in steps:
+			sim.step(HF_TICK_DT)
+		print("hulkfall: skipped %.0fs of the run" % skip_seconds)
+
 	running = true
 	# Interactive when someone is actually playing, or when a screenshot asked to
 	# be held on a modal screen. Never otherwise.
