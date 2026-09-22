@@ -52,6 +52,49 @@ static float angle_delta(float a, float b) {
 // morning bug: the ship flies sideways and looks broken.
 static float heading_towards(float dx, float dy) { return atan2f(dx, -dy); }
 
+// What each faction fields, by size.
+//
+// A role is something a fleet does, not something a faction is: the same fleet
+// sends a screen, a line, and guns that fire over it. Which size band takes
+// which part is the faction's character, and that is what this decides.
+//
+// It used to be one role per faction, fixed. Two things were wrong with that.
+// A pirate fighter and a pirate cruiser were the same enemy at different sizes,
+// so a wave read as more of one thing rather than as a force. And HF_AI_BRAWL
+// was implemented in enemy.c and assigned to nobody — it had never once been
+// seen in the game.
+hf_ai_kind hf_enemy_role_for(hf_faction faction, hf_size_class size) {
+  const bool heavy = size >= HF_SIZE_DESTROYER;
+  switch (faction) {
+    case HF_FACTION_PIRATE:
+      // No plan. Everything comes at you; the big one simply takes longer.
+      return heavy ? HF_AI_BRAWL : HF_AI_SEEK;
+    case HF_FACTION_HEGEMONY:
+      // A screen that closes, a line that holds, and guns firing over it.
+      if (size <= HF_SIZE_FIGHTER) return HF_AI_SEEK;
+      return heavy ? HF_AI_KITE : HF_AI_BRAWL;
+    case HF_FACTION_TRI:
+      // Sleek, fast, thin-skinned: nothing stands, and nothing comes close
+      // enough to be hit. The first version of this table orbited its fighters,
+      // and ORBIT spirals inward — measurably a gift to the player, killing 717
+      // where the kiting version killed 139, and the opposite of what a hull
+      // with no armour wants to do.
+      return HF_AI_KITE;
+    case HF_FACTION_LUDD:
+      // Fanatics, and slow with it. They do not stop and they do not manoeuvre.
+      return heavy ? HF_AI_BRAWL : HF_AI_SEEK;
+    case HF_FACTION_SWARM:
+      // A swarm: the small ones come, and the big ones plant themselves and
+      // pound. It orbited, which is an odd thing for a swarm to do.
+      return heavy ? HF_AI_BRAWL : HF_AI_SEEK;
+    case HF_FACTION_REMNANT:
+    default:
+      // Grown over a hull that was built, so it keeps the hull's discipline and
+      // has lost the crew that understood it.
+      return heavy ? HF_AI_BRAWL : HF_AI_ORBIT;
+  }
+}
+
 void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *shots, hf_rng *rng) {
   if (!e->alive) return;
   hf_ship *s = &e->ship;

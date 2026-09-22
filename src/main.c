@@ -260,6 +260,29 @@ static bool pixel_at(SDL_Surface *s, int x, int y, Uint8 *r, Uint8 *g, Uint8 *b,
   return SDL_ReadSurfacePixel(s, x, y, r, g, b, a);
 }
 
+// Every behaviour has to be reachable.
+//
+// HF_AI_BRAWL was implemented in enemy.c and assigned to nobody for as long as
+// the role was one per faction, so it had never once been seen in the game. A
+// behaviour that exists and is dead is worse than one that was never written,
+// because it reads as finished. This is the check that would have said so.
+static void test_enemy_roles(void) {
+  static const char *names[HF_AI_COUNT] = {"seek", "kite", "orbit", "brawl"};
+  int seen[HF_AI_COUNT];
+  memset(seen, 0, sizeof seen);
+  for (int f = 0; f < HF_FACTION_COUNT; f++) {
+    for (int s = 0; s < HF_SIZE_COUNT; s++) {
+      const hf_ai_kind k = hf_enemy_role_for((hf_faction)f, (hf_size_class)s);
+      if (k >= 0 && k < HF_AI_COUNT) seen[k]++;
+    }
+  }
+  for (int k = 0; k < HF_AI_COUNT; k++) {
+    char name[64];
+    snprintf(name, sizeof name, "roles: %s is reachable from some faction and size", names[k]);
+    check(seen[k] > 0, name);
+  }
+}
+
 static void test_args(void) {
   // Several cases below are supposed to fail, and the parser explains itself
   // on stderr. That noise is the feature being tested, not a problem.
@@ -3744,6 +3767,7 @@ static int run_selftest(void) {
   }
 
   test_args();
+  test_enemy_roles();
   test_rng();
   test_world_determinism();
   test_destruction(&g);

@@ -73,4 +73,9 @@ hf_enemy *hf_enemy_claim(hf_enemy_pool *p, float px, float py);
 // just drifts.
 void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *shots, hf_rng *rng);
 
+// What a given faction fields at a given size. A role is something a fleet
+// does rather than something a faction is, so this is a function of both: the
+// same fleet sends a screen, a line, and guns that fire over it.
+hf_ai_kind hf_enemy_role_for(hf_faction faction, hf_size_class size);
+
 #endif // HF_ENEMY_H

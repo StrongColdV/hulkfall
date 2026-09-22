@@ -42,11 +42,14 @@
 
 // ── setup ────────────────────────────────────────────────────────────────────
 
-// Enemy stat lines. Each is a role as much as a stat block: the seeker exists
-// to be run from, the kiter to be chased, the orbiter to be led.
-// Sets the role and the numbers, and touches nothing else. It used to memset
-// the whole enemy first, which silently wiped the hull that hf_battle_spawn_enemy
+// Enemy stat lines. Sets the numbers and nothing else. It used to memset the
+// whole enemy first, which silently wiped the hull that hf_battle_spawn_enemy
 // had just attached — the swarm existed, moved, and was invisible.
+//
+// Standoff is set for every faction rather than only the ones that keep their
+// distance, because the role is now decided by size: a kiter or a brawler from
+// a faction that never used to do either would otherwise hold station at zero
+// and fly straight through the player.
 static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_size_class size, hf_rng *rng) {
   e->design_idx = (uint8_t)design_idx;
   e->spawn_anim = 1.0f;
@@ -54,7 +57,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
   const bool big = size >= HF_SIZE_DESTROYER;
   switch (faction) {
     case HF_FACTION_PIRATE:
-      e->ai = HF_AI_SEEK;
+      e->standoff = big ? 230.0f : 170.0f;
       e->speed = big ? 120.0f : 175.0f;
       e->turn_rate = 2.6f;
       e->fire_rate = big ? 1.5f : 0.0f;
@@ -63,7 +66,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->contact_dps = big ? 42.0f : 30.0f;
       break;
     case HF_FACTION_HEGEMONY:
-      e->ai = HF_AI_SEEK;
+      e->standoff = big ? 300.0f : 210.0f;
       e->speed = big ? 96.0f : 140.0f;
       e->turn_rate = 1.9f;
       e->fire_rate = 1.1f;
@@ -72,17 +75,16 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->contact_dps = 34.0f;
       break;
     case HF_FACTION_TRI:
-      e->ai = HF_AI_KITE;
+      e->standoff = big ? 400.0f : 340.0f;
       e->speed = big ? 190.0f : 285.0f;
       e->turn_rate = 3.4f;
-      e->standoff = 340.0f;
       e->fire_rate = 0.85f;
       e->lead = 0.45f; // sleek and computerised
       e->shot_damage = 11.0f;
       e->contact_dps = 22.0f;
       break;
     case HF_FACTION_LUDD:
-      e->ai = HF_AI_SEEK;
+      e->standoff = big ? 200.0f : 150.0f;
       e->speed = big ? 84.0f : 118.0f;
       e->turn_rate = 1.5f;
       e->fire_rate = 2.1f;
@@ -92,16 +94,16 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       break;
     case HF_FACTION_REMNANT:
     default:
-      e->ai = HF_AI_ORBIT;
+      e->standoff = big ? 280.0f : 240.0f;
       e->speed = big ? 200.0f : 300.0f;
       e->turn_rate = 4.0f;
-      e->standoff = 240.0f;
       e->fire_rate = 1.3f;
       e->lead = 0.35f; // grown, not trained: quick to learn, slow to master
       e->shot_damage = 10.0f;
       e->contact_dps = 28.0f;
       break;
   }
+  e->ai = hf_enemy_role_for(faction, size);
   e->xp = 1.5f + 4.0f * (float)size;
   e->fire_cd = hf_rng_range(rng, 0.2f, 1.4f);
 }
