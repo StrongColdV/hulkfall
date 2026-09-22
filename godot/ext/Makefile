@@ -39,7 +39,7 @@ OUR_SRC  := hf_ext.c hf_bridge.c
 OBJ      := $(patsubst $(HFSRC)/%.c,$(BUILD)/%.o,$(GAME_SRC)) $(patsubst %.c,$(BUILD)/%.o,$(OUR_SRC))
 HDR      := $(wildcard $(HFSRC)/engine/*.h) $(wildcard $(HFSRC)/game/*.h) hf_bridge.h hf_ext_api.h gdextension_interface.h
 
-.PHONY: all check check-layout layout clean
+.PHONY: all check check-layout check-aliases layout clean
 
 all: $(TARGET)
 
@@ -65,8 +65,16 @@ $(BUILD)/%.o: %.c $(HDR)
 # exercised as an ordinary program. That is what makes the port testable
 # without a window, a GPU or an editor — and it is how a mistake gets attributed
 # to the right side of the seam.
-check: check-layout hf_bridge_check
+check: check-layout check-aliases hf_bridge_check
 	./hf_bridge_check
+
+# The layout is generated and then re-exported by battle.gd under shorter names,
+# and nothing checked the second step. A name the scripts use and battle.gd does
+# not declare is not a missing constant: GDScript refuses to parse the whole
+# file, every layer loses its script, and the failure reads as the battle
+# reporting nil for its own nodes on every frame.
+check-aliases:
+	@python3 ../tools/check-aliases.py
 
 hf_bridge_check: hf_bridge_check.c hf_bridge.c $(GAME_SRC) $(HDR)
 	$(CC) $(CPPFLAGS) -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -o $@ hf_bridge_check.c hf_bridge.c \

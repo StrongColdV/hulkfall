@@ -108,6 +108,12 @@ const SH_WORLD_PER_PX := L.HF_SSH_WORLD_PER_PX
 const SH_SHIELD_BREAK := L.HF_SSH_SHIELD_BREAK
 const SH_SHIELD_MAX := L.HF_SSH_SHIELD_MAX
 const SH_FUSE := L.HF_SSH_FUSE
+# How much of its manoeuvring authority a hull still has. Every layout field
+# needs its alias here as well as in the generated file, and forgetting one is
+# not a missing constant — it is a parse error in draw_layer.gd, which fails the
+# script load, which leaves every layer with no script and the battle reporting
+# nil for its own nodes two hundred thousand times in forty-five seconds.
+const SH_MANOEUVRE := L.HF_SSH_MANOEUVRE
 const SI_STRIDE := L.HF_SHIP_INT_STRIDE
 const SI_SPRITE := L.HF_SSI_SPRITE
 const SI_FLAGS := L.HF_SSI_FLAGS
