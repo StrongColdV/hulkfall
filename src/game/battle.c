@@ -9,9 +9,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define HF_PLAYER_ACCEL 900.0f
+// The hull has weight. Accel and drag are lowered together so the top speed is
+// unchanged -- equilibrium is accel/drag, and the clamp below only ever trims
+// it -- while the time to reach that speed doubles, from about a third of a
+// second to about two thirds. A ship that arrives at full speed instantly reads
+// as a cursor; one that takes a moment to gather way and a moment to shed it
+// reads as a ship, and the difference matters most when you are trying to stop
+// beside something rather than through it.
+//
+// The cost is precision, which is why the change is modest: this is a game
+// where the nose tracks the mouse and the hull strafes, and a hull that
+// overruns every correction is worse than one that feels light.
+#define HF_PLAYER_ACCEL 520.0f
 #define HF_PLAYER_MAX_SPEED 260.0f
-#define HF_PLAYER_DRAG 3.2f
+#define HF_PLAYER_DRAG 1.85f
 #define HF_PLAYER_TURN 7.0f
 #define HF_PLAYER_SHIELD 140.0f
 #define HF_PLAYER_ARMOR 160.0f
