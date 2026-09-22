@@ -133,6 +133,19 @@ float hf_run_length(void);
 typedef struct {
   uint64_t seed;
   hf_rng rng;
+  // A second stream, for everything that is drawn rather than decided.
+  //
+  // The two used to be the same generator, and the seam cost more than it
+  // looked: adding a debris chunk, or a lobe to a fireball, asked the shared
+  // stream for numbers and moved every damage roll after it, so a visual change
+  // was a balance change and there was no way to tell "I broke the simulation"
+  // from "I changed the spark count". Measured while writing this: turning on
+  // debris for the player's own hull moved the whole-run snapshot fingerprint.
+  //
+  // Seeded from the same seed with a different constant, so the effects of a
+  // run are as reproducible as the run. Anything that touches damage, hits,
+  // loot, spawn positions or an AI decision keeps using `rng`.
+  hf_rng fx_rng;
   uint64_t tick;
   float time;
 

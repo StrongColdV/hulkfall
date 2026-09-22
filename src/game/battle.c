@@ -127,6 +127,9 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   b->seed = seed;
   b->bot = bot ? bot : "idle";
   hf_rng_seed(&b->rng, seed, 0xba771e);
+  // The cosmetic stream. A different constant, so the two do not walk in step
+  // and a burst of sparks cannot correlate with a burst of damage rolls.
+  hf_rng_seed(&b->fx_rng, seed, 0x5eedf0);
 
   if (meta) {
     hf_meta_bonus_of(meta, &b->bonus);
@@ -646,13 +649,13 @@ static void spill_chunks(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, const h
     // second it comes apart, shed only smoke. That is the one destruction in the
     // game the player is certainly looking at.
     if (worth_a_body) {
-      if (hf_debris_spawn_chunk(&b->debris, ren, &b->fx, ship, ch, dirx, diry, &b->rng)) {
+      if (hf_debris_spawn_chunk(&b->debris, ren, &b->fx, ship, ch, dirx, diry, &b->fx_rng)) {
         b->chunks_detached++;
         hf_snd_play_at(HF_SND_SECTION_TORN, cx, cy, b->player.x, b->player.y);
       }
     } else {
-      hf_fx_smoke(&b->fx, &b->rng, cx, cy, 2 + ch->n_mods / 2, 18.0f, (float)ch->n_mods * 0.5f + 3.0f);
-      hf_fx_sparks(&b->fx, &b->rng, cx, cy, dirx, diry, 6 + ch->n_mods, 120.0f, hf_rgba(255, 190, 130, 220));
+      hf_fx_smoke(&b->fx, &b->fx_rng, cx, cy, 2 + ch->n_mods / 2, 18.0f, (float)ch->n_mods * 0.5f + 3.0f);
+      hf_fx_sparks(&b->fx, &b->fx_rng, cx, cy, dirx, diry, 6 + ch->n_mods, 120.0f, hf_rgba(255, 190, 130, 220));
     }
   }
   if (hit->n_chunks > 0) hf_ship_remove_chunks(ship, ren, hit);
@@ -715,15 +718,15 @@ static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) 
   // disagreement with it.
   const float t = ship->design ? ship->design->length / 180.0f : 0.5f;
   const float blast = is_player ? 180.0f : 18.0f + 172.0f * t * t;
-  hf_fx_blast(&b->fx, &b->rng, ship->x, ship->y, blast, is_player ? 4 : 2);
+  hf_fx_blast(&b->fx, &b->fx_rng, ship->x, ship->y, blast, is_player ? 4 : 2);
   if (living) {
     // A corpse rather than a fireball: a great burst of blood and tissue
     // outward from where the thing was, and a little of it still glowing.
     for (int k = 0; k < 26; k++) {
-      const float a = hf_rng_range(&b->rng, 0.0f, 6.2831853f);
-      hf_fx_blood(&b->fx, &b->rng, ship->x, ship->y, cosf(a), sinf(a), 3, blast * 2.6f, false);
+      const float a = hf_rng_range(&b->fx_rng, 0.0f, 6.2831853f);
+      hf_fx_blood(&b->fx, &b->fx_rng, ship->x, ship->y, cosf(a), sinf(a), 3, blast * 2.6f, false);
     }
-    hf_fx_blood(&b->fx, &b->rng, ship->x, ship->y, 0.0f, -1.0f, 14, blast * 1.4f, true);
+    hf_fx_blood(&b->fx, &b->fx_rng, ship->x, ship->y, 0.0f, -1.0f, 14, blast * 1.4f, true);
   }
   hf_snd_play_at(is_player ? HF_SND_EXPLOSION_BIG : (ship->design->size >= HF_SIZE_CRUISER ? HF_SND_EXPLOSION_BIG
                                                                                           : HF_SND_EXPLOSION_SMALL),
@@ -740,7 +743,7 @@ static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) 
     const float kick = 220.0f / (1.0f + d * 0.02f);
     db->vx += dx / d * kick;
     db->vy += dy / d * kick;
-    db->ang_vel += hf_rng_spread(&b->rng, 3.0f);
+    db->ang_vel += hf_rng_spread(&b->fx_rng, 3.0f);
   }
   b->shake = fmaxf(b->shake, is_player ? 1.0f : 0.55f);
   if (is_player) b->flash = 0.9f;
@@ -782,7 +785,7 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
   // rather than merely losing hit points.
   if (hit.mods_destroyed > 0 && hit.primary_mod >= 0) {
     const float radius = module_blast_radius(hit.primary_kind);
-    hf_fx_mini_blast(&b->fx, &b->rng, hit.primary_x, hit.primary_y, radius, living);
+    hf_fx_mini_blast(&b->fx, &b->fx_rng, hit.primary_x, hit.primary_y, radius, living);
     // A reactor or a fuel bunker going off is not just a bigger puff: it
     // shoves whatever is next to it.
     if (hit.primary_kind == HF_CELL_REACTOR || hit.primary_kind == HF_CELL_FUEL) {
@@ -795,17 +798,17 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
   // up thinking their gun is broken. Pale, fast, thrown *along* the new
   // direction: the round skated off, and the spray says which way.
   if (hit.stopped == HF_STOP_RICOCHET) {
-    hf_fx_sparks(&b->fx, &b->rng, wx, wy, hit.refl_x, hit.refl_y, 18, 300.0f, hf_rgba(198, 230, 255, 245));
-    hf_fx_sparks(&b->fx, &b->rng, wx, wy, -hit.refl_x, -hit.refl_y, 5, 110.0f, hf_rgba(255, 200, 130, 210));
+    hf_fx_sparks(&b->fx, &b->fx_rng, wx, wy, hit.refl_x, hit.refl_y, 18, 300.0f, hf_rgba(198, 230, 255, 245));
+    hf_fx_sparks(&b->fx, &b->fx_rng, wx, wy, -hit.refl_x, -hit.refl_y, 5, 110.0f, hf_rgba(255, 200, 130, 210));
     if (b->tick % 3 == 0) hf_snd_play_at(HF_SND_SHIELD_HIT, wx, wy, b->player.x, b->player.y);
   } else {
     // A round that stops dead in the plate is loud too: the feedback that
     // matters is "that did nothing", not silence.
     if (hit.stopped == HF_STOP_PLATE) {
-      hf_fx_sparks(&b->fx, &b->rng, wx, wy, dirx, diry, 12, 170.0f, hf_rgba(255, 226, 190, 235));
-      hf_fx_sparks(&b->fx, &b->rng, wx, wy, -dirx, -diry, 6, 80.0f, hf_rgba(255, 168, 88, 210));
+      hf_fx_sparks(&b->fx, &b->fx_rng, wx, wy, dirx, diry, 12, 170.0f, hf_rgba(255, 226, 190, 235));
+      hf_fx_sparks(&b->fx, &b->fx_rng, wx, wy, -dirx, -diry, 6, 80.0f, hf_rgba(255, 168, 88, 210));
     }
-    hf_hit_effects(&b->fx, &b->rng, living, ship->shield > 0.0f, hit.mods_destroyed > 0, wx, wy, dirx, diry);
+    hf_hit_effects(&b->fx, &b->fx_rng, living, ship->shield > 0.0f, hit.mods_destroyed > 0, wx, wy, dirx, diry);
     // Rate limited: a beam that damages on every tick would otherwise turn
     // into a solid drone instead of a sound.
     if (b->tick % 3 == 0) {
@@ -822,7 +825,7 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
   // the ship rather than piled on the aim point.
   for (int i = 0; i < hit.n_detonations; i++) {
     const hf_detonation *det = &hit.detonations[i];
-    hf_fx_blast(&b->fx, &b->rng, det->x, det->y, det->r, 3);
+    hf_fx_blast(&b->fx, &b->fx_rng, det->x, det->y, det->r, 3);
     // The blast front is what takes the section with it: it shoves hulls off
     // their line and sweeps incoming fire out of the air.
     hf_battle_raise_shockwave(b, det->x, det->y, det->r * 1.9f, 14.0f, living);
@@ -836,13 +839,13 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
   // the smoke is what tells the player which module is about to stop being a
   // module.
   if (hit.mods_critical > 0 && hit.primary_mod >= 0) {
-    hf_fx_smoke(&b->fx, &b->rng, hit.primary_x, hit.primary_y, 2, 8.0f, ship->design->cell * 0.9f);
+    hf_fx_smoke(&b->fx, &b->fx_rng, hit.primary_x, hit.primary_y, 2, 8.0f, ship->design->cell * 0.9f);
     b->mods_critical += (uint64_t)hit.mods_critical;
   }
 
   if (hit.fuse_lit) {
     hf_snd_play_at(HF_SND_SECTION_TORN, ship->x, ship->y, b->player.x, b->player.y);
-    hf_fx_mini_blast(&b->fx, &b->rng, ship->x, ship->y, ship->design->length * 0.35f, living);
+    hf_fx_mini_blast(&b->fx, &b->fx_rng, ship->x, ship->y, ship->design->length * 0.35f, living);
     b->shake = fmaxf(b->shake, is_player ? 1.0f : 0.45f);
   }
 
@@ -868,11 +871,11 @@ static void tick_ship_damage(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, boo
     // a hazard to be near rather than a target to shoot.
     const bool living = ship->design->material == HF_MAT_FLESH;
     hf_snd_play_at(HF_SND_SECTION_TORN, ship->x, ship->y, b->player.x, b->player.y);
-    hf_fx_mini_blast(&b->fx, &b->rng, ship->x, ship->y, ship->design->length * 0.35f, living);
+    hf_fx_mini_blast(&b->fx, &b->fx_rng, ship->x, ship->y, ship->design->length * 0.35f, living);
     for (int k = 0; k < 10; k++) {
-      const float ox = hf_rng_spread(&b->rng, ship->design->length * 0.4f);
-      const float oy = hf_rng_spread(&b->rng, ship->design->length * 0.4f);
-      hf_fx_smoke(&b->fx, &b->rng, ship->x + ox, ship->y + oy, 1, 16.0f, 5.0f);
+      const float ox = hf_rng_spread(&b->fx_rng, ship->design->length * 0.4f);
+      const float oy = hf_rng_spread(&b->fx_rng, ship->design->length * 0.4f);
+      hf_fx_smoke(&b->fx, &b->fx_rng, ship->x + ox, ship->y + oy, 1, 16.0f, 5.0f);
     }
     b->shake = fmaxf(b->shake, is_player ? 1.0f : 0.45f);
   }
@@ -883,7 +886,7 @@ static void tick_ship_damage(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, boo
 
   for (int i = 0; i < hit.n_detonations; i++) {
     const hf_detonation *det = &hit.detonations[i];
-    hf_fx_blast(&b->fx, &b->rng, det->x, det->y, det->r, 3);
+    hf_fx_blast(&b->fx, &b->fx_rng, det->x, det->y, det->r, 3);
     b->shake = fmaxf(b->shake, 0.5f);
   }
 }
@@ -891,7 +894,7 @@ static void tick_ship_damage(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, boo
 // Everything the blast touches, on top of whatever it hit directly.
 static void apply_blast(hf_battle *b, SDL_Renderer *ren, float x, float y, float radius, float damage,
                         bool against_player) {
-  hf_fx_blast(&b->fx, &b->rng, x, y, radius, 1);
+  hf_fx_blast(&b->fx, &b->fx_rng, x, y, radius, 1);
 
   // Strike craft are caught by a blast like anything else, and only by the side
   // that did not fire it: a mortar bursting in the middle of a dogfight is how
@@ -1922,7 +1925,7 @@ static void reap_enemies(hf_battle *b, SDL_Renderer *ren) {
     if (e->tier == HF_TIER_BOSS) {
       // A boss coming apart is the payoff for the whole phase, and the run's
       // only growth moment: the player's hull goes up a class.
-      hf_fx_blast(&b->fx, &b->rng, e->ship.x, e->ship.y, 90.0f, 5);
+      hf_fx_blast(&b->fx, &b->fx_rng, e->ship.x, e->ship.y, 90.0f, 5);
       b->shake = 1.0f;
       b->flash = 1.0f;
       b->bosses_killed++;
@@ -2077,7 +2080,7 @@ void hf_battle_grow_player(hf_battle *b, SDL_Renderer *ren) {
 
   b->growth_flash = 1.0f;
   b->shake = fmaxf(b->shake, 0.5f);
-  hf_fx_blast(&b->fx, &b->rng, px, py, 46.0f, 2);
+  hf_fx_blast(&b->fx, &b->fx_rng, px, py, 46.0f, 2);
   hf_snd_play(HF_SND_LEVEL_UP);
 }
 
@@ -2254,7 +2257,7 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
     // look like something — but nothing spawns, nothing shoots, and the
     // summary screen eases in over the top.
     if (b->outcome_fade < 1.0f) b->outcome_fade = fminf(1.0f, b->outcome_fade + dt * 0.8f);
-    hf_debris_tick(&b->debris, &b->fx, dt, &b->rng);
+    hf_debris_tick(&b->debris, &b->fx, dt, &b->fx_rng);
     hf_fx_tick(&b->fx, dt);
     if (b->shake > 0.0f) b->shake = fmaxf(0.0f, b->shake - dt * 2.0f);
     if (b->flash > 0.0f) b->flash = fmaxf(0.0f, b->flash - dt * 2.4f);
@@ -2351,7 +2354,7 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
 
   tick_weapons(b, ren, dt);
   steer_projectiles(b, dt);
-  hf_proj_tick(&b->shots, &b->fx, &b->rng, dt);
+  hf_proj_tick(&b->shots, &b->fx, &b->fx_rng, dt);
   resolve_collisions(b, ren);
 
   reap_enemies(b, ren);
@@ -2384,7 +2387,7 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
   }
 
   tick_shockwaves(b, ren, dt);
-  hf_debris_tick(&b->debris, &b->fx, dt, &b->rng);
+  hf_debris_tick(&b->debris, &b->fx, dt, &b->fx_rng);
   hf_fx_tick(&b->fx, dt);
 
   // Camera trails the player, which is most of what makes the ship feel like
@@ -2496,7 +2499,7 @@ int hf_battle_stage_blast(hf_battle *b, float radius, int strength, float age) {
 
   // Just ahead of the ship rather than on top of it, so the fireball is not
   // hidden behind the hull it is meant to be bigger than.
-  hf_fx_blast(&b->fx, &b->rng, b->player.x + 150.0f, b->player.y - 60.0f, radius, strength);
+  hf_fx_blast(&b->fx, &b->fx_rng, b->player.x + 150.0f, b->player.y - 60.0f, radius, strength);
 
   // Stepped at the simulation's own rate rather than in one jump, because drag
   // and growth are applied per tick and a single large dt would not be the same
