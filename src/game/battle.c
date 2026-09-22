@@ -63,7 +63,15 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->fire_rate = big ? 1.5f : 0.0f;
       e->lead = 0.20f; // scavenged guns, no fire control to speak of
       e->shot_damage = 9.0f;
-      e->contact_dps = big ? 42.0f : 30.0f;
+      // Raised when level one stopped mixing in Ludd and Hegemony. Ludd
+      // carries the heaviest contact damage in the game, and taking three of
+      // the five non-living factions out of the level took about a third of
+      // the ramming pressure with them: an idle ship went from dying inside a
+      // minute to surviving past three. The first attempt at this raised the
+      // population instead, which restores the danger to a stationary ship and
+      // triples the kill count for one that moves — more targets, not more
+      // pressure. This is the lever that does not add targets.
+      e->contact_dps = big ? 62.0f : 44.0f;
       break;
     case HF_FACTION_HEGEMONY:
       e->standoff = big ? 300.0f : 210.0f;
@@ -1919,15 +1927,35 @@ static void reap_enemies(hf_battle *b, SDL_Renderer *ren) {
   }
 }
 
-// Picks a design that fits the level and the phase. Level two only fields
-// living ships and level one only fields things with a crew, so a level reads
-// as being about something rather than about a difficulty number.
+bool hf_battle_design_allowed(const hf_level_def *lvl, const hf_ship_design *d) {
+  if (!lvl) return true;
+  bool listed = false;
+  for (int f = 0; f < lvl->n_factions; f++) {
+    if (lvl->factions[f] == (int)d->faction) {
+      listed = true;
+      break;
+    }
+  }
+  if (!listed) return false;
+  // The living divide is a second, separate promise: a level is about grown
+  // things or about crews, and its own list is checked against that by the
+  // self-test rather than here.
+  return hf_faction_is_living(d->faction) == lvl->organic;
+}
+
+// Picks a design that fits the level and the phase.
+//
+// The level table says which factions spawn where, and until now nothing read
+// it: the pool was filtered only by the living/built flag, so levels one and
+// two fielded the same five factions and differed only in how big the hulls
+// were allowed to get. A level called THE SCAVENGERS has to be pirates, and
+// one called THE FAITHFUL has to be the faithful, or the names are decoration.
 static int pick_design(hf_battle *b, int max_size) {
   int candidates[HF_BATTLE_DESIGNS];
   int n = 0;
   for (int i = 0; i < HF_BOSS_DESIGN_BASE; i++) {
     if ((int)b->designs[i].size > max_size) continue;
-    if (hf_faction_is_living(b->designs[i].faction) != b->organic_level) continue;
+    if (!hf_battle_design_allowed(b->level_def, &b->designs[i])) continue;
     candidates[n++] = i;
   }
   if (n == 0) {

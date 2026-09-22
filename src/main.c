@@ -266,6 +266,48 @@ static bool pixel_at(SDL_Surface *s, int x, int y, Uint8 *r, Uint8 *g, Uint8 *b,
 // the role was one per faction, so it had never once been seen in the game. A
 // behaviour that exists and is dead is worse than one that was never written,
 // because it reads as finished. This is the check that would have said so.
+// A level has to be able to field what it promises.
+//
+// The roster is fifteen designs — three sizes each for the first five factions
+// — because the generation loop stops at HF_BOSS_DESIGN_BASE. The sixth
+// faction is the swarm, and it is the only living one, so a level that asks
+// for living ships finds an empty candidate list and falls back to spawning
+// whatever fits by size. That fallback is deliberate and it is also silent:
+// the alien level would field human hulls and nothing would say so.
+static void test_level_rosters(hf_gfx *g) {
+  for (int li = 0; li < HF_LEVELS_N; li++) {
+    const hf_level_def *lvl = &HF_LEVELS[li];
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
+      check(false, "rosters: a battle starts for the roster check");
+      return;
+    }
+    bool able = true;
+    int worst_phase = -1;
+    for (int i = 0; i < lvl->n_phases; i++) {
+      int n = 0;
+      for (int k = 0; k < HF_BOSS_DESIGN_BASE; k++) {
+        if ((int)b.designs[k].size > lvl->phases[i].max_size) continue;
+        if (!hf_battle_design_allowed(lvl, &b.designs[k])) continue;
+        n++;
+      }
+      if (n == 0) {
+        able = false;
+        worst_phase = i;
+      }
+    }
+    hf_battle_free(&b, g->ren);
+    char name[128];
+    if (able) {
+      snprintf(name, sizeof name, "rosters: level %d can field what every phase asks for", li + 1);
+      check(true, name);
+    } else {
+      snprintf(name, sizeof name, "rosters: level %d has nothing to spawn in phase %d", li + 1, worst_phase);
+      check(false, name);
+    }
+  }
+}
+
 static void test_enemy_roles(void) {
   static const char *names[HF_AI_COUNT] = {"seek", "kite", "orbit", "brawl"};
   int seen[HF_AI_COUNT];
@@ -3774,6 +3816,7 @@ static int run_selftest(void) {
 
   test_args();
   test_enemy_roles();
+  test_level_rosters(&g);
   test_rng();
   test_world_determinism();
   test_destruction(&g);

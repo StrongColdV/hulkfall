@@ -41,11 +41,27 @@
 #define HF_BATTLE_DESIGNS 32
 // The rolled hulls stop here; the boss hulls are generated at this fixed base
 // so that boss N always maps to design HF_BOSS_DESIGN_BASE + N.
-#define HF_BOSS_DESIGN_BASE 15
+//
+// Three sizes for each of the six factions, and it has to be all six: the
+// spawner filters this pool by whether a hull is living, and the swarm is the
+// only living faction. At 15 — five factions' worth — the alien level found an
+// empty candidate list and fell back to spawning whatever fitted by size, so
+// level three fielded human hulls. The self-test now asks every level whether
+// it can field what each of its phases asks for, which is the question that
+// was never being asked.
+//
+// The budget still fits: 18 rolled, 4 boss, 9 named is 31 of the 32 slots.
+#define HF_BOSS_DESIGN_BASE 18
 // And the named hulls at this one, so that named hull N is always
 // HF_NAMED_DESIGN_BASE + N. Nothing picks them by index for ordinary spawns:
 // `pick_design` never looks past HF_BOSS_DESIGN_BASE.
 #define HF_NAMED_DESIGN_BASE (HF_BOSS_DESIGN_BASE + 4)
+// Whether a rolled design may appear in a level at all: it has to be one of
+// the level's factions, and it has to be on the right side of the living
+// divide. The spawner and the roster test both ask this, so the rule cannot
+// drift between what the game does and what the test believes.
+bool hf_battle_design_allowed(const hf_level_def *lvl, const hf_ship_design *d);
+
 #define HF_ENEMY_HASH_BUCKETS 2048
 #define HF_SPATIAL_CELL 160.0f
 
