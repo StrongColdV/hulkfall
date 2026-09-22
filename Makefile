@@ -43,7 +43,7 @@ else
 endif
 CFLAGS += $(PKG_CFLAGS)
 
-.PHONY: all run shot test bench clean shots
+.PHONY: all run shot test bench clean shots hulls check-hulls
 
 all: $(TARGET)
 
@@ -64,6 +64,26 @@ shot: $(TARGET)
 	./$(TARGET) --shot shots/dev.png --sim $(SIM) --seed $(SEED)
 	@magick shots/dev.png shots/dev.png 2>/dev/null || true
 	@ls -la shots/dev.png
+
+# The hulls traced from drawings. `make hulls` rewrites the generated include,
+# `make check-hulls` fails the build when it is stale — the same pair, for the
+# same reason, as the snapshot layout in godot/ext.
+HULLDIR := assets/hulls
+HULLINC := src/game/hull_art_data.inc src/game/hull_art_rows.inc
+HULLSRC := $(wildcard $(HULLDIR)/*.png) $(wildcard $(HULLDIR)/*.txt)
+
+hulls:
+	@python3 tools/trace-hull.py $(HULLDIR)
+
+check-hulls:
+	@python3 tools/trace-hull.py $(HULLDIR) --check
+
+# ship.c includes the generated file, so a redraw has to rebuild it.
+src/game/ship.o: $(HULLINC)
+godot/ext/build/game/ship.o: $(HULLINC)
+
+$(HULLINC): $(HULLSRC)
+	@python3 tools/trace-hull.py $(HULLDIR)
 
 test: $(TARGET)
 	./$(TARGET) --selftest

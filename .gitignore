@@ -58,3 +58,7 @@ __pycache__/
 
 # `make check` dumps a sprite next to wherever it was run from.
 /bridge-sprite.png
+
+# Redrawn hull previews: written next to the drawings by trace-hull.py --preview
+# and regenerated in a second.
+assets/hulls/*_trace.png

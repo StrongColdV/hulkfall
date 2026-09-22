@@ -1,0 +1,8 @@
+faction = hegemony
+class = cruiser
+archetype = tower
+mark = battery
+guns = 7
+engines = 3
+plating = 2
+hp_total = 9000
