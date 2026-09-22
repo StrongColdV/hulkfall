@@ -25,12 +25,19 @@ extends Node2D
 
 const SHIELD := preload("res://scripts/shield_fx.gd")
 
-enum Layer { BEHIND, SHIPS, FRONT }
+enum Layer { BEHIND, DEBRIS, SHIPS, FRONT }
 
 @export var layer: Layer = Layer.SHIPS
 
 var battle: HulkfallBattle
 var soft: Texture2D # a radial falloff, for every glowing round thing
+
+# What the hulls are lit by, in world space, refilled by gather_lights(). Held
+# here rather than in the lighting code because building the list means reading
+# the snapshot's sections, and the offsets for those live in this file.
+var light_pos := PackedVector2Array()
+var light_col := PackedVector3Array()
+var light_radius := PackedFloat32Array()
 
 func _ready() -> void:
 	# battle is normally assigned by the node that creates this layer; the
@@ -60,6 +67,7 @@ func _draw() -> void:
 		return
 	match layer:
 		Layer.BEHIND: _draw_behind()
+		Layer.DEBRIS: _draw_debris()
 		Layer.SHIPS: _draw_ships()
 		Layer.FRONT: _draw_front()
 
@@ -98,6 +106,96 @@ func _strike_at(f: PackedFloat32Array) -> int:
 func _loot_at(f: PackedFloat32Array) -> int:
 	return _shotfx_at(f) + int(f[HulkfallBattle.H_N_SHOTFX]) * HulkfallBattle.SH_SHOTFX + \
 			int(f[HulkfallBattle.H_N_DRONES]) * HulkfallBattle.SH_DRONE
+
+# ── what lights the hulls ────────────────────────────────────────────────────
+
+# The hull shader takes a fixed number of lights. A busy frame has more flashes
+# than that, so the list is cut to the brightest: what gets dropped is what was
+# already lost in something brighter.
+const LIGHT_MAX := 12
+
+# Gathers every source of light on the field, in world space.
+#
+# These are read from the same sections, with the same offsets, that this file
+# already draws its glow from. That is the point: a light worked out from its own
+# copy of the section arithmetic is a light that will one day sit somewhere the
+# flash is not, and this project has already paid for that mistake twice.
+#
+# An engine plume is included per hull, so ships light each other as they pass.
+# It hangs off the stern at the same place _draw_behind puts the plume.
+func gather_lights() -> int:
+	var f: PackedFloat32Array = battle.floats
+	var i: PackedInt32Array = battle.ints
+	var cand := [] # [energy, position, colour, radius]
+
+	var n_flash := int(f[HulkfallBattle.H_N_FLASH])
+	var flash_at := _flash_at(f)
+	for k in n_flash:
+		var b := flash_at + k * HulkfallBattle.SH_MUZZLE
+		var age := f[b + HulkfallBattle.SM_T]
+		if age <= 0.01:
+			continue
+		var cal := f[b + HulkfallBattle.SM_SIZE]
+		# A gun going off is the brightest thing on the field, and the radius it
+		# throws is a few times the bore rather than a fixed size, so a capital
+		# ship's broadside lights more of the fight than a fighter's pea-shooter.
+		cand.append([age * cal * 3.0,
+				Vector2(f[b + HulkfallBattle.SM_X], f[b + HulkfallBattle.SM_Y]),
+				Vector3(f[b + HulkfallBattle.SM_R], f[b + HulkfallBattle.SM_G], f[b + HulkfallBattle.SM_B]),
+				cal * 11.0 + 55.0])
+
+	var n_fx := int(f[HulkfallBattle.H_N_FX])
+	var fx_at := _fx_at(f)
+	for p in n_fx:
+		var b := fx_at + p * HulkfallBattle.SH_FX
+		var kind := i[battle.i_fx + p * HulkfallBattle.SFI_STRIDE]
+		# Smoke and blood do not glow; a burning hull does.
+		if kind == HulkfallBattle.FX_SMOKE or kind == HulkfallBattle.FX_BLOOD:
+			continue
+		var life := f[b + HulkfallBattle.SF_LIFE]
+		if life <= 0.01:
+			continue
+		var size := f[b + HulkfallBattle.SF_SIZE]
+		cand.append([life * size * 0.5,
+				Vector2(f[b + HulkfallBattle.SF_X], f[b + HulkfallBattle.SF_Y]),
+				Vector3(f[b + HulkfallBattle.SF_R], f[b + HulkfallBattle.SF_G], f[b + HulkfallBattle.SF_B]),
+				size * 5.0 + 45.0])
+
+	var n_ships := int(f[HulkfallBattle.H_N_SHIPS])
+	var ships_at := _ships_at()
+	for s in n_ships:
+		var b := ships_at + s * HulkfallBattle.SH_SHIP
+		var vx := f[b + HulkfallBattle.SH_VX]
+		var vy := f[b + HulkfallBattle.SH_VY]
+		var push := clampf(sqrt(vx * vx + vy * vy) / 240.0, 0.16, 1.0)
+		if push <= 0.2:
+			continue
+		var rot := deg_to_rad(f[b + HulkfallBattle.SH_ROT])
+		var length := f[b + HulkfallBattle.SH_LENGTH]
+		cand.append([push * length * 0.02,
+				Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y]) + \
+						Vector2(0.0, length * 0.46).rotated(rot),
+				Vector3(1.0, 0.62, 0.22),
+				length * 0.55 + 40.0])
+
+	cand.sort_custom(func(a, b): return a[0] > b[0])
+
+	var n := mini(cand.size(), LIGHT_MAX)
+	# The arrays are padded to the shader's declared length: Godot rejects a
+	# uniform array whose size does not match what the shader declares.
+	light_pos.resize(LIGHT_MAX)
+	light_col.resize(LIGHT_MAX)
+	light_radius.resize(LIGHT_MAX)
+	for k in LIGHT_MAX:
+		if k < n:
+			light_pos[k] = cand[k][1]
+			light_col[k] = cand[k][2]
+			light_radius[k] = cand[k][3]
+		else:
+			light_pos[k] = Vector2.ZERO
+			light_col[k] = Vector3.ZERO
+			light_radius[k] = 0.0
+	return n
 
 # ── behind: engine plumes and blast fronts ───────────────────────────────────
 
@@ -148,14 +246,15 @@ func _draw_behind() -> void:
 				Color(1.0, 0.94, 0.80, 0.32 + 0.30 * push))
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-# ── ships: hulls, wreckage, and matter ───────────────────────────────────────
+# ── wreckage ─────────────────────────────────────────────────────────────────
 
-func _draw_ships() -> void:
+# On its own layer, under the living hulls. Wreckage is deliberately not lit: it
+# is what the fight has already been through, and part of why it reads as
+# wreckage is that it has gone dark.
+func _draw_debris() -> void:
 	var f: PackedFloat32Array = battle.floats
 	var i: PackedInt32Array = battle.ints
 
-	# Wreckage goes under the living ships: it is what the fight has already been
-	# through, and a chunk of hull drifting over an intact one looks wrong.
 	var n_debris := int(f[HulkfallBattle.H_N_DEBRIS])
 	var debris_at := _debris_at(f)
 	for d in n_debris:
@@ -170,38 +269,37 @@ func _draw_ships() -> void:
 		battle.draw_ship(self, tex, Vector2(f[b + HulkfallBattle.SD_X], f[b + HulkfallBattle.SD_Y]),
 				f[b + HulkfallBattle.SD_ROT], f[b + HulkfallBattle.SD_SCALE], tint)
 
+# ── small craft, matter, and the boss bar ────────────────────────────────────
+
+# Living hulls are not drawn here any more. Each is its own lit node — see
+# hull_field.gd — because a material belongs to a canvas item, not to a draw
+# call, so a shared layer can carry only one shader and that shader could not
+# tell one hull's position from another's.
+#
+# What is left is everything about a ship that should not be lit: strike craft,
+# which are drawn shapes rather than sprites and would only smear under a normal
+# derived from luminance, the smoke and blood that occlude, and the boss bar,
+# which is a readout about the world rather than part of it.
+func _draw_ships() -> void:
+	var f: PackedFloat32Array = battle.floats
+	var i: PackedInt32Array = battle.ints
+
+	# A boss gets a health bar over it: the one fight in a level that is a fight
+	# rather than a wave, and the player needs to see it ending.
 	var n_ships := int(f[HulkfallBattle.H_N_SHIPS])
 	var ships_at := _ships_at()
 	for s in n_ships:
 		var b := ships_at + s * HulkfallBattle.SH_SHIP
 		var base := battle.i_ships + s * HulkfallBattle.SI_STRIDE
-		var tex: Texture2D = battle.textures.get(i[base + HulkfallBattle.SI_SPRITE])
-		if tex == null:
+		if not (i[base + HulkfallBattle.SI_FLAGS] & HulkfallBattle.SHIPF_BOSS):
 			continue
-
-		# A ship arriving fades up from nothing; the simulation scales the hull
-		# from the same counter, so the fade matches the growth.
-		var spawn := f[b + HulkfallBattle.SH_SPAWN]
-		var tint := Color(1.0, 1.0, 1.0, 0.25 + 0.75 * (1.0 - spawn))
-		var burn := f[b + HulkfallBattle.SH_BURN]
-		if burn > 0.0:
-			# A burning hull is not just darker; it is warmer, and its edges go
-			# sooty first.
-			tint = Color(1.0, 1.0 - 0.25 * burn, 1.0 - 0.45 * burn, tint.a)
-
-		var pos := Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y])
-		battle.draw_ship(self, tex, pos, f[b + HulkfallBattle.SH_ROT],
-				f[b + HulkfallBattle.SH_WORLD_PER_PX], tint)
-
-		# A boss gets a health bar over it: the one fight in a level that is a
-		# fight rather than a wave, and the player needs to see it ending.
-		if i[base + HulkfallBattle.SI_FLAGS] & HulkfallBattle.SHIPF_BOSS:
-			var length := f[b + HulkfallBattle.SH_LENGTH]
-			var bar_w := length * 0.9
-			var bar := Rect2(pos.x - bar_w * 0.5, pos.y - length * 0.85, bar_w, maxf(3.0, length * 0.055))
-			draw_rect(bar, Color(0.05, 0.05, 0.07, 0.75), true)
-			draw_rect(Rect2(bar.position, Vector2(bar.size.x * f[b + HulkfallBattle.SH_HULL_FRAC], bar.size.y)),
-					Color(0.92, 0.28, 0.24, 0.95), true)
+		var length := f[b + HulkfallBattle.SH_LENGTH]
+		var bar_w := length * 0.9
+		var bar := Rect2(f[b + HulkfallBattle.SH_X] - bar_w * 0.5,
+				f[b + HulkfallBattle.SH_Y] - length * 0.85, bar_w, maxf(3.0, length * 0.055))
+		draw_rect(bar, Color(0.05, 0.05, 0.07, 0.75), true)
+		draw_rect(Rect2(bar.position, Vector2(bar.size.x * f[b + HulkfallBattle.SH_HULL_FRAC], bar.size.y)),
+				Color(0.92, 0.28, 0.24, 0.95), true)
 
 	# Matter particles are drawn over the hulls here rather than in the additive
 	# pass, because smoke occludes and blood stains.

@@ -55,8 +55,12 @@ while :; do
     printf 'hulkfall: rendering: %s\n' "$args"
 
     start=$(date +%s)
+    # Bounded. A render that hangs must not hold the queue for ever, and one did:
+    # a script that failed to parse left the game sitting on an empty window with
+    # nothing to quit it, so there was no exit to wait for. The queue waited
+    # anyway, and every request behind it waited with it.
     # shellcheck disable=SC2086
-    ( cd "$ROOT" && ./godot/run.sh --gpu $args ) > "$Q/log" 2>&1
+    ( cd "$ROOT" && timeout "${HF_RENDER_TIMEOUT:-300}" ./godot/run.sh --gpu $args ) > "$Q/log" 2>&1
     status=$?
     end=$(date +%s)
 
@@ -70,7 +74,10 @@ while :; do
     # file and must never read a half-written log.
     : > "$Q/done"
 
-    if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 124 ]; then
+      printf 'hulkfall: render TIMED OUT after %ss and was killed; see %s/log\n' \
+        "${HF_RENDER_TIMEOUT:-300}" "$Q"
+    elif [ "$status" -ne 0 ]; then
       printf 'hulkfall: render FAILED (status %d); see %s/log\n' "$status" "$Q"
     else
       printf 'hulkfall: rendered in %ds\n' "$((end - start))"

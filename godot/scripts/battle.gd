@@ -265,6 +265,8 @@ const SR_POWER := L.HF_SR_POWER
 # and every node is created with the properties it needs already set.
 var world: Node2D
 var glow_behind: Node2D
+var debris_layer: Node2D
+var hull_field: Node2D
 var ships_layer: Node2D
 var glow_front: Node2D
 var camera: Camera2D
@@ -328,6 +330,11 @@ var pose_name := ""
 # only ever visible a few at a time, in whatever a run happens to be doing.
 var stage_styles := false
 
+# Development only: render the hulls with the lighting switched off, so the same
+# frame can be rendered lit and flat and the difference measured. See set_flat()
+# in hull_node.gd for why that is the only honest way to check a lighting model.
+var flat_hull := false
+
 func _parse_args() -> void:
 	var args := OS.get_cmdline_user_args()
 	for i in args.size():
@@ -348,6 +355,8 @@ func _parse_args() -> void:
 			zoom_gain = float(args[i + 1])
 		elif args[i] == "--styles":
 			stage_styles = true
+		elif args[i] == "--flat-hull":
+			flat_hull = true
 		elif args[i] == "--no-glow":
 			_glow = false
 		elif args[i] == "--sky-gain" and i + 1 < args.size():
@@ -786,9 +795,21 @@ func _build_scene() -> void:
 	add_child(world)
 
 	glow_behind = _make_layer("GlowBehind", 0, true)
-	ships_layer = _make_layer("Ships", 1, false)
-	glow_front = _make_layer("GlowFront", 2, true)
+	debris_layer = _make_layer("Debris", 1, false)
+	# The hulls are their own node rather than a layer, because each one carries a
+	# material and the lighting needs a material per hull.
+	hull_field = Node2D.new()
+	hull_field.name = "Hulls"
+	hull_field.set_script(load("res://scripts/hull_field.gd"))
+	hull_field.battle = self
+	world.add_child(hull_field)
+	if flat_hull:
+		hull_field.set_flat(true)
+	ships_layer = _make_layer("Ships", 2, false)
+	glow_front = _make_layer("GlowFront", 3, true)
 	glow_behind.visible = not _hide_behind
+	debris_layer.visible = not _hide_ships
+	hull_field.visible = not _hide_ships
 	ships_layer.visible = not _hide_ships
 	glow_front.visible = not _hide_front
 
@@ -911,9 +932,11 @@ func _process(delta: float) -> void:
 	i_loot = i_shotfx + n_shotfx * SXI_STRIDE
 
 	_sync_sprites()
+	_sync_hulls()
 	_update_camera()
 	_update_sky()
 
+	debris_layer.queue_redraw()
 	ships_layer.queue_redraw()
 	glow_behind.queue_redraw()
 	glow_front.queue_redraw()
@@ -984,6 +1007,8 @@ func _maybe_save_shot() -> void:
 		print("hulkfall: staged %d weapon looks" % placed)
 		sim.snapshot(floats, ints, int(caps[0]), int(caps[1]))
 		_sync_sprites()
+		_sync_hulls()
+		debris_layer.queue_redraw()
 		ships_layer.queue_redraw()
 		glow_behind.queue_redraw()
 		glow_front.queue_redraw()
@@ -1002,6 +1027,16 @@ func _maybe_save_shot() -> void:
 # Walking the sprite table and re-uploading whatever moved. Only handles a ship
 # is actually wearing are touched, so this is a handful of comparisons per frame
 # and a texture upload only when something was shot.
+# Hands the hulls their light for this frame. The list is built by the draw layer
+# because that is where the section offsets live; this only passes it on.
+func _sync_hulls() -> void:
+	if hull_field == null:
+		return
+	# Typed explicitly: the layer is held as a plain Node2D, so the call's return
+	# type is not known here and `:=` cannot infer it.
+	var n: int = ships_layer.gather_lights()
+	hull_field.sync(ships_layer.light_pos, ships_layer.light_col, ships_layer.light_radius, n)
+
 func _sync_sprites() -> void:
 	var n_ships := int(floats[H_N_SHIPS])
 	for s in n_ships:

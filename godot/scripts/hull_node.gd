@@ -1,0 +1,75 @@
+extends Node2D
+
+# One living hull on screen, lit.
+#
+# A node per hull rather than a draw command inside a shared layer, because a
+# material belongs to the canvas item and not to a draw call: a shared layer can
+# carry only one shader, and that shader would have no way to tell which hull it
+# was currently shading. Its own node gives each hull its own material, and with
+# it a light list already turned into the hull's own frame.
+#
+# The hull itself is still the sprite C bakes. Nothing about the simulation
+# changes here; this only decides what the sprite is lit by.
+
+# Fixed in world space, so the whole battlefield is lit from one direction and a
+# hull that turns visibly turns through the light.
+const SUN_DIR := Vector2(-0.55, -0.83)
+
+var mat: ShaderMaterial
+var tex: Texture2D
+var span := Vector2.ZERO
+
+func _init() -> void:
+	mat = ShaderMaterial.new()
+	mat.shader = load("res://shaders/hull.gdshader")
+	material = mat
+
+# Development only, reached through --flat-hull. Switches every lighting term off
+# and puts the hull back to exactly what the sprite says, so the same frame can
+# be rendered lit and flat and the difference measured. There is no honest way to
+# claim a lighting model works from one picture of it. An argument rather than an
+# environment variable because the render queue starts Godot itself, so it
+# inherits the queue's environment and not the caller's.
+func set_flat(on: bool) -> void:
+	mat.set_shader_parameter("u_flat", on)
+
+func place(t: Texture2D, world_per_px: float, at: Vector2, rot_deg: float) -> void:
+	position = at
+	rotation = deg_to_rad(rot_deg)
+	# The sun is fixed in the world, so in the hull's own frame it appears to
+	# turn the other way.
+	mat.set_shader_parameter("u_sun_dir", SUN_DIR.rotated(-rotation))
+	# Rebuilding the command list is only needed when the picture itself changes.
+	# A hull that merely moved keeps the list it has: Godot re-renders a canvas
+	# item every frame from the list it recorded, so the transform and the
+	# uniforms below are read fresh without a redraw.
+	var grown := Vector2(t.get_width(), t.get_height()) * world_per_px
+	if t != tex or not grown.is_equal_approx(span):
+		tex = t
+		span = grown
+		queue_redraw()
+
+func shade(tint: Color) -> void:
+	mat.set_shader_parameter("u_modulate", tint)
+
+# Lights arrive in world space and are turned into this hull's frame here. The
+# shader compares them against VERTEX, which is local to the sprite, so this is
+# the frame they have to be in.
+func light_with(pos: PackedVector2Array, col: PackedVector3Array, radius: PackedFloat32Array, n: int) -> void:
+	var local := PackedVector2Array()
+	local.resize(pos.size())
+	if is_inside_tree():
+		for k in pos.size():
+			local[k] = to_local(pos[k])
+	else:
+		for k in pos.size():
+			local[k] = (pos[k] - position).rotated(-rotation)
+	mat.set_shader_parameter("u_light_pos", local)
+	mat.set_shader_parameter("u_light_col", col)
+	mat.set_shader_parameter("u_light_radius", radius)
+	mat.set_shader_parameter("u_light_n", n)
+
+func _draw() -> void:
+	if tex == null:
+		return
+	draw_texture_rect(tex, Rect2(-span * 0.5, span), false, Color.WHITE)

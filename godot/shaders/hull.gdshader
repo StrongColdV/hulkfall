@@ -1,0 +1,145 @@
+shader_type canvas_item;
+
+// Lighting for a hull sprite.
+//
+// The ships are pixel art baked in C, so there is no normal map to sample and no
+// mesh to light. This shader rebuilds a surface normal from the sprite itself:
+// the luminance of a texel is treated as its height, and the slope between it
+// and its neighbours becomes the normal. Bright plating catches the light, dark
+// recesses fall away, and because alpha is folded into the height the silhouette
+// gets a bevel, so a hull reads as a solid object rather than a decal.
+//
+// That is an approximation and it is worth being honest about what it is not: it
+// cannot know the shape the artist meant, only the shape the pixels imply. What
+// it does buy is that the light responds to the ship's own detail, which is the
+// difference between a lit hull and a brightness slider.
+//
+// Lighting is computed here rather than through Godot's Light2D nodes because
+// every hull is drawn imperatively inside a shared CanvasItem, where a Light2D
+// has no per-pixel normal to work with. Doing the arithmetic in the shader also
+// keeps the result a pure function of the snapshot: no TIME is read anywhere, so
+// the same seed still produces the same PNG.
+
+// A sun, fixed in world space, so the whole battlefield is lit from one
+// direction and a turning hull visibly turns through the light.
+uniform vec2 u_sun_dir = vec2(-0.55, -0.83);
+uniform vec3 u_sun_col : source_color = vec3(1.0, 0.95, 0.86);
+uniform float u_sun_energy : hint_range(0.0, 2.0) = 0.70;
+
+// Ambient is nearly white and close to one, because the sprites are already
+// shaded when C bakes them: they arrive looking like lit metal. So the lighting
+// here is a highlight layer added over that, not a darkness multiplied into it.
+// The first version of this had a dim blue ambient and it made every hull harder
+// to read than the flat sprite — measurably so, and in the wrong direction. What
+// is left is a floor of about three quarters brightness, so a hull is never
+// darker than legible, with the sun and the explosions adding on top of it.
+uniform vec3 u_ambient : source_color = vec3(1.0, 1.0, 1.0);
+uniform float u_ambient_energy : hint_range(0.0, 2.0) = 0.75;
+
+// The colour the hull reflects when it is edge-on. This is the "reflection": a
+// cheap environment term, sampled by the reflected view vector, that makes
+// plating pick up a cold sheen from the sky instead of only a white highlight.
+uniform vec3 u_env_low : source_color = vec3(0.10, 0.13, 0.22);
+uniform vec3 u_env_high : source_color = vec3(0.42, 0.52, 0.72);
+uniform float u_env_energy : hint_range(0.0, 2.0) = 0.25;
+
+// Strong on purpose. A normal read out of a sprite's luminance barely leans away
+// from the screen — the slope between neighbouring pixels is small — so at a
+// gentle strength the dot product stays near the light's own z and the hull
+// comes out evenly lit whatever direction it is facing. Exaggerating the slope
+// is what turns the relief into a direction the light can catch.
+uniform float u_normal_strength : hint_range(0.0, 16.0) = 6.0;
+uniform float u_spec_power : hint_range(1.0, 128.0) = 22.0;
+uniform float u_spec_energy : hint_range(0.0, 4.0) = 1.0;
+
+// Development only, reached from --flat-hull. Skips everything below and draws
+// the sprite as it is, so the same frame can be rendered lit and flat and the
+// difference measured rather than asserted. It lives in the shader rather than
+// in the caller so that the constants above have exactly one home: a GDScript
+// copy of them would be a second set of numbers to keep in step, which is the
+// mistake this project has already paid for more than once.
+uniform bool u_flat = false;
+
+// Point lights, in this hull's local space. The ship carries its own material,
+// so each hull gets these already rotated into its frame by the caller.
+const int MAX_LIGHTS = 12;
+uniform int u_light_n = 0;
+uniform vec2 u_light_pos[MAX_LIGHTS];
+uniform vec3 u_light_col[MAX_LIGHTS];
+uniform float u_light_radius[MAX_LIGHTS];
+
+// Multiplied into the drawn tint so the burning/arriving fades still apply.
+uniform vec4 u_modulate : source_color = vec4(1.0, 1.0, 1.0, 1.0);
+
+// Height of a surface point from the texel under it: luminance weighted by
+// coverage, so outside the hull there is no surface and the silhouette edge
+// falls to zero and bevels.
+//
+// The texel is passed in rather than sampled here because TEXTURE is a built-in
+// that only exists inside fragment(); a helper that reaches for it does not
+// compile.
+float height_of(vec4 t) {
+	return dot(t.rgb, vec3(0.299, 0.587, 0.114)) * t.a;
+}
+
+void fragment() {
+	vec4 tex = texture(TEXTURE, UV);
+	vec4 out_col = tex * u_modulate;
+
+	// Nothing to light where there is no hull, and nothing to light it with when
+	// the flat switch is on.
+	if (out_col.a <= 0.003 || u_flat) {
+		COLOR = out_col;
+	} else {
+		vec2 texel = TEXTURE_PIXEL_SIZE;
+		float h_l = height_of(texture(TEXTURE, UV - vec2(texel.x, 0.0)));
+		float h_r = height_of(texture(TEXTURE, UV + vec2(texel.x, 0.0)));
+		float h_u = height_of(texture(TEXTURE, UV - vec2(0.0, texel.y)));
+		float h_d = height_of(texture(TEXTURE, UV + vec2(0.0, texel.y)));
+
+		// Slope to a normal. +Y is down in canvas space, hence the sign on the
+		// vertical term: without it the light comes from the wrong side.
+		vec3 n = normalize(vec3((h_l - h_r) * u_normal_strength,
+				(h_u - h_d) * u_normal_strength, 1.0));
+
+		vec3 lit = u_ambient * u_ambient_energy * out_col.rgb;
+
+		vec3 sun = normalize(vec3(u_sun_dir, 0.62));
+		lit += u_sun_col * u_sun_energy * max(dot(n, sun), 0.0) * out_col.rgb;
+
+		// The view vector is straight out of the screen: this is a 2D scene and
+		// there is no perspective to speak of.
+		vec3 view = vec3(0.0, 0.0, 1.0);
+		vec3 spec = u_sun_col * u_sun_energy
+				* pow(max(dot(n, normalize(sun + view)), 0.0), u_spec_power);
+
+		for (int i = 0; i < MAX_LIGHTS; i++) {
+			if (i >= u_light_n) {
+				break;
+			}
+			vec2 d = u_light_pos[i] - VERTEX;
+			float dist = length(d);
+			float radius = max(u_light_radius[i], 0.001);
+			if (dist >= radius) {
+				continue;
+			}
+			// Squared falloff, and raised off the surface so a light that is
+			// level with the hull still grazes it instead of going dark.
+			float att = 1.0 - dist / radius;
+			att *= att;
+			vec3 l = normalize(vec3(d, 0.55));
+			lit += u_light_col[i] * att * max(dot(n, l), 0.0) * out_col.rgb;
+			spec += u_light_col[i] * att
+					* pow(max(dot(n, normalize(l + view)), 0.0), u_spec_power);
+		}
+
+		// Environment reflection: what the hull would show of the sky at this
+		// angle. Cheap, but it moves with the surface, which is the whole point.
+		vec3 reflected = reflect(-view, n);
+		vec3 env = mix(u_env_low, u_env_high, clamp(reflected.y * 0.5 + 0.5, 0.0, 1.0));
+		lit += env * u_env_energy * out_col.rgb;
+
+		lit += spec * u_spec_energy;
+		COLOR = vec4(lit, out_col.a);
+	}
+}
