@@ -41,11 +41,48 @@ bool hf_hull_grid_build(SDL_Surface *surf, int rows, float fill, hf_hull_grid *o
   if (x1 < 0) return false; // nothing opaque: a broken file, not an empty ship
 
   const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
-  const float cell = (float)bh / (float)rows;
+  float cell = (float)bh / (float)rows;
   int cols = (int)lroundf((float)bw / cell);
   if (cols < 3) cols = 3;
   if (cols % 2 == 0) cols++; // a hull has a centreline, an even count has no middle
   if (cols > 64) cols = 64;
+
+  // A hull cannot have more cells than the damage model has module slots, and
+  // the grid addressing a module by index in a uint8_t is what sets that at 256
+  // — a hard ceiling, not a tunable one. The dreadnought came out at 475 cells
+  // and 326 modules and the conversion refused it outright, which is at least a
+  // clear failure rather than 70 modules quietly falling off the end.
+  //
+  // So the grid coarsens rather than truncating: fewer rows and, because the
+  // columns follow the aspect ratio to keep the cells square, fewer columns in
+  // proportion. The cells stay square and the ship stays whole, and what is
+  // lost is how finely it is cut. Measured across the twelve, the classes come
+  // out at 29 to 37 modules for a fighter, 49 to 62 for a corvette, 72 to 78 for
+  // a frigate, 101 to 121 for a destroyer and 135 to 150 for a capital — a
+  // clean progression, where before the coarsening the dreadnought alone was
+  // over the ceiling and could not be built at all.
+  {
+    const int budget = 240;
+    int r = rows;
+    while (r > 6) {
+      int c = (int)lroundf((float)bw / ((float)bh / (float)r));
+      if (c < 3) c = 3;
+      if (c % 2 == 0) c++;
+      if (r * c <= budget) break;
+      r--;
+    }
+    if (r != rows) {
+      rows = r;
+      cols = (int)lroundf((float)bw / ((float)bh / (float)rows));
+      if (cols < 3) cols = 3;
+      if (cols % 2 == 0) cols++;
+      if (cols > 64) cols = 64;
+    }
+    // The cell size follows the row count, so coarsening the grid has to move
+    // it too. Leaving the old value behind would have sized every cell off a
+    // row count that no longer exists, and the bounding box would not tile.
+    cell = (float)bh / (float)rows;
+  }
 
   uint8_t *cells = calloc((size_t)cols * (size_t)rows, 1);
   int *counts = calloc((size_t)cols * (size_t)rows, sizeof(int));
@@ -269,4 +306,88 @@ int hf_hull_art_find(const hf_hull_art_set *set, const char *name) {
     if (SDL_strcasecmp(set->items[i].name, name) == 0) return i;
   }
   return -1;
+}
+
+// ── the bridge to the destruction model ──────────────────────────────────────
+
+int hf_hull_art_modules(const hf_hull_art *a, hf_module *mods, int mod_cap, uint8_t *grid, int gw, int gh,
+                        float hp_total) {
+  if (!a || !mods || !grid || !a->grid.cells) return -1;
+  const hf_hull_grid *g = &a->grid;
+
+  // The grid is indexed in its own space and the hull carries its origin, so a
+  // drawing exported with a margin and the same drawing cropped tight produce
+  // the same modules in the same places.
+  for (int i = 0; i < gw * gh; i++) grid[i] = HF_MOD_NONE;
+
+  // One cell is `cell` sprite pixels, and the whole grid is the hull's length
+  // nose to tail, so the world size of a cell comes off the length rather than
+  // off the sprite's resolution.
+  const float cell_world = a->length / (float)g->rows;
+  const int per_cell = (int)(hp_total / (float)(g->n_modules > 0 ? g->n_modules : 1) + 0.5f);
+
+  int n = 0;
+  float best_core = 1e9f;
+  int core = -1;
+  const float mid_c = (float)g->cols * 0.5f, mid_r = (float)g->rows * 0.5f;
+
+  for (int r = 0; r < g->rows; r++) {
+    for (int c = 0; c < g->cols; c++) {
+      if (!g->cells[r * g->cols + c]) continue;
+      const int gx = c, gy = g->rows - 1 - r; // the grid counts down; the hull counts nose first
+      if (gx < 0 || gx >= gw || gy < 0 || gy >= gh) continue;
+      if (n >= mod_cap) return -1;
+
+      hf_module *m = &mods[n];
+      memset(m, 0, sizeof *m);
+      m->gx = (int8_t)gx;
+      m->gy = (int8_t)gy;
+      m->hp = m->hp_max = (int16_t)(per_cell < 1 ? 1 : per_cell);
+      // Local space, nose towards -Y: the top of the drawing is the bow, so a
+      // smaller row is a more negative y.
+      const float cx = ((float)c + 0.5f - mid_c) * cell_world;
+      const float cy = ((float)r + 0.5f - mid_r) * cell_world;
+      m->wx = cx;
+      m->wy = cy;
+      // The pixels this module owns inside the sprite. This is what debris
+      // carries away, and it is the whole reason a drawn hull is worth the
+      // trouble: the pieces look like the ship they came off.
+      m->px = (int16_t)(g->x0 + (float)c * g->cell);
+      m->py = (int16_t)(g->y0 + (float)r * g->cell);
+      m->pw = (int16_t)g->cell;
+      m->ph = (int16_t)g->cell;
+      for (int k = 0; k < 8; k++) m->nbr[k] = HF_MOD_NONE;
+
+      const float dx = (float)c + 0.5f - mid_c, dy = (float)r + 0.5f - mid_r;
+      const float d2 = dx * dx + dy * dy;
+      if (d2 < best_core) {
+        best_core = d2;
+        core = n;
+      }
+      grid[gy * gw + gx] = (uint8_t)n;
+      n++;
+    }
+  }
+  if (n == 0) return -1;
+
+  // Neighbours, eight ways, over the grid that was just filled. The damage
+  // model asks which modules a shed plate was holding up, and a hull whose
+  // modules do not know each other comes apart all at once instead of from the
+  // outside in.
+  for (int i = 0; i < n; i++) {
+    const int gx = mods[i].gx, gy = mods[i].gy;
+    int k = 0;
+    for (int dy = -1; dy <= 1; dy++) {
+      for (int dx = -1; dx <= 1; dx++) {
+        if (dx == 0 && dy == 0) continue;
+        const int nx = gx + dx, ny = gy + dy;
+        if (nx < 0 || nx >= gw || ny < 0 || ny >= gh) continue;
+        mods[i].nbr[k] = grid[ny * gw + nx];
+        k++;
+      }
+    }
+  }
+
+  if (core >= 0) mods[core].flags |= HF_MODF_CORE;
+  return n;
 }

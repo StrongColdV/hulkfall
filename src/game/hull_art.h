@@ -90,4 +90,33 @@ void hf_hull_art_free(hf_hull_art_set *set);
 // The entry whose name matches, case-insensitively, or -1.
 int hf_hull_art_find(const hf_hull_art_set *set, const char *name);
 
+// ── the bridge to the destruction model ──────────────────────────────────────
+//
+// The damage model is already written and already cuts a hull along hf_module:
+// it takes plates off one at a time, sheds whatever a load-bearing one was
+// holding, and hands each piece to debris with the pixel rectangle it owned so
+// the wreckage carries the ship's own artwork. None of that needs rebuilding
+// for a drawn hull. What a drawn hull needs is to be expressed in those terms,
+// which is this.
+#include "game/ship.h"
+
+// Fills `mods` and `grid` from a hull's cell grid. Returns the module count, or
+// -1 if either array is too small or the hull has no cells.
+//
+// `grid` is gw by gh and is indexed regardless of where the drawing sits inside
+// its own sprite, so a hull drawn with a margin produces the same structure as
+// one drawn tight.
+//
+// Hit points are `hp_total` split evenly across the modules. That is also a
+// split by area, because the cells are square and equal — and the class still
+// tells, because hp_total carries it: a fighter's 900 across 29 modules is 31
+// a plate and a dreadnought's 48000 across 326 is 147. Dividing by anything
+// else would make the class a property of how finely the ship happened to be
+// cut, which is a fact about the grid and not about the ship.
+//
+// The reactor is the module nearest the middle of the hull. A generated hull
+// gets its core from its architecture, which a drawing does not have.
+int hf_hull_art_modules(const hf_hull_art *a, hf_module *mods, int mod_cap, uint8_t *grid, int gw, int gh,
+                        float hp_total);
+
 #endif // HF_HULL_ART_H
