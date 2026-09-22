@@ -1366,6 +1366,23 @@ static void emit_burn(hf_ship *s, hf_fx_pool *fx, hf_rng *rng, float dt, float r
   }
 }
 
+float hf_ship_manoeuvre(const hf_ship *s) {
+  if (!s || !s->design) return 1.0f;
+  const hf_ship_design *d = s->design;
+  int total = 0, alive = 0;
+  for (int i = 0; i < d->n_mods; i++) {
+    if (d->mods[i].kind != HF_CELL_RCS) continue;
+    total++;
+    if (s->alive[i]) alive++;
+  }
+  if (total == 0) return 1.0f;
+  // Not linear to zero: a hull with one thruster left is a hull that can still
+  // be flown, and a ship that stops answering the stick entirely is not a
+  // damaged ship, it is a cutscene. Half authority at the last thruster.
+  const float f = (float)alive / (float)total;
+  return 0.5f + 0.5f * f;
+}
+
 hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng *rng, float dt) {
   hf_hit_result r;
   memset(&r, 0, sizeof r);

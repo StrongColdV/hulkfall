@@ -157,7 +157,9 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   // Turn towards the wanted heading, never instantly.
   const float want_rot = heading_towards(want_x, want_y);
   const float d = angle_delta(s->rot, want_rot);
-  const float max_turn = e->turn_rate * dt;
+  // The same loss the player suffers: a hull that has lost its manoeuvring
+  // thrusters turns like a barge, on both sides of the fight.
+  const float max_turn = e->turn_rate * hf_ship_manoeuvre(s) * dt;
   s->rot += (d > max_turn) ? max_turn : ((d < -max_turn) ? -max_turn : d);
 
   // Thrust only once roughly aligned: a ship that accelerates while still

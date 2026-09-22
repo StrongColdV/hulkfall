@@ -345,6 +345,11 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
             a->guns[a->n_guns].y = sy;
             a->guns[a->n_guns].r = sr;
             a->n_guns++;
+          } else if (!strcmp(kind, "rcs") && a->n_rcs < 8) {
+            a->rcs[a->n_rcs].x = sx;
+            a->rcs[a->n_rcs].y = sy;
+            a->rcs[a->n_rcs].r = sr;
+            a->n_rcs++;
           }
         }
         fclose(sf);
@@ -573,6 +578,16 @@ static void assign_anatomy(hf_ship_design *out, const hf_hull_art *a) {
     }
   }
 
+  // Manoeuvring thrusters. A separate kind from an engine on purpose: shooting
+  // one off must cost the ship its agility and not its speed, or the player has
+  // no way to tell which of the two they just did.
+  for (int i = 0; i < a->n_rcs; i++) {
+    const int m = module_at_slot(out, a, a->rcs[i].x, a->rcs[i].y);
+    if (m >= 0 && out->mods[m].kind != HF_CELL_WEAPON && out->mods[m].kind != HF_CELL_ENGINE) {
+      out->mods[m].kind = HF_CELL_RCS;
+    }
+  }
+
   // The keel: the centre-line run, one cell wide on a small hull and three on a
   // capital. It is what a ship is built around, it is the toughest thing aboard
   // after the reactor, and it is what the fuse watches — a hull with no spine
@@ -599,6 +614,10 @@ static void assign_anatomy(hf_ship_design *out, const hf_hull_art *a) {
     for (int i = 0; i < a->n_engines; i++) {
       const int m = module_at_slot(out, a, a->engines[i].x, a->engines[i].y);
       if (m >= 0 && out->mods[m].kind == HF_CELL_SPAR) out->mods[m].kind = HF_CELL_ENGINE;
+    }
+    for (int i = 0; i < a->n_rcs; i++) {
+      const int m = module_at_slot(out, a, a->rcs[i].x, a->rcs[i].y);
+      if (m >= 0 && out->mods[m].kind == HF_CELL_SPAR) out->mods[m].kind = HF_CELL_RCS;
     }
   }
 

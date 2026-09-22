@@ -138,6 +138,43 @@ def find_guns(g, n_want, rows):
     return picked, edges, width
 
 
+def find_rcs(g, rows, want=4):
+    """Manoeuvring thrusters: the outboard-most cells at the two ends.
+
+    A reaction control cluster goes as far from the centre of mass as it can,
+    because a thruster's authority is its lever arm. So the bow quarter and the
+    stern quarter, one per side per end, and nothing amidships — a thruster in
+    the middle of a hull pushes on nothing.
+    """
+    cols = g["cols"]
+    out = []
+    bands = ((max(1, rows // 12), max(2, rows // 3)),
+             (max(1, int(rows * 0.66)), max(2, rows - 1)))
+    for lo, hi in bands:
+        for r in range(lo, hi):
+            on = [c for c in range(cols) if g["active"][r][c]]
+            if len(on) < 2:
+                continue
+            out.append((r, on[0] + 1 if on[0] + 1 in on else on[0]))
+            out.append((r, on[-1] - 1 if on[-1] - 1 in on else on[-1]))
+    # One per side per end: keep the extremes and drop anything within two rows
+    # of something already taken, the same rule the guns use.
+    # The spacing rule scales with the hull: two rows apart is a sensible gap on
+    # a twenty-one-row cruiser and most of the ship on a nine-row fighter, which
+    # is why fighters came out with a single thruster and losing it would have
+    # halved their manoeuvring.
+    gap = max(1, rows // 10)
+    picked = []
+    for r, c in sorted(out, key=lambda t: (t[0], -abs(t[1] - cols // 2))):
+        if any(abs(r - pr) <= gap for pr, _ in picked):
+            continue
+        picked.append((r, c))
+        if len(picked) >= want:
+            break
+    picked.sort()
+    return picked
+
+
 def to_sprite_px(g, r, c):
     """The centre of a grid cell, in sprite pixels."""
     x = g["x0"] + (c + 0.5) * g["cell"]
@@ -198,11 +235,12 @@ def main():
         want = GUNS.get(cls, 3)
         picked, edges, width = find_guns(g, want, rows)
         guns = [to_sprite_px(g, r, c) for r, c in picked]
+        rcs = [to_sprite_px(g, r, c) for r, c in find_rcs(g, rows)]
 
         if not args.quiet:
             print(f"{os.path.basename(path):34s} {cls:10s} rows {rows:2d} "
                   f"grid {g['cols']}x{g['rows']}  coverage {100.0*g['inside']/g['total']:5.1f}%  "
-                  f"{len(guns)} gun(s)")
+                  f"{len(guns)} gun(s), {len(rcs)} rcs")
 
         if args.verify:
             out = draw_verify(path, w, h, guns, picked, g)
@@ -213,12 +251,19 @@ def main():
             lines = []
             if os.path.exists(sp):
                 lines = [l for l in open(sp).read().splitlines() if l.strip()]
-            lines = [l for l in lines if not l.strip().startswith("gun ")]
+            # Both kinds this tool owns are dropped before they are rewritten.
+            # Only `gun` was, and `rcs` accumulated: two runs produced the same
+            # thruster twice in one file, which is the same self-conflict that had
+            # already cost the guns once when the other tool rewrote the whole
+            # file without them.
+            lines = [l for l in lines if not l.strip().startswith(("gun ", "rcs "))]
             lines = [l for l in lines if not l.strip().startswith("#")]
             lines.insert(0, "# written by tools/hull-slots.py (engines) and tools/hull-guns.py (guns)")
             lines.insert(1, "# x y radius, in sprite pixels, origin top-left, nose up")
             for (x, y) in guns:
                 lines.append("gun %.0f %.0f %.0f" % (x, y, radius_for(g, h)))
+            for (x, y) in rcs:
+                lines.append("rcs %.0f %.0f %.0f" % (x, y, radius_for(g, h) * 0.7))
             open(sp, "w").write("\n".join(lines) + "\n")
             if not args.quiet:
                 print(f"  wrote {sp}")

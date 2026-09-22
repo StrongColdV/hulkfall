@@ -325,6 +325,7 @@ static void write_ship(hf_bridge *br, writer *w, const hf_ship *s, const hf_enem
     const float fuse = s->fuse > 0.0f ? s->fuse / HF_BREAK_FUSE : 0.0f;
     wf(w, fuse < 0.0f ? 0.0f : (fuse > 1.0f ? 1.0f : fuse));
   }
+  wf(w, hf_ship_manoeuvre(s));
 
   wi(w, handle);
   wi(w, (int32_t)flags);

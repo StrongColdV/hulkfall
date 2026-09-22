@@ -1,4 +1,6 @@
 # written by tools/hull-slots.py (engines) and tools/hull-guns.py (guns)
 # x y radius, in sprite pixels, origin top-left, nose up
-gun 42 28 6
-gun 72 72 6
+gun 20 69 10
+gun 69 69 10
+rcs 20 69 7
+rcs 45 94 7

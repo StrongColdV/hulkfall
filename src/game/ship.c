@@ -467,7 +467,7 @@ const int HF_NAMED_HULLS_N = (int)(sizeof HF_NAMED_HULLS / sizeof HF_NAMED_HULLS
 const char *hf_cell_kind_name(hf_cell_kind k) {
   static const char *N[HF_CELL_KIND_COUNT] = {
       "EMPTY", "ARMOR", "ARMOR_HEAVY", "STRUCTURE", "SPAR",   "WEAPON",   "ENGINE", "REACTOR",
-      "BRIDGE", "FUEL", "HANGAR",      "MAGAZINE",  "SENSOR",
+      "BRIDGE", "FUEL", "HANGAR",      "MAGAZINE",  "SENSOR",   "RCS",
   };
   return (k >= 0 && k < HF_CELL_KIND_COUNT) ? N[k] : "?";
 }

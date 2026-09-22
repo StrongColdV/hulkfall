@@ -2,7 +2,11 @@
 # x y radius, in sprite pixels, origin top-left, nose up
 engine 94 241 4
 engine 57 254 4
-gun 59 28 8
-gun 100 28 8
-gun 28 79 8
-gun 110 79 8
+gun 62 28 14
+gun 97 28 14
+gun 45 62 14
+gun 97 62 14
+rcs 114 28 10
+rcs 45 62 10
+rcs 28 165 10
+rcs 62 200 10

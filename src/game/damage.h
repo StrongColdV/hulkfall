@@ -215,6 +215,18 @@ typedef struct {
   bool destroyed;
 } hf_ship;
 
+// How much of its manoeuvring authority a hull still has, 0..1.
+//
+// A hull with no RCS modules returns 1, which is every generated hull: they have
+// no manoeuvring thrusters to lose, and a default of "nothing left" would leave
+// the entire procedural roster unable to turn.
+//
+// The floor is a half rather than zero, and that is a decision about what a
+// damaged ship is. A hull that stops answering the stick is not a damaged ship,
+// it is a cutscene, and the last thruster on a ship is worth more than its share
+// for the same reason a last round is.
+float hf_ship_manoeuvre(const hf_ship *s);
+
 void hf_ship_attach(hf_ship *s, const hf_ship_design *d, float x, float y, float rot);
 void hf_ship_detach(hf_ship *s);
 // Restores full durability, keeping the design, the position and the velocity.

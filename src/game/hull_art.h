@@ -82,6 +82,9 @@ typedef struct {
   int n_engines;
   struct { float x, y, r; } guns[16];
   int n_guns;
+  // Manoeuvring thrusters: outboard, at the ends, where the lever arm is.
+  struct { float x, y, r; } rcs[8];
+  int n_rcs;
 } hf_hull_art;
 
 typedef struct {

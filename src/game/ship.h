@@ -71,6 +71,14 @@ typedef enum {
                        // reason a hull can come apart in one hit instead of
                        // being nibbled to death
   HF_CELL_SENSOR,
+  // A manoeuvring thruster. Not an engine: it moves the ship nowhere and only
+  // turns it, so losing one costs agility and never speed, and the two are worth
+  // telling apart in a damage model where everything else is about reach.
+  //
+  // Appended rather than inserted. The kind is stored as a byte and a hull's
+  // anatomy is not persisted anywhere, but the name table is indexed by it and
+  // an insertion would silently rename every kind after it.
+  HF_CELL_RCS,
   HF_CELL_KIND_COUNT
 } hf_cell_kind;
 

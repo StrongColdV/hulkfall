@@ -625,6 +625,40 @@ int main(int argc, char **argv) {
   printf("  spacing       closest pair %.2f of touching, at tick %d; %d ticks with an overlap (worst %d pairs)\n",
          (double)closest_pair, closest_tick, overlap_ticks, overlap_worst);
 
+  // ── and what losing the manoeuvring thrusters costs ──
+  //
+  // The only way to check this is to take a hull, shoot its RCS modules off one
+  // at a time and watch the number the turning code reads. A generated hull has
+  // no RCS modules at all, so it must come back as 1 both times — a fact worth
+  // asserting, because the default is the difference between the whole
+  // procedural roster turning and none of it doing so.
+  {
+    static const struct {
+      const char *what;
+      int design;
+    } CASES[] = {{"drawn", -1}, {"made", 1}};
+    for (int c = 0; c < 2; c++) {
+      hf_bridge t;
+      if (!hf_bridge_start(&t, seed, "duel", 800, 600)) break;
+      const int design = CASES[c].design < 0 ? t.battle.art_start : CASES[c].design;
+      hf_enemy *e = design >= 0 ? hf_battle_spawn_enemy(&t.battle, t.gfx.ren, design, 400.0f) : NULL;
+      if (e) {
+        const float before = hf_ship_manoeuvre(&e->ship);
+        int rcs = 0;
+        for (int i = 0; i < e->ship.design->n_mods; i++) {
+          if (e->ship.design->mods[i].kind == HF_CELL_RCS && e->ship.alive[i]) {
+            e->ship.alive[i] = 0;
+            rcs++;
+          }
+        }
+        const float after = hf_ship_manoeuvre(&e->ship);
+        printf("  manoeuvre     %-6s %d rcs module(s), authority %.2f with them, %.2f without\n",
+               CASES[c].what, rcs, (double)before, (double)after);
+      }
+      hf_bridge_stop(&t);
+    }
+  }
+
   // ── and what a hull does when it comes apart ──
   //
   // Two hulls, because they fail differently: a capital sheds a dozen sections

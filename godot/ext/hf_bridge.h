@@ -52,7 +52,7 @@
 #define HF_SNAP_HEADER 18
 #define HF_SNAP_CAMERA 8
 #define HF_SNAP_STATS 16
-#define HF_SNAP_SHIP 23
+#define HF_SNAP_SHIP 24
 #define HF_SNAP_SHOT 14
 #define HF_SNAP_FX 10
 #define HF_SNAP_DEBRIS 9
@@ -150,6 +150,13 @@ enum {
   // still report burn below 1, because the hit that lit it sets burn from the
   // hull fraction after hf_ship_tick has already run for that tick.)
   HF_SSH_FUSE,
+  // How much of its manoeuvring authority the hull still has, 1 for a hull that
+  // never had any. Sent because the loss is invisible otherwise: the sideways
+  // plumes are drawn from the hull's lateral velocity, so a ship whose
+  // thrusters have all been shot off still throws flame out of the sides and
+  // still turns at half rate — the picture and the simulation disagreeing, which
+  // is exactly the class of bug this project keeps paying for.
+  HF_SSH_MANOEUVRE,
 };
 // int mirror, same index as the float record
 enum {

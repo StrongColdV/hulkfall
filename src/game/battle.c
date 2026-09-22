@@ -1587,7 +1587,11 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   float d = want - p->rot;
   while (d > 3.14159265f) d -= 6.28318531f;
   while (d < -3.14159265f) d += 6.28318531f;
-  const float max_turn = HF_PLAYER_TURN * dt;
+  // Manoeuvring thrusters scale how fast the nose comes round, and they are
+  // modules like anything else: shoot them off and the ship stops answering the
+  // stick as quickly. This is the whole of what makes them worth having — an
+  // animated plume that cannot be damaged is decoration.
+  const float max_turn = HF_PLAYER_TURN * hf_ship_manoeuvre(p) * dt;
   p->rot += (d > max_turn) ? max_turn : ((d < -max_turn) ? -max_turn : d);
 
   if (p->flash > 0.0f) p->flash = fmaxf(0.0f, p->flash - dt * 4.5f);

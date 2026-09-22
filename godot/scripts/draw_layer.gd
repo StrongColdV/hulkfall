@@ -276,8 +276,15 @@ func _draw_behind() -> void:
 		var fwd := Vector2(sin(rot), -cos(rot))
 		var rightv := Vector2(cos(rot), sin(rot))
 		var side := clampf(Vector2(vx, vy).dot(rightv) / 130.0, -1.0, 1.0)
-		if absf(side) > 0.06:
-			var lean := absf(side)
+		# How many of them are still there. The plumes are drawn from the hull's
+		# own sideways velocity, so without this a ship whose manoeuvring
+		# thrusters have all been shot off still throws flame out of its flanks
+		# and still turns at half rate — the picture and the simulation
+		# disagreeing about the same ship in the same frame.
+		var authority := f[b + HulkfallBattle.SH_MANOEUVRE]
+		var lit := clampf((authority - 0.5) * 2.0, 0.0, 1.0)
+		if absf(side) > 0.06 and lit > 0.02:
+			var lean := absf(side) * lit
 			for k in 2:
 				var at := pos + Vector2(0.0, length * (0.02 + 0.16 * float(k))).rotated(rot) 						- rightv * signf(side) * length * 0.15
 				var rsize := length * 0.022 * (0.45 + 0.85 * lean)
