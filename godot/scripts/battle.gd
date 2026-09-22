@@ -169,12 +169,21 @@ const SM_FIRED := L.HF_SM_FIRED
 const H_N_FLASH := L.HF_SH_N_FLASH
 
 # The shape a muzzle flash takes, which is the shape of the volley it just sent.
+#
+# All eight, in the order the layout numbers them. SPIRAL and SWEEP were missing
+# here while existing in the layout, and that is the whole reason the autocannon
+# and the point-defence gatling had no flash shape of their own: the drawing code
+# could not name the pattern it was handed, so it fell through to a generic blob.
+# A constant list that is short by two is not a partial list, it is a silent one.
 const SPREAD_CONE := L.HF_SPREAD_CONE
 const SPREAD_RING := L.HF_SPREAD_RING
 const SPREAD_STAR := L.HF_SPREAD_STAR
+const SPREAD_SPIRAL := L.HF_SPREAD_SPIRAL
+const SPREAD_SWEEP := L.HF_SPREAD_SWEEP
 const SPREAD_LANCE := L.HF_SPREAD_LANCE
 const SPREAD_RIPPLE := L.HF_SPREAD_RIPPLE
 const SPREAD_SCATTER := L.HF_SPREAD_SCATTER
+const SPREAD_PATTERN_COUNT := L.HF_SPREAD_PATTERN_COUNT
 
 const SF_X := L.HF_SF_X
 const SF_Y := L.HF_SF_Y
@@ -441,6 +450,24 @@ func _ready() -> void:
 	if int(caps[2]) != SNAP_VERSION:
 		push_error("hulkfall: snapshot version %d but this script speaks %d" % [caps[2], SNAP_VERSION])
 		return
+
+	# Every flash pattern the layout numbers has to be named here, and named to
+	# the right number. A constant list short by one is not a short list: the
+	# drawing code falls through to its default and the weapon quietly loses its
+	# shape. SPIRAL and SWEEP were missing for exactly that reason, which is why
+	# the autocannon and the point-defence gatling had a generic blob where every
+	# other weapon had a look.
+	var patterns := [SPREAD_CONE, SPREAD_RING, SPREAD_STAR, SPREAD_SPIRAL, SPREAD_SWEEP,
+			SPREAD_LANCE, SPREAD_RIPPLE, SPREAD_SCATTER]
+	if patterns.size() != SPREAD_PATTERN_COUNT:
+		push_error("hulkfall: the layout has %d flash patterns, %d are named here" % [
+				SPREAD_PATTERN_COUNT, patterns.size()])
+	else:
+		patterns.sort()
+		for k in patterns.size():
+			if patterns[k] != k:
+				push_error("hulkfall: the flash pattern names do not cover 0..%d" % (SPREAD_PATTERN_COUNT - 1))
+				break
 
 	floats.resize(int(caps[0]))
 	ints.resize(int(caps[1]))
