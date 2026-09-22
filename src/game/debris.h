@@ -52,4 +52,35 @@ bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx,
 
 void hf_debris_tick(hf_debris_pool *p, hf_fx_pool *fx, float dt, hf_rng *rng);
 
+// ── the physics that makes a wreck a wreck ───────────────────────────────────
+//
+// Wreckage is the only thing in the game made of rigid bodies, and until this
+// existed it behaved like none of them. A piece inherited its parent's velocity,
+// took a small random kick and a random spin, and then drifted for fifteen
+// seconds — measured, a hundred-and-five-module capital's wreck crawled at
+// thirty-six units a second and spread forty-two units in two, which is a
+// hundred-and-eighty-unit hull coming apart into a clump that stays a clump.
+//
+// Three things were missing, and all three are the same thing: nothing ever
+// pushed a piece except the moment it was born.
+//
+//   * a blast front pushes it as the front goes past,
+//   * a blast at a point throws it once, when it goes off,
+//   * and pieces push each other, so a wreck behaves like a heap of solid
+//     objects rather than a set of ghosts that share a silhouette.
+
+// The front of a shockwave crossing the field. Bodies between `lo` and `hi` from
+// the centre are the ones it passed over this tick, which is what makes a front
+// strike each piece exactly once instead of shoving everything inside the
+// circle on every tick.
+void hf_debris_shock(hf_debris_pool *p, float x, float y, float lo, float hi, float push, float max_radius);
+
+// A blast at a point — a magazine, a reactor — which is an instant rather than
+// a front, so every body inside the radius takes it once.
+void hf_debris_blast(hf_debris_pool *p, float x, float y, float radius, float push);
+
+// Keeps the bodies out of each other. Cheap enough to run every tick because
+// the pool is small and the test is a circle.
+void hf_debris_collide(hf_debris_pool *p, float dt);
+
 #endif // HF_DEBRIS_H

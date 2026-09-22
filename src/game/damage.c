@@ -5,6 +5,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // ── where a hit's time actually goes (build with -DHF_PROFILE) ───────────────
@@ -1012,6 +1013,18 @@ static void break_up(hf_ship *s, hf_hit_result *r) {
   // them: a reactor that is coming apart is the centre of the explosion, not
   // an island left floating in the middle of it.
   collect_chunks(s, r, NULL);
+
+  // HF_DBG_BREAKUP is a bench hook, not a feature: a hull that comes apart into
+  // one piece looks exactly like a hull that came apart properly until someone
+  // counts, and there is nowhere else to count from.
+  if (getenv("HF_DBG_BREAKUP")) {
+    fprintf(stderr, "breakup: %d chunk(s) from %d living module(s), sprite %dx%d\n", r->n_chunks, s->n_alive,
+            d->sprite_w, d->sprite_h);
+    for (int c = 0; c < r->n_chunks; c++) {
+      fprintf(stderr, "  chunk %d: %d mods, box %dx%d at %d,%d\n", c, r->chunks[c].n_mods, r->chunks[c].pw,
+              r->chunks[c].ph, r->chunks[c].px, r->chunks[c].py);
+    }
+  }
 
   bool any_core = false;
   for (int i = 0; i < d->n_mods; i++) {

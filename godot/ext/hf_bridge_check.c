@@ -178,6 +178,189 @@ static int fuse_run(uint64_t seed, const char *bot, float seconds, fuse_stats *s
   return st->lit_ticks > 0;
 }
 
+// ── the breakup, as bodies rather than as a picture ──────────────────────────
+//
+// A hull coming apart is the only effect in the game built out of rigid bodies,
+// which makes it the only one that can be checked as objects: how many there
+// are, whether they are inside each other, and how the cloud grows. A PNG of
+// the wreck answers none of those, and "it looks like debris" is not a
+// measurement.
+//
+// The number that matters most is the separation ratio: the distance between
+// two pieces over the distance at which their own artwork would touch. Below 1
+// they are drawn on top of each other, and a wreck whose sections are drawn on
+// top of each other does not read as a wreck — it reads as the intact ship with
+// the contrast turned up, which is exactly what it looks like now.
+typedef struct {
+  float sep_now;    // worst separation ratio the instant the hull came apart
+  float sep_later;  // and worst over the following two seconds
+  float radius_now; // how wide the cloud already is at the first sample
+  float radius_2s;
+  int bad_velocity; // pieces left with no motion of their own at all
+  int shed;         // bodies this hull shed over the whole fight
+  int overlap_ticks;
+  float mean_speed; // how fast the pieces are actually travelling
+  float spin;       // and how fast they are turning
+  float spread_2s;  // how much wider the cloud got in two seconds
+} breakup_report;
+
+static void sample_bodies(const hf_debris_pool *p, float *sep, float *radius) {
+  float worst = 1e9f;
+  float cx = 0.0f, cy = 0.0f;
+  int n = 0;
+  for (int i = 0; i < HF_DEBRIS_MAX; i++) {
+    if (!p->items[i].alive || false) continue;
+    cx += p->items[i].x;
+    cy += p->items[i].y;
+    n++;
+  }
+  if (n == 0) {
+    *sep = 0.0f;
+    *radius = 0.0f;
+    return;
+  }
+  cx /= (float)n;
+  cy /= (float)n;
+
+  float far = 0.0f;
+  for (int i = 0; i < HF_DEBRIS_MAX; i++) {
+    const hf_debris *a = &p->items[i];
+    if (!a->alive || false) continue;
+    const float dx = a->x - cx, dy = a->y - cy;
+    const float d = sqrtf(dx * dx + dy * dy);
+    if (d > far) far = d;
+    // The piece's own reach: half its artwork's diagonal, which is the radius
+    // of the smallest circle that contains it.
+    const float ra = a->sprite ? 0.5f * sqrtf((float)(a->sprite->w * a->sprite->w + a->sprite->h * a->sprite->h)) *
+                                     a->world_per_px
+                               : 1.0f;
+    for (int j = i + 1; j < HF_DEBRIS_MAX; j++) {
+      const hf_debris *b = &p->items[j];
+      if (!b->alive || false) continue;
+      const float rb = b->sprite
+                           ? 0.5f * sqrtf((float)(b->sprite->w * b->sprite->w + b->sprite->h * b->sprite->h)) *
+                                 b->world_per_px
+                           : 1.0f;
+      const float ex = b->x - a->x, ey = b->y - a->y;
+      const float reach = ra + rb;
+      if (reach <= 0.0f) continue;
+      const float ratio = sqrtf(ex * ex + ey * ey) / reach;
+      if (ratio < worst) worst = ratio;
+    }
+  }
+  *sep = worst > 1e8f ? 1.0f : worst;
+  *radius = far;
+}
+
+// Blows a capital ship apart through the ordinary damage path and watches what
+// comes off it. Returns false if no hull came apart, which is itself a failure:
+// a test that quietly measures nothing passes for the wrong reason.
+static bool breakup_drill(uint64_t seed, int design_idx, breakup_report *out) {
+  hf_bridge d;
+  if (!hf_bridge_start(&d, seed, "duel", 1600, 900)) return false;
+  memset(out, 0, sizeof *out);
+
+  hf_enemy *e = hf_battle_spawn_enemy(&d.battle, d.gfx.ren, design_idx, 600.0f);
+  if (!e) {
+    hf_bridge_stop(&d);
+    return false;
+  }
+
+  // Watched through the design pointer, and neither of the two obvious signals
+  // works. `destroyed` is missed because a hull that dies frees its pool slot
+  // and the wave system fills a free slot on the same tick, so the next step
+  // returns a different ship with a full hull. The debris counter fires far too
+  // early: it goes up the first time a *section* is torn off, which for a
+  // capital under fire is twenty seconds before the structure goes.
+  const hf_ship_design *want = e->ship.design;
+  const uint64_t born_before = d.battle.debris.spawned;
+  bool broke = false;
+
+  // Hit at a rate a player could plausibly manage, and at the two ends rather
+  // than the middle. A reactor sits amidships, and a dead core is a detonation —
+  // a different ending that sheds nothing. Walking the aim point through the
+  // centre killed the ship the one way that cannot produce a breakup, and the
+  // drill spent a whole run measuring the wrong ending.
+  for (int t = 0; t < 60 * 90 && !broke; t++) {
+    if (e->ship.design == want && t % 8 == 0) {
+      static const float ALONG[4] = {-0.72f, -0.55f, 0.55f, 0.72f};
+      const float along = ALONG[(t / 8) % 4];
+      const float px = e->ship.x + sinf(e->ship.rot) * want->length * along;
+      const float py = e->ship.y - cosf(e->ship.rot) * want->length * along;
+      hf_ship_damage(&e->ship, d.gfx.ren, px, py, 150.0f, 0.0f, 0.0f, &d.battle.rng, 3);
+    }
+    hf_bridge_step(&d, HF_TICK_DT);
+    if (e->ship.design != want || e->ship.destroyed) broke = true;
+  }
+  if (!broke) {
+    hf_bridge_stop(&d);
+    return false;
+  }
+
+  // The number that matters, and it is not the count at any one instant.
+  //
+  // A hull in this game is not intact until the moment it breaks: sections come
+  // off it all through the fight, each one as its own connection to the core
+  // fails. By the time the structure goes, a capital has usually shed thirty
+  // pieces and there is nothing left to shatter — the last tick creates zero new
+  // bodies, measured. So the wreck *is* the whole sequence, and a drill that
+  // counted bodies on the final tick would report that a hundred-and-five-module
+  // capital comes apart into nothing at all.
+  out->shed = (int)(d.battle.debris.spawned - born_before);
+
+  // What is wrong with it is not how many pieces there are but what they do to
+  // each other. Sampled over the field rather than over one hull's pieces: the
+  // slot a piece lands in is recycled when the pool fills, so there is no honest
+  // way to ask the pool which hull a body came from, and interpenetration is a
+  // property of the picture the player is looking at either way.
+  sample_bodies(&d.battle.debris, &out->sep_now, &out->radius_now);
+
+  int bad = 0;
+  for (int i = 0; i < HF_DEBRIS_MAX; i++) {
+    const hf_debris *b = &d.battle.debris.items[i];
+    if (!b->alive) continue;
+    // A piece that inherited nothing sits exactly where the hull was and is
+    // drawn on top of its neighbours for its whole life.
+    if (fabsf(b->vx) + fabsf(b->vy) + fabsf(b->ang_vel) < 1.0f) bad++;
+  }
+  out->bad_velocity = bad;
+
+  float sep = 1e9f;
+  int overlapping = 0;
+  for (int t = 0; t < 120; t++) {
+    hf_bridge_step(&d, HF_TICK_DT);
+    float s = 1.0f, r = 0.0f;
+    sample_bodies(&d.battle.debris, &s, &r);
+    if (d.battle.debris.live > 1) {
+      if (s < sep) sep = s;
+      if (s < 1.0f) overlapping++;
+    }
+    if (t == 119) out->radius_2s = r;
+  }
+  out->sep_later = sep > 1e8f ? 1.0f : sep;
+  out->overlap_ticks = overlapping;
+
+  // How the wreck moves, which is the other half of whether it reads as
+  // physical. A section that keeps its parent's velocity and nothing else
+  // drifts; one that was thrown tumbles away from the hull that made it.
+  {
+    float speed = 0.0f, spin = 0.0f;
+    int n = 0;
+    for (int i = 0; i < HF_DEBRIS_MAX; i++) {
+      const hf_debris *b = &d.battle.debris.items[i];
+      if (!b->alive) continue;
+      speed += sqrtf(b->vx * b->vx + b->vy * b->vy);
+      spin += fabsf(b->ang_vel);
+      n++;
+    }
+    out->mean_speed = n ? speed / (float)n : 0.0f;
+    out->spin = n ? spin / (float)n : 0.0f;
+    out->spread_2s = out->radius_2s - out->radius_now;
+  }
+
+  hf_bridge_stop(&d);
+  return true;
+}
 int main(int argc, char **argv) {
   const uint64_t seed = argc > 1 ? strtoull(argv[1], NULL, 10) : 7;
   const float seconds = argc > 2 ? strtof(argv[2], NULL) : 20.0f;
@@ -376,6 +559,32 @@ int main(int argc, char **argv) {
   printf("  layout        %d ticks where the sections did not add up\n", layout_bad);
   printf("  spacing       closest pair %.2f of touching, at tick %d; %d ticks with an overlap (worst %d pairs)\n",
          (double)closest_pair, closest_tick, overlap_ticks, overlap_worst);
+
+  // ── and what a hull does when it comes apart ──
+  //
+  // Two hulls, because they fail differently: a capital sheds a dozen sections
+  // and has room for them all to miss each other, and a fighter comes apart into
+  // two or three pieces that start out touching.
+  {
+    static const struct {
+      const char *what;
+      int design;
+    } CASES[] = {
+        {"capital", HF_BOSS_DESIGN_BASE},
+        {"fighter", 0},
+    };
+    for (int c = 0; c < 2; c++) {
+      breakup_report rep;
+      if (!breakup_drill(seed, CASES[c].design, &rep)) {
+        printf("  breakup %-8s FAILED to come apart at all\n", CASES[c].what);
+        continue;
+      }
+      printf("  breakup %-8s shed %3d bodies  separation %.2f at death, %.2f worst over 2s  overlap on %3d/120  "
+             "speed %5.1f  spin %4.2f  spread %4.0f in 2s  %d with no motion\n",
+             CASES[c].what, rep.shed, (double)rep.sep_now, (double)rep.sep_later, rep.overlap_ticks,
+             (double)rep.mean_speed, (double)rep.spin, (double)rep.spread_2s, rep.bad_velocity);
+    }
+  }
 
   // Sample the first ship record so the reader's offsets can be eyeballed
   // against the writer's.

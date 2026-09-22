@@ -668,6 +668,11 @@ static void tick_shockwaves(hf_battle *b, SDL_Renderer *ren, float dt) {
       }
     }
 
+    // Wreckage is swept by the same front, on the same swept test, so a body is
+    // struck once as the wave goes past rather than shoved every tick it spends
+    // inside the circle.
+    hf_debris_shock(&b->debris, w->x, w->y, lo, hi, w->push * 0.9f, w->max_radius);
+
     // And it sweeps the air clean: a blast front takes incoming fire with it.
     for (int k = 0; k < HF_PROJ_MAX; k++) {
       hf_proj *p = &b->shots.items[k];
@@ -781,6 +786,13 @@ static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) 
   // that the radius uses, so the two cannot drift apart.
   const int strength = is_player ? 5 : 2 + (int)(t * 6.0f + 0.5f);
   hf_fx_blast(&b->fx, &b->fx_rng, ship->x, ship->y, blast, strength);
+
+  // And it throws the wreckage that is already lying around, at the same radius
+  // the fireball has. This is the difference between a hull that explodes among
+  // its own sections and one that explodes in an empty patch of sky: the pieces
+  // it shed on the way down are still there, and the blast is what scatters
+  // them. A wreck is a heap; an explosion is what turns it into a field.
+  hf_debris_blast(&b->debris, ship->x, ship->y, blast * 1.4f, 60.0f + blast * 0.9f);
   if (living) {
     // A corpse rather than a fireball: a great burst of blood and tissue
     // outward from where the thing was, and a little of it still glowing.
@@ -949,6 +961,11 @@ static void tick_ship_damage(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, boo
   for (int i = 0; i < hit.n_detonations; i++) {
     const hf_detonation *det = &hit.detonations[i];
     hf_fx_blast(&b->fx, &b->fx_rng, det->x, det->y, det->r, 3);
+    // A magazine or a reactor going off is the biggest thing that happens to a
+    // wreck: it is what throws the sections apart instead of leaving them in a
+    // clump where the hull used to be. The visible blast is the same radius the
+    // push uses, so what the player sees going off is what moved the pieces.
+    hf_debris_blast(&b->debris, det->x, det->y, det->r * 1.8f, 150.0f + det->r * 1.4f);
     b->shake = fmaxf(b->shake, 0.5f);
   }
 }
