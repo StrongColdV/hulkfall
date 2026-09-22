@@ -1262,6 +1262,9 @@ func _update_sky() -> void:
 # of the run. Before that, the run flies itself, which is what makes an
 # unattended window behave like the deterministic headless runs the balance
 # numbers were measured on.
+# The mouse in world units, kept so a nudge can be told from a decision.
+var manual_mouse := Vector2.ZERO
+
 func sample_input() -> void:
 	var thrust := Vector2.ZERO
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
@@ -1275,14 +1278,23 @@ func sample_input() -> void:
 
 	var firing := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_SPACE)
 
+	# Moving the mouse is also taking the controls, and it was not.
+	#
+	# Handover used to need a key or a shot, so a player who reached for the
+	# pointer — which is what the crosshair invites — went on watching a bot fly
+	# the ship and concluded the controls were broken. It was the right
+	# conclusion. The threshold is a few pixels because a mouse that has been
+	# nudged by a pixel is not a decision.
+	var mouse := world.get_global_mouse_position()
 	if not manual:
-		if thrust != Vector2.ZERO or firing:
+		var moved := manual_mouse != Vector2.ZERO and mouse.distance_to(manual_mouse) > 3.0
+		manual_mouse = mouse
+		if thrust != Vector2.ZERO or firing or moved:
 			manual = true
 			sim.reset_input()
 		else:
 			return
 
-	var mouse := get_global_mouse_position()
 	sim.set_input(thrust.x, thrust.y, mouse.x, mouse.y, firing)
 
 # ── drawing ──────────────────────────────────────────────────────────────────
