@@ -125,4 +125,19 @@ int hf_hull_art_find(const hf_hull_art_set *set, const char *name);
 int hf_hull_art_modules(const hf_hull_art *a, hf_module *mods, int mod_cap, uint8_t *grid, int gw, int gh,
                         float hp_total);
 
+// Turns a drawn hull into a design the rest of the game already knows how to
+// fly, shoot and break. `ren` is needed because a sprite is what the renderers
+// draw and a surface is not.
+//
+// The hull's own surface is wrapped, not copied, so it has to outlive the
+// design — which it does, because it belongs to the registry entry. The damage
+// model cuts holes into that artwork and hands the pieces to debris, and a copy
+// would leave the wreckage carrying pixels nobody updated.
+//
+// Everything the generated path fills from its silhouette is filled here from
+// the grid: the half-widths from the widest covered cell in each row, the cell
+// size from the length over the row count, the engines from the slot file, and
+// the reactor from the module the conversion marked.
+bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design *out, uint64_t seed);
+
 #endif // HF_HULL_ART_H

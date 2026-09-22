@@ -414,3 +414,71 @@ int hf_hull_art_modules(const hf_hull_art *a, hf_module *mods, int mod_cap, uint
   if (core >= 0) mods[core].flags |= HF_MODF_CORE;
   return n;
 }
+
+// ── a drawn hull as a design ─────────────────────────────────────────────────
+
+bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design *out, uint64_t seed) {
+  if (!a || !out || !a->sprite) return false;
+  memset(out, 0, sizeof *out);
+
+  out->name = a->name;
+  out->class_line = a->name;
+  out->named = -1; // drawn hulls are not in HF_NAMED_HULLS
+  out->seed = seed;
+  out->gw = a->grid.cols;
+  out->gh = a->grid.rows;
+  out->length = a->length;
+  // World units per cell: the grid's rows span the hull nose to tail, so the
+  // cell size comes off the length and not off the resolution of the drawing.
+  out->cell = a->length / (float)a->grid.rows;
+
+  const int n = hf_hull_art_modules(a, out->mods, HF_MOD_MAX, out->grid, out->gw, out->gh,
+                                    a->length * a->length * 0.9f);
+  if (n <= 0) return false;
+  out->n_mods = n;
+
+  // Half-widths, from the widest covered cell in each row, as a count of cells
+  // from the centre. Nothing about a drawn hull needs this, but plenty of code
+  // reads it and a hull whose halfw says it is zero cells wide is a hull that
+  // some later function decides is degenerate.
+  const float mid = (float)a->grid.cols * 0.5f;
+  for (int r = 0; r < out->gh && r < HF_GRID_MAX; r++) {
+    float w = 0.0f;
+    for (int c = 0; c < out->gw; c++) {
+      if (!a->grid.cells[r * a->grid.cols + c]) continue;
+      const float d = fabsf((float)c + 0.5f - mid);
+      if (d > w) w = d;
+    }
+    out->halfw[r] = w;
+    out->halfw_base[r] = w;
+  }
+  out->has_wings = false;
+
+  for (int i = 0; i < n; i++) {
+    if (out->mods[i].flags & HF_MODF_CORE) {
+      out->core_mod = i;
+      break;
+    }
+  }
+
+  // Engines, from the slot file in sprite pixels to grid cells. Capped at the
+  // four the design carries; the tool finds up to eight because a drawn hull
+  // can have more nozzles than the generated ones ever did.
+  out->n_engines = 0;
+  for (int i = 0; i < a->n_engines && out->n_engines < 4; i++) {
+    const int c = (int)((a->engines[i].x - (float)a->grid.x0) / a->grid.cell);
+    const int r = (int)((a->engines[i].y - (float)a->grid.y0) / a->grid.cell);
+    if (c < 0 || c >= out->gw || r < 0 || r >= out->gh) continue; // a slot off the hull
+    out->engine_col[out->n_engines] = (int8_t)c;
+    out->n_engines++;
+    if (out->engine_row < r) out->engine_row = r;
+  }
+  if (out->n_engines == 0) out->engine_row = out->gh - 1;
+
+  out->sprite = hf_sprite_from_surface(ren, a->sprite);
+  if (!out->sprite) return false;
+  out->sprite_w = a->sprite->w;
+  out->sprite_h = a->sprite->h;
+  out->world_per_px = out->cell / a->grid.cell;
+  return true;
+}
