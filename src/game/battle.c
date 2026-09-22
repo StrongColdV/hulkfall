@@ -57,7 +57,13 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
   const bool big = size >= HF_SIZE_DESTROYER;
   switch (faction) {
     case HF_FACTION_PIRATE:
-      e->standoff = big ? 230.0f : 170.0f;
+      // Close enough to be a brawl rather than a standoff. 170/230 was the
+      // first value and it let a pirate hold its distance, which is not what a
+      // pirate does. This edit was made once, silently reverted by restoring
+      // battle.c from a backup taken before it, and reported to the user as
+      // done — so it is written down here and the numbers below were re-taken
+      // after putting it back.
+      e->standoff = big ? 130.0f : 110.0f;
       e->speed = big ? 120.0f : 175.0f;
       e->turn_rate = 2.6f;
       e->fire_rate = big ? 1.5f : 0.0f;
