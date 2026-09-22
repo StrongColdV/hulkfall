@@ -625,6 +625,136 @@ int main(int argc, char **argv) {
   printf("  spacing       closest pair %.2f of touching, at tick %d; %d ticks with an overlap (worst %d pairs)\n",
          (double)closest_pair, closest_tick, overlap_ticks, overlap_worst);
 
+  // ── is the relief the shader invents actually the ship's shape? ──
+  //
+  // The renderer derives a normal from the sprite by treating brightness as
+  // height: the slope between a texel and its neighbour becomes the surface.
+  // That is a guess about paint as much as about shape. A hull is drawn with
+  // flat panels of different colours, and a boundary between two coplanar panels
+  // is a large brightness step — so the shader draws a lit ridge down a seam
+  // that is not there. The question "does this hull need a baked normal map" is
+  // exactly the question "how much of the relief it draws comes from the paint
+  // rather than from the construction".
+  //
+  // Measured directly: the mean brightness gradient per pixel inside modules,
+  // away from their edges, against the same at the module edges. If the two are
+  // close, the relief is mostly the paint.
+  {
+    int32_t meta[4];
+    const int d = br.battle.art_start;
+    if (d >= 0 && hf_bridge_design_sprite(&br, d, meta, NULL)) {
+      const int w = meta[0], h = meta[1];
+      uint8_t *px = malloc((size_t)w * (size_t)h * 4);
+      const hf_ship_design *des = &br.battle.designs[d];
+      if (px && hf_bridge_design_sprite(&br, d, meta, px)) {
+        int *owner = malloc((size_t)w * (size_t)h * sizeof(int));
+        for (int i = 0; i < w * h; i++) owner[i] = -1;
+        for (int m = 0; m < des->n_mods; m++) {
+          const hf_module *mo = &des->mods[m];
+          for (int y = mo->py; y < mo->py + mo->ph; y++) {
+            if (y < 0 || y >= h) continue;
+            for (int x = mo->px; x < mo->px + mo->pw; x++) {
+              if (x < 0 || x >= w) continue;
+              owner[y * w + x] = m;
+            }
+          }
+        }
+        double inside = 0.0, edge = 0.0;
+        long n_in = 0, n_edge = 0;
+        for (int y = 1; y + 1 < h; y++) {
+          for (int x = 1; x + 1 < w; x++) {
+            const int o = owner[y * w + x];
+            if (o < 0 || px[((size_t)y * w + x) * 4 + 3] == 0) continue;
+            // The brightness gradient, which is the quantity the shader
+            // differentiates to get its normal.
+            const float l = 0.299f * px[((size_t)y * w + x - 1) * 4 + 0] +
+                            0.587f * px[((size_t)y * w + x - 1) * 4 + 1] +
+                            0.114f * px[((size_t)y * w + x - 1) * 4 + 2];
+            const float rgt = 0.299f * px[((size_t)y * w + x + 1) * 4 + 0] +
+                              0.587f * px[((size_t)y * w + x + 1) * 4 + 1] +
+                              0.114f * px[((size_t)y * w + x + 1) * 4 + 2];
+            const float up = 0.299f * px[((size_t)(y - 1) * w + x) * 4 + 0] +
+                             0.587f * px[((size_t)(y - 1) * w + x) * 4 + 1] +
+                             0.114f * px[((size_t)(y - 1) * w + x) * 4 + 2];
+            const float dn = 0.299f * px[((size_t)(y + 1) * w + x) * 4 + 0] +
+                             0.587f * px[((size_t)(y + 1) * w + x) * 4 + 1] +
+                             0.114f * px[((size_t)(y + 1) * w + x) * 4 + 2];
+            const float grad = fabsf(rgt - l) + fabsf(dn - up);
+            const hf_module *mo = &des->mods[o];
+            const int dx = x - mo->px < mo->px + mo->pw - 1 - x ? x - mo->px : mo->px + mo->pw - 1 - x;
+            const int dy = y - mo->py < mo->py + mo->ph - 1 - y ? y - mo->py : mo->py + mo->ph - 1 - y;
+            if (dx < 2 || dy < 2) {
+              edge += grad;
+              n_edge++;
+            } else {
+              inside += grad;
+              n_in++;
+            }
+          }
+        }
+        const double mi = n_in ? inside / (double)n_in : 0.0;
+        const double me = n_edge ? edge / (double)n_edge : 0.0;
+        printf("  relief        albedo:  gradient %5.0f inside modules, %5.0f at their edges"
+               "  -> %3.0f%% of the relief drawn from it is paint\n",
+               mi, me, me > 0.0 ? 100.0 * mi / me : 0.0);
+
+        // And the same measurement on what was baked instead. The claim is not
+        // that the normal map is prettier, it is that it inverts this ratio: a
+        // surface built from the construction has flat plates and steep joins,
+        // so nearly all of its gradient is at the joins.
+        //
+        // Measured on the same pixels, by the same rule, so the two lines are
+        // the same question asked of two answers.
+        uint8_t *nrm = malloc((size_t)w * (size_t)h * 4);
+        if (nrm) {
+          const int handle = i32[HF_SSI_SPRITE]; // only meaningful for ship[0]
+          (void)handle;
+          // The design's own handle: the sprite table is keyed by handle, and a
+          // design's pristine artwork is claimed every frame it is on screen.
+          int32_t nm[4];
+          const bool got = hf_bridge_design_normal(&br, d, nm, nrm) && nm[0] == w && nm[1] == h;
+          if (got) {
+            double ni = 0.0, ne = 0.0;
+            long nni = 0, nne = 0;
+            for (int y = 1; y + 1 < h; y++) {
+              for (int x = 1; x + 1 < w; x++) {
+                const int o = owner[y * w + x];
+                if (o < 0) continue;
+                // The tilt the map encodes, which is the quantity the shader
+                // actually uses.
+                const float xm = (float)nrm[((size_t)y * w + x - 1) * 4 + 0] / 255.0f * 2.0f - 1.0f;
+                const float xp = (float)nrm[((size_t)y * w + x + 1) * 4 + 0] / 255.0f * 2.0f - 1.0f;
+                const float ym = (float)nrm[((size_t)(y - 1) * w + x) * 4 + 1] / 255.0f * 2.0f - 1.0f;
+                const float yp = (float)nrm[((size_t)(y + 1) * w + x) * 4 + 1] / 255.0f * 2.0f - 1.0f;
+                const float grad = fabsf(xp - xm) + fabsf(yp - ym);
+                const hf_module *mo = &des->mods[o];
+                const int dx = x - mo->px < mo->px + mo->pw - 1 - x ? x - mo->px : mo->px + mo->pw - 1 - x;
+                const int dy = y - mo->py < mo->py + mo->ph - 1 - y ? y - mo->py : mo->py + mo->ph - 1 - y;
+                if (dx < 2 || dy < 2) {
+                  ne += grad;
+                  nne++;
+                } else {
+                  ni += grad;
+                  nni++;
+                }
+              }
+            }
+            const double bmi = nni ? ni / (double)nni : 0.0;
+            const double bme = nne ? ne / (double)nne : 0.0;
+            printf("  relief        baked:   gradient %5.2f inside modules, %5.2f at their edges"
+                   "  -> %3.0f%% of the relief drawn from it is paint\n",
+                   bmi, bme, bme > 0.0 ? 100.0 * bmi / bme : 0.0);
+          } else {
+            printf("  relief        baked:   no normal map reached the bridge\n");
+          }
+          free(nrm);
+        }
+        free(owner);
+      }
+      free(px);
+    }
+  }
+
   // ── and what losing the manoeuvring thrusters costs ──
   //
   // The only way to check this is to take a hull, shoot its RCS modules off one

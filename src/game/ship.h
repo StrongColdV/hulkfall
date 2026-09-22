@@ -236,6 +236,23 @@ typedef struct {
   // cuts holes into the copy, which is why there is no second un-contoured
   // version to keep in step.
   hf_sprite *sprite;
+  // The same hull as a surface, for the renderer's lighting: RGB is the normal,
+  // encoded 0..1 per channel.
+  //
+  // Baked rather than derived at the point of use, and the reason is a
+  // measurement rather than a preference. The renderer can get a normal out of
+  // the sprite for nothing, by treating brightness as height — and on a drawn
+  // hull that is almost entirely wrong: the mean brightness gradient inside a
+  // module measures 59 against 56 at the module's own edges, so a hundred and
+  // five per cent of the relief the shader draws comes from the paint. A red
+  // panel beside a grey one is coplanar and the shader lights the boundary of it
+  // as a ridge.
+  //
+  // What the hull actually is, this struct already knows: a grid of modules of
+  // known kinds with known pixel rectangles, which is a description of a surface
+  // made of plates at different heights with grooves between them. That is what
+  // the map is baked from. The paint stays the paint.
+  hf_sprite *normal;
   int sprite_w, sprite_h;
   float world_per_px;
 } hf_ship_design;
@@ -323,6 +340,15 @@ bool hf_named_hull_generate(hf_ship_design *d, SDL_Renderer *ren, int index);
 // deterministically: the same seed, faction and class always produce the same
 // ship, byte for byte.
 bool hf_ship_generate(hf_ship_design *d, SDL_Renderer *ren, hf_rng *rng, hf_faction faction, hf_size_class size);
+
+// Bakes the relief the hull's own construction implies, as a normal map.
+//
+// Analytic and from the module grid: a plate stands proud of the frame, a
+// recess falls away, and the join between two modules is a groove. No artwork is
+// read, so it costs one pass over the grid at design time and nothing per frame.
+// Returns false and leaves `d->normal` null when there is nothing to bake, which
+// the renderer treats as "light this hull the old way".
+bool hf_ship_bake_normal(hf_ship_design *d, SDL_Renderer *ren);
 
 void hf_ship_design_free(hf_ship_design *d);
 

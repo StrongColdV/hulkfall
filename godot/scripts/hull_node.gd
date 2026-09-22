@@ -18,6 +18,8 @@ const SUN_DIR := Vector2(-0.55, -0.83)
 var mat: ShaderMaterial
 var tex: Texture2D
 var span := Vector2.ZERO
+var _tex_normal: Texture2D
+var _use_normal := true
 
 func _init() -> void:
 	mat = ShaderMaterial.new()
@@ -32,6 +34,20 @@ func _init() -> void:
 # inherits the queue's environment and not the caller's.
 func set_flat(on: bool) -> void:
 	mat.set_shader_parameter("u_flat", on)
+
+# The relief the hull was baked with, or null. Set once per handle and never
+# again, like the artwork's identity: a hull that is shot to pieces has the same
+# construction, and what changes is how much of it is left, which the sprite's
+# own alpha already carries.
+func set_normal(t: Texture2D) -> void:
+	_tex_normal = t
+	mat.set_shader_parameter("u_normal_tex", t)
+	mat.set_shader_parameter("u_has_normal", t != null and _use_normal)
+
+# Development only, reached through --no-normal.
+func use_normal(on: bool) -> void:
+	_use_normal = on
+	mat.set_shader_parameter("u_has_normal", _tex_normal != null and on)
 
 func place(t: Texture2D, world_per_px: float, at: Vector2, rot_deg: float) -> void:
 	position = at

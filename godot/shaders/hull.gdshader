@@ -60,6 +60,27 @@ uniform float u_spec_energy : hint_range(0.0, 4.0) = 1.0;
 // mistake this project has already paid for more than once.
 uniform bool u_flat = false;
 
+// The relief the hull was baked with, and whether there is one.
+//
+// This shader used to have only one way to know the shape of a hull: treat the
+// sprite's brightness as height and take the slope between a texel and its
+// neighbour. That is a guess about paint as much as about shape, and on a drawn
+// hull it is almost entirely wrong — measured, the mean brightness gradient
+// inside a module is 105% of the gradient at the module's own edge, so a red
+// panel beside a grey one lights up along their boundary as if a ridge ran down
+// it, and the ship's actual construction contributes nothing.
+//
+// So the simulation bakes the relief instead, from the module grid: plates at
+// heights by kind, bevelled at their edges, which is what a hull is. The same
+// measurement on that map gives 44% instead of 105%, and the absolute tilt it
+// invents where the hull is flat is about two and a half times smaller.
+//
+// The fallback stays for hulls with no baked map — wreckage and anything the
+// simulation has not baked — because a hull lit the old way is a great deal
+// better than a hull lit by nothing.
+uniform sampler2D u_normal_tex : hint_normal;
+uniform bool u_has_normal = false;
+
 // Point lights, in this hull's local space. The ship carries its own material,
 // so each hull gets these already rotated into its frame by the caller.
 const int MAX_LIGHTS = 12;
@@ -118,16 +139,24 @@ void fragment() {
 	if (out_col.a <= 0.003 || u_flat) {
 		COLOR = out_col;
 	} else {
-		vec2 texel = TEXTURE_PIXEL_SIZE;
-		float h_l = height_of(texture(TEXTURE, UV - vec2(texel.x, 0.0)));
-		float h_r = height_of(texture(TEXTURE, UV + vec2(texel.x, 0.0)));
-		float h_u = height_of(texture(TEXTURE, UV - vec2(0.0, texel.y)));
-		float h_d = height_of(texture(TEXTURE, UV + vec2(0.0, texel.y)));
+		vec3 n;
+		if (u_has_normal) {
+			// The baked map, straight. No strength multiplier: the slope was
+			// applied when it was baked, once, and applying it again here would
+			// be a second copy of a number that belongs in one place.
+			n = normalize(texture(u_normal_tex, UV).xyz * 2.0 - 1.0);
+		} else {
+			vec2 texel = TEXTURE_PIXEL_SIZE;
+			float h_l = height_of(texture(TEXTURE, UV - vec2(texel.x, 0.0)));
+			float h_r = height_of(texture(TEXTURE, UV + vec2(texel.x, 0.0)));
+			float h_u = height_of(texture(TEXTURE, UV - vec2(0.0, texel.y)));
+			float h_d = height_of(texture(TEXTURE, UV + vec2(0.0, texel.y)));
 
-		// Slope to a normal. +Y is down in canvas space, hence the sign on the
-		// vertical term: without it the light comes from the wrong side.
-		vec3 n = normalize(vec3((h_l - h_r) * u_normal_strength,
-				(h_u - h_d) * u_normal_strength, 1.0));
+			// Slope to a normal. +Y is down in canvas space, hence the sign on
+			// the vertical term: without it the light comes from the wrong side.
+			n = normalize(vec3((h_l - h_r) * u_normal_strength,
+					(h_u - h_d) * u_normal_strength, 1.0));
+		}
 
 		vec3 lit = u_ambient * u_ambient_energy * out_col.rgb;
 

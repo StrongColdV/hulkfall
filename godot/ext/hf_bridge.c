@@ -45,7 +45,7 @@ static void set_error(const char *fmt, ...) {
 // ship that is the count of living modules, which is exactly the thing that
 // changes when a hull is holed. Using it rather than hashing pixels keeps the
 // per-frame cost at zero and the detection exact.
-static void sprite_claim(hf_bridge *br, int handle, const hf_sprite *spr, int hint) {
+static void sprite_claim(hf_bridge *br, int handle, const hf_sprite *spr, const hf_sprite *nrm, int hint) {
   if (handle <= HF_SPRITE_NONE || handle >= HF_SPRITE_MAX || !spr) return;
   hf_sprite_slot *s = &br->slots[handle];
   if (s->used && s->spr == spr && s->hint == hint) return;
@@ -53,6 +53,7 @@ static void sprite_claim(hf_bridge *br, int handle, const hf_sprite *spr, int hi
   const bool new_identity = !s->used || s->spr != spr;
   s->used = true;
   s->spr = spr;
+  s->nrm = nrm;
   s->hint = hint;
   s->version++;
   if (new_identity) {
@@ -290,7 +291,7 @@ static void write_ship(hf_bridge *br, writer *w, const hf_ship *s, const hf_enem
   if (spr) {
     const bool pristine = (spr == d->sprite);
     handle = pristine ? (int)(HF_SPRITE_DESIGN_BASE + design_slot) : own_slot;
-    sprite_claim(br, handle, spr, pristine ? 0 : s->n_alive);
+    sprite_claim(br, handle, spr, d->normal, pristine ? 0 : s->n_alive);
   }
 
   const uint32_t flags = ship_flags(&br->battle, e, is_player);
@@ -544,7 +545,7 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
     const hf_debris *d = &b->debris.items[i];
     if (!d->alive || !d->sprite) continue;
     const int handle = (int)(HF_SPRITE_DEBRIS_BASE + i);
-    sprite_claim(br, handle, d->sprite, 0);
+    sprite_claim(br, handle, d->sprite, NULL, 0);
     wf(&w, d->x);
     wf(&w, d->y);
     wf(&w, d->rot * 57.29578f);
@@ -709,6 +710,28 @@ bool hf_bridge_sprite_pixels(hf_bridge *br, int handle, uint8_t *out) {
   const hf_sprite_slot *s = &br->slots[handle];
   if (!s->used || !s->spr) return false;
   return sprite_read_rgba(br, s->spr, out);
+}
+
+bool hf_bridge_sprite_normal(hf_bridge *br, int handle, uint8_t *out) {
+  if (handle <= HF_SPRITE_NONE || handle >= HF_SPRITE_MAX || !out) return false;
+  const hf_sprite_slot *s = &br->slots[handle];
+  if (!s->used || !s->nrm) return false;
+  return sprite_read_rgba(br, s->nrm, out);
+}
+
+bool hf_bridge_design_normal(hf_bridge *br, int design_idx, int32_t meta[4], uint8_t *out) {
+  if (!br->running) return false;
+  const hf_battle *b = &br->battle;
+  const hf_ship_design *d = NULL;
+  if (design_idx >= 0 && design_idx < b->n_designs) d = &b->designs[design_idx];
+  else if (design_idx == b->n_designs) d = &b->player_design;
+  if (!d || !d->normal) return false;
+  meta[0] = d->normal->w;
+  meta[1] = d->normal->h;
+  meta[2] = (int32_t)d->faction;
+  meta[3] = (int32_t)d->size;
+  if (!out) return true;
+  return sprite_read_rgba(br, d->normal, out);
 }
 
 bool hf_bridge_design_sprite(hf_bridge *br, int design_idx, int32_t meta[4], uint8_t *out) {

@@ -19,6 +19,18 @@ func set_flat(on: bool) -> void:
 	for node in _pool:
 		node.set_flat(on)
 
+# Development only, reached through --no-normal. Puts every hull back on the
+# luminance-derived normal, so the same seed and tick can be rendered with the
+# baked relief and without it. A lighting model cannot be judged from one frame
+# of itself, and this one's whole claim is comparative: that the relief comes
+# from the ship's construction instead of from its paint.
+var _normal := true
+
+func set_normal_enabled(on: bool) -> void:
+	_normal = on
+	for node in _pool:
+		node.use_normal(on)
+
 func _ready() -> void:
 	# battle is normally assigned by the scene that creates this node; the group
 	# lookup is the fallback.
@@ -60,6 +72,11 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 
 		var node: Node2D = _at(used)
 		used += 1
+		# The relief, if this hull was baked with one. Set before `place` so the
+		# first frame the hull is drawn is already lit by it rather than by the
+		# luminance fallback for one frame and then switching.
+		var nrm: Texture2D = battle.normals.get(i[base + HulkfallBattle.SI_SPRITE]) if _normal else null
+		node.set_normal(nrm)
 		node.place(tex, f[b + HulkfallBattle.SH_WORLD_PER_PX],
 				Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y]),
 				f[b + HulkfallBattle.SH_ROT])

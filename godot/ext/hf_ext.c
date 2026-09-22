@@ -145,6 +145,7 @@ typedef enum {
   HF_M_SPRITE_META,
   HF_M_SPRITE_PIXELS,
   HF_M_DESIGN_SPRITE,
+  HF_M_SPRITE_NORMAL,
   HF_M_DESIGN_COUNT,
   HF_M_RESET_INPUT,
   HF_M_SET_INPUT,
@@ -207,6 +208,7 @@ static const hf_method_def METHODS[] = {
      {"floats", "ints", "float_cap", "int_cap"}},
     {"sprite_meta", HF_M_SPRITE_META, HF_V_BOOL, 2, {HF_V_INT, HF_V_PACKED_I32}, {"handle", "out"}},
     {"sprite_pixels", HF_M_SPRITE_PIXELS, HF_V_BOOL, 2, {HF_V_INT, HF_V_PACKED_U8}, {"handle", "out"}},
+    {"sprite_normal", HF_M_SPRITE_NORMAL, HF_V_BOOL, 2, {HF_V_INT, HF_V_PACKED_U8}, {"handle", "out"}},
     {"design_sprite", HF_M_DESIGN_SPRITE, HF_V_BOOL, 3, {HF_V_INT, HF_V_PACKED_I32, HF_V_PACKED_U8},
      {"index", "meta", "out"}},
     {"design_count", HF_M_DESIGN_COUNT, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
@@ -386,6 +388,22 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
       // reallocated by any call that touches it, so it is written exactly once,
       // at the end, by a plain copy.
       if (!hf_bridge_sprite_pixels(&s->br, (int)a[0].i, tmp)) return;
+      memcpy(out, tmp, (size_t)need);
+      r->i = 1;
+      return;
+    }
+
+    case HF_M_SPRITE_NORMAL: {
+      uint8_t *out = u8_view(a[1].obj);
+      r->kind = HF_V_BOOL;
+      r->i = 0;
+      if (!s->started || !out) return;
+      int32_t meta[4];
+      if (!hf_bridge_sprite_meta(&s->br, (int)a[0].i, meta) || meta[0] <= 0) return;
+      const int need = meta[0] * meta[1] * 4;
+      uint8_t *tmp = sim_pixels_for(s, need);
+      if (!tmp) return;
+      if (!hf_bridge_sprite_normal(&s->br, (int)a[0].i, tmp)) return;
       memcpy(out, tmp, (size_t)need);
       r->i = 1;
       return;

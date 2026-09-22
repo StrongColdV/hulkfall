@@ -3547,6 +3547,13 @@ static bool bake_ship(hf_ship_design *d, SDL_Renderer *ren, hf_rng *rng) {
   // traced once here, at bake time; a damaged instance inherits it by copying
   // this sprite, so no per-hit pass ever has to reproduce it.
   hf_sprite_outline(ren, d->sprite, hf_shade(hf_faction_color(d->faction), 0.16f), HF_CONTOUR_PX);
+
+  // And the lighting surface. Baked after the artwork because it is derived from
+  // the grid rather than from the picture, and once per design rather than per
+  // frame because the grid never changes — a hull that has been shot to pieces
+  // keeps the same construction, and what changes is which parts of it are still
+  // there, which the renderer already knows from the sprite's own alpha.
+  hf_ship_bake_normal(d, ren);
   return true;
 }
 
@@ -3657,6 +3664,165 @@ void hf_ship_design_free(hf_ship_design *d) {
   if (!d) return;
   if (d->sprite) hf_sprite_free(d->sprite);
   d->sprite = NULL;
+  if (d->normal) hf_sprite_free(d->normal);
+  d->normal = NULL;
+}
+
+// ── the relief the construction implies ──────────────────────────────────────
+//
+// A hull is a grid of plates. Some stand proud — armour, a casemate, a weapon
+// mount — and some are recessed, and between any two of them is a groove the
+// width of a pixel or two. None of that is in the artwork as a shape; it is in
+// the artwork as a drawing of a shape, which is a different thing, and telling
+// the two apart is exactly what the renderer cannot do on its own.
+//
+// So the height comes from here instead. Each module gets a height from its
+// kind, and falls away over the last few pixels before its own edge, which
+// turns every module into a bevelled plate and every join into a groove. The
+// sunlight then rakes across the ship's construction rather than across its
+// paint.
+//
+// Deliberately not read from the artwork: a hull's colour is not its shape, and
+// the whole reason this exists is the measurement that said so — the brightness
+// gradient inside a module is 105% of the gradient at its edges.
+static float normal_height_for_kind(uint8_t kind) {
+  switch (kind) {
+    // Standing proud: the things a hull is armoured around, and the things the
+    // player is meant to be able to pick out from above.
+    case HF_CELL_ARMOR_HEAVY: return 1.00f;
+    case HF_CELL_ARMOR: return 0.78f;
+    case HF_CELL_WEAPON: return 0.92f;
+    case HF_CELL_ENGINE: return 0.70f;
+    case HF_CELL_RCS: return 0.62f;
+    case HF_CELL_SENSOR: return 0.86f;
+    case HF_CELL_REACTOR: return 0.88f;
+    case HF_CELL_BRIDGE: return 0.84f;
+    // Recessed: the machinery under the plating, which is what the player is
+    // shooting at and what should read as a hole in the deck.
+    case HF_CELL_HANGAR: return 0.30f;
+    case HF_CELL_MAGAZINE: return 0.34f;
+    case HF_CELL_FUEL: return 0.36f;
+    case HF_CELL_SPAR: return 0.60f;
+    case HF_CELL_STRUCTURE:
+    default: return 0.48f;
+  }
+}
+
+// How far in from a module's edge the plate bevels, in sprite pixels. Two is
+// about a cell's worth of drawing at every class the game builds, and a bevel
+// wider than a cell would swallow the module whole.
+#define HF_NORMAL_BEVEL_PX 2.0f
+
+bool hf_ship_bake_normal(hf_ship_design *d, SDL_Renderer *ren) {
+  if (!d || !ren || d->sprite_w <= 0 || d->sprite_h <= 0 || d->n_mods <= 0) return false;
+  const int w = d->sprite_w, h = d->sprite_h;
+
+  float *height = calloc((size_t)w * (size_t)h, sizeof(float));
+  if (!height) return false;
+
+  // Each module is a plate with its own height and a bevelled edge. Later
+  // modules overwrite earlier ones where their rectangles overlap, which is
+  // what the artwork does too: the grid is a tiling, and a cell belongs to the
+  // module that was placed on it.
+  for (int m = 0; m < d->n_mods; m++) {
+    const hf_module *mo = &d->mods[m];
+    const float base = normal_height_for_kind(mo->kind);
+    for (int y = mo->py; y < mo->py + mo->ph; y++) {
+      if (y < 0 || y >= h) continue;
+      for (int x = mo->px; x < mo->px + mo->pw; x++) {
+        if (x < 0 || x >= w) continue;
+        const int dxl = x - mo->px, dxr = mo->px + mo->pw - 1 - x;
+        const int dyt = y - mo->py, dyb = mo->py + mo->ph - 1 - y;
+        int edge = dxl < dxr ? dxl : dxr;
+        if (dyt < edge) edge = dyt;
+        if (dyb < edge) edge = dyb;
+        // A bevel, not a step: a hard edge between two plates one pixel apart
+        // produces a normal that flips through ninety degrees and lights as a
+        // black line. The groove is real, the cliff is not.
+        const float t = edge < HF_NORMAL_BEVEL_PX ? (float)edge / HF_NORMAL_BEVEL_PX : 1.0f;
+        height[(size_t)y * w + x] = base * (0.55f + 0.45f * t);
+      }
+    }
+  }
+
+  // Sobel, then encode. The scale is what turns a one-pixel groove into a slope
+  // the sun can catch; it is the same kind of number as the shader's own
+  // u_normal_strength and lives here because here it is applied once.
+  uint8_t *px = malloc((size_t)w * (size_t)h * 4);
+  if (!px) {
+    free(height);
+    return false;
+  }
+  const float slope = 1.2f;
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      const int xm = x > 0 ? x - 1 : x, xp = x + 1 < w ? x + 1 : x;
+      const int ym = y > 0 ? y - 1 : y, yp = y + 1 < h ? y + 1 : y;
+      const float hl = height[(size_t)y * w + xm], hr = height[(size_t)y * w + xp];
+      const float hu = height[(size_t)ym * w + x], hd = height[(size_t)yp * w + x];
+      float nx = (hl - hr) * slope;
+      float ny = (hu - hd) * slope;
+      const float len = sqrtf(nx * nx + ny * ny + 1.0f);
+      nx /= len;
+      ny /= len;
+      const float nz = 1.0f / len;
+      uint8_t *o = &px[((size_t)y * w + x) * 4];
+      o[0] = (uint8_t)((nx * 0.5f + 0.5f) * 255.0f + 0.5f);
+      o[1] = (uint8_t)((ny * 0.5f + 0.5f) * 255.0f + 0.5f);
+      o[2] = (uint8_t)((nz * 0.5f + 0.5f) * 255.0f + 0.5f);
+      // Coverage is the union of the modules, which is a superset of the
+      // artwork: the corners of a cell are hull as far as the grid is concerned
+      // and sky as far as the drawing is. The renderer multiplies by the
+      // sprite's own alpha, so the difference is never seen — what matters is
+      // that no hull pixel is left with no normal at all.
+      o[3] = 255;
+    }
+  }
+  free(height);
+
+  // Uploaded straight into the texture rather than through a surface, and that
+  // is not a shortcut. `hf_sprite_from_surface` keeps a *borrowed* pointer to
+  // the surface it was given, because every other caller's surface outlives the
+  // sprite — the artwork registry holds them for the life of the run. Here the
+  // surface would be freed on the next line, and the sprite would be left
+  // pointing at freed memory that the bridge reads back whenever the renderer
+  // asks for this hull's relief. It did, for one build, and the numbers it
+  // reported were of whatever had been allocated there since.
+  if (d->normal) hf_sprite_free(d->normal);
+  d->normal = hf_sprite_new(ren, w, h);
+  if (!d->normal) {
+    free(px);
+    return false;
+  }
+  // ARGB8888 in memory on a little-endian machine is B,G,R,A, and the encoder
+  // above writes R,G,B,A.
+  {
+    SDL_Surface *tmp = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, px, w * 4);
+    if (!tmp) {
+      hf_sprite_free(d->normal);
+      d->normal = NULL;
+      free(px);
+      return false;
+    }
+    SDL_Surface *argb = SDL_ConvertSurface(tmp, SDL_PIXELFORMAT_ARGB8888);
+    SDL_DestroySurface(tmp);
+    if (!argb) {
+      hf_sprite_free(d->normal);
+      d->normal = NULL;
+      free(px);
+      return false;
+    }
+    const bool ok = SDL_UpdateTexture(d->normal->tex, NULL, argb->pixels, argb->pitch);
+    SDL_DestroySurface(argb);
+    if (!ok) {
+      hf_sprite_free(d->normal);
+      d->normal = NULL;
+      free(px);
+      return false;
+    }
+  }
+  free(px);
+  return true;
 }
 
 void hf_ship_connected(const hf_ship_design *d, const uint8_t *alive, uint8_t *reachable) {

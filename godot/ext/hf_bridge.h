@@ -385,6 +385,10 @@ typedef struct {
   bool used;
   const hf_sprite *spr; // identity, for change detection only
   int w, h;
+  // The relief this handle's hull was baked with, or NULL. It never changes
+  // once baked — a hull that has been shot to pieces keeps its construction —
+  // so it is uploaded once per handle and the version counter ignores it.
+  const hf_sprite *nrm;
   // What its owner knows about its own artwork. For a ship this is the number
   // of living modules: the one thing that changes exactly when the pixels do.
   int hint;
@@ -444,6 +448,16 @@ bool hf_bridge_sprite_meta(hf_bridge *br, int handle, int32_t meta[4]);
 // Copies the sprite's pixels out as RGBA8, top-left origin, `out` sized
 // w*h*4 from a previous sprite_meta call.
 bool hf_bridge_sprite_pixels(hf_bridge *br, int handle, uint8_t *out);
+
+// The same handle's baked normal map, or false when the hull has none — which
+// is a hull the renderer lights the old way rather than a failure.
+//
+// Reached through the handle rather than through the design because that is how
+// the renderer has it: it is holding a handle the snapshot gave it and nothing
+// else. `hf_bridge_design_normal` is the same thing asked by design index, for
+// the tests, which is the only caller that has one.
+bool hf_bridge_sprite_normal(hf_bridge *br, int handle, uint8_t *out);
+bool hf_bridge_design_normal(hf_bridge *br, int design_idx, int32_t meta[4], uint8_t *out);
 
 // Reads a design's pristine artwork directly, for the hangar and for previews
 // where no ship instance exists yet.

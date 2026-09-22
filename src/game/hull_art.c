@@ -723,6 +723,11 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   out->sprite_w = a->sprite->w;
   out->sprite_h = a->sprite->h;
   out->world_per_px = out->cell / a->grid.cell;
+  // The same lighting surface a generated hull gets, from the same grid: a
+  // drawn hull's construction is the cells the drawing was cut into, and the
+  // measurement that justified baking it at all — 105% of the brightness
+  // gradient living inside modules — was taken on one of these.
+  hf_ship_bake_normal(out, ren);
   return true;
 }
 

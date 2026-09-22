@@ -290,6 +290,9 @@ var world: Node2D
 # --no-wash: the light a blast throws on the sky, which has to be switchable
 # or the claim about it can only be admired rather than measured.
 var _wash := true
+# --no-normal: light the hulls from the sprite's brightness instead of the baked
+# relief, so the two can be compared on the same seed and tick.
+var _normal_maps := true
 var glow_behind: Node2D
 var debris_layer: Node2D
 var hull_field: Node2D
@@ -316,6 +319,10 @@ var ints := PackedInt32Array()
 var caps := PackedInt32Array()
 var meta_buf := PackedInt32Array()
 var sprite_buf := PackedByteArray()
+# One baked normal map per sprite handle, where the hull has one. Kept beside
+# `textures` rather than inside it because the two have different lifetimes: the
+# artwork is re-uploaded every time a hull is holed, the relief never.
+var normals := {}
 
 var accumulator := 0.0
 var running := false
@@ -406,6 +413,11 @@ func _parse_args() -> void:
 				blast_radius = float(args[i + 2])
 		elif args[i] == "--flat-hull":
 			flat_hull = true
+		elif args[i] == "--no-normal":
+			# Development only: light every hull the old way, from the sprite's
+			# own brightness. The claim about the baked relief is a comparison,
+			# so it needs both halves of the comparison.
+			_normal_maps = false
 		elif args[i] == "--skip" and i + 1 < args.size():
 			skip_seconds = float(args[i + 1])
 		elif args[i] == "--no-glow":
@@ -901,6 +913,7 @@ func _build_scene() -> void:
 	hull_field = Node2D.new()
 	hull_field.name = "Hulls"
 	hull_field.set_script(load("res://scripts/hull_field.gd"))
+	hull_field.set_normal_enabled(_normal_maps)
 	hull_field.battle = self
 	world.add_child(hull_field)
 	if flat_hull:
@@ -1283,6 +1296,16 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 		membranes.erase(handle)
 	else:
 		tex.update(img)
+	# The relief the hull was baked with, if it has one. Uploaded once per
+	# handle: it is derived from the module grid, which does not change when a
+	# ship is shot, so unlike the artwork it has no version to track.
+	if not normals.has(handle):
+		sprite_buf.resize(w * h * 4)
+		if sim.sprite_normal(handle, sprite_buf):
+			var nimg := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, sprite_buf)
+			if nimg != null:
+				normals[handle] = ImageTexture.create_from_image(nimg)
+		sprite_buf.resize(0)
 	# Built on the first upload for a handle and never again, so a hit — which
 	# re-uploads the artwork — costs nothing here. The first upload of a design's
 	# handle is its pristine sprite, which is the shape the emitter was built to
@@ -1309,6 +1332,11 @@ func _prune_textures() -> void:
 	for handle in dead:
 		textures.erase(handle)
 		tex_version.erase(handle)
+		# The relief goes with the artwork it belongs to. It is re-uploaded from
+		# the simulation the next time that handle is used, which costs one call
+		# and keeps the two tables the same shape — a normal map kept after its
+		# sprite was pruned is a texture nothing can ever ask for again.
+		normals.erase(handle)
 		tex_seen.erase(handle)
 		membranes.erase(handle)
 
