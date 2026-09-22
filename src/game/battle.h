@@ -39,7 +39,12 @@
 // of them: an elite that is a specific ship with its own silhouette is worth
 // more to the player than a rolled hull with three times the hit points, and
 // it costs nothing extra to bake nine more designs at load.
-#define HF_BATTLE_DESIGNS 32
+// Room for the generated roster, the drawn hulls that replace part of it, the
+// bosses and the named elites. It was thirty-two, which left exactly eighteen
+// for the six factions at three sizes each and no room at all for a drawing:
+// widening it is what lets all twelve of the user's pirate hulls into the first
+// level instead of the three the faction's own slots could hold.
+#define HF_BATTLE_DESIGNS 48
 // The rolled hulls stop here; the boss hulls are generated at this fixed base
 // so that boss N always maps to design HF_BOSS_DESIGN_BASE + N.
 //
@@ -52,7 +57,12 @@
 // was never being asked.
 //
 // The budget still fits: 18 rolled, 4 boss, 9 named is 31 of the 32 slots.
-#define HF_BOSS_DESIGN_BASE 18
+// The generated roster is six factions by three sizes, eighteen. The drawn
+// hulls go after it, and the bosses after them, so `pick_design` — which never
+// looks past this — sees every one of the twelve as an ordinary enemy and the
+// capitals among them are held back by the wave's own size ceiling rather than
+// by not being in the table.
+#define HF_BOSS_DESIGN_BASE 30
 // And the named hulls at this one, so that named hull N is always
 // HF_NAMED_DESIGN_BASE + N. Nothing picks them by index for ordinary spawns:
 // `pick_design` never looks past HF_BOSS_DESIGN_BASE.

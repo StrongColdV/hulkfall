@@ -230,27 +230,28 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     static const hf_size_class sizes[3] = {HF_SIZE_FIGHTER, HF_SIZE_FRIGATE, HF_SIZE_DESTROYER};
     for (int f = 0; f < HF_FACTION_COUNT && b->n_designs < HF_BOSS_DESIGN_BASE; f++) {
       for (int s = 0; s < 3 && b->n_designs < HF_BOSS_DESIGN_BASE; s++) {
-        // A drawn hull takes the slot when the faction has one of this size.
-        //
-        // The user asked for the first level to be their pirates and for the
-        // generated hulls to stay in the tree unused, and this is the seam that
-        // does both: the registry is consulted first, and a faction with no
-        // drawings — which is every faction but this one — falls through to the
-        // generator exactly as before. Delete assets/ships/pirate and the game
-        // is what it was.
-        //
-        // One slot per faction per size is what the roster has, so three of the
-        // twelve can appear this way. Widening it so all twelve do is the next
-        // step and is a change to this table rather than to any of the above.
-        const int drawn = (f == HF_FACTION_PIRATE) ? hf_hull_art_of_class(&b->art, (int)sizes[s], 0) : -1;
-        if (drawn >= 0 && hf_hull_art_design(&b->art.items[drawn], ren, &b->designs[b->n_designs],
-                                          b->seed + 31u * (uint64_t)s, (hf_faction)f)) {
-          b->n_designs++;
-          continue;
-        }
         if (hf_ship_generate(&b->designs[b->n_designs], ren, &b->rng, (hf_faction)f, sizes[s])) b->n_designs++;
       }
     }
+  // The drawn hulls, all of them, after the generated roster and before the
+  // bosses. They are ordinary enemies as far as anything downstream is
+  // concerned; what keeps a drawn dreadnought out of the first thirty seconds
+  // is the wave's own size ceiling, which is where that decision already lived.
+  //
+  // Every hull in the directory goes in, not one per size class. The faction
+  // slots above can hold three of them and that is why only three appeared:
+  // the roster had one slot per faction per size and the drawings had nowhere
+  // to go.
+  b->art_start = b->n_designs;
+  if (b->art.n > 0 && b->art_start < HF_BOSS_DESIGN_BASE) {
+    for (int i = 0; i < b->art.n && b->n_designs < HF_BOSS_DESIGN_BASE; i++) {
+      if (hf_hull_art_design(&b->art.items[i], ren, &b->designs[b->n_designs],
+                             b->seed + 7919u * (uint64_t)(i + 1), HF_FACTION_PIRATE)) {
+        b->n_designs++;
+      }
+    }
+  }
+
     // Boss hulls: the named ships, one per roster entry, generated at the
     // fixed base index so that boss N always maps to design
     // HF_BOSS_DESIGN_BASE + N. These take no random stream at all, so a boss
