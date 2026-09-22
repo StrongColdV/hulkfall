@@ -1,0 +1,4 @@
+# written by tools/hull-slots.py -- engines only; guns are placed by eye
+# x y radius, in sprite pixels, origin top-left, nose up
+engine 147 448 10
+engine 104 477 6
