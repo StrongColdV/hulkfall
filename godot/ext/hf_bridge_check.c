@@ -285,7 +285,6 @@ static bool breakup_drill(uint64_t seed, int design_idx, breakup_report *out) {
   // a different ending that sheds nothing. Walking the aim point through the
   // centre killed the ship the one way that cannot produce a breakup, and the
   // drill spent a whole run measuring the wrong ending.
-  int cursor = 0;
   for (int t = 0; t < 60 * 90 && !broke; t++) {
     if (e->ship.design == want && t % 8 == 0) {
       // Aimed at a module rather than at a point along the spine, and never at
@@ -294,16 +293,52 @@ static bool breakup_drill(uint64_t seed, int design_idx, breakup_report *out) {
       // ending that sheds no sections at all. This drill has now reported that
       // a pirate cruiser cannot be killed at all, and that a capital comes apart
       // into nothing, both for that one reason.
-      for (int k = 0; k < want->n_mods; k++) {
-        const int idx = (cursor + k) % want->n_mods;
-        if (!e->ship.alive[idx]) continue;
-        if (want->mods[idx].flags & HF_MODF_CORE) continue;
-        cursor = idx + 1;
+      // A cut across the waist, which is the cut the fuse models and the cut a
+      // player actually makes.
+      //
+      // Two earlier patterns were both wrong and both looked like a broken
+      // debris system rather than a broken drill. Index order walked into the
+      // reactor for some hulls, and a dead reactor is a detonation that sheds
+      // nothing. Working inwards from the outermost module chewed the perimeter
+      // instead: a hull whose keel is intact keeps every plate reachable, so
+      // nothing ever came loose and the drill reported zero bodies for two of
+      // its three cases. Neither is what happens in a fight — a ship is sawn in
+      // half across the beam, which is why the spine is the thing that fails.
+      //
+      // So: the outboard-most living module near the reactor's position along
+      // the hull, which cuts inwards from both flanks at once.
+      int idx = -1;
+      {
+        const int core = want->core_mod;
+        const float cy = core >= 0 ? want->mods[core].wy : 0.0f;
+        const float band = want->cell * 3.0f;
+        float best = -1.0f;
+        for (int k = 0; k < want->n_mods; k++) {
+          if (!e->ship.alive[k]) continue;
+          if (want->mods[k].flags & HF_MODF_CORE) continue;
+          if (fabsf(want->mods[k].wy - cy) > band) continue;
+          const float across = fabsf(want->mods[k].wx);
+          if (across > best) {
+            best = across;
+            idx = k;
+          }
+        }
+        // Nothing on the waist band left — a hull cut down to a spine. Finish it
+        // wherever there is anything.
+        if (idx < 0) {
+          for (int k = 0; k < want->n_mods; k++) {
+            if (!e->ship.alive[k]) continue;
+            if (want->mods[k].flags & HF_MODF_CORE) continue;
+            idx = k;
+            break;
+          }
+        }
+      }
+      if (idx >= 0) {
         const float c = cosf(e->ship.rot), sn = sinf(e->ship.rot);
         const float mx = e->ship.x + want->mods[idx].wx * c - want->mods[idx].wy * sn;
         const float my = e->ship.y + want->mods[idx].wx * sn + want->mods[idx].wy * c;
         hf_ship_damage(&e->ship, d.gfx.ren, mx, my, 150.0f, 0.0f, 0.0f, &d.battle.rng, 3);
-        break;
       }
     }
     hf_bridge_step(&d, HF_TICK_DT);
@@ -571,6 +606,12 @@ int main(int argc, char **argv) {
   printf("  snapshot      %d floats, %d ints (caps %d / %d)\n", last_floats, last_ints, HF_SNAP_FLOAT_CAP,
          HF_SNAP_INT_CAP);
   printf("  scene         %d ships, %d shots, %d particles, %d wreck pieces\n", ships, shots, fx, debris);
+  // How much wreckage the run produced in total, which is the number that says
+  // whether hulls come apart in play at all. The instantaneous count above is
+  // taken on one tick and a body lives fifteen seconds, so it says very little.
+  printf("  shedding      %llu bodies over %.0fs, %llu sections detached\n",
+         (unsigned long long)br.battle.debris.spawned, (double)seconds,
+         (unsigned long long)br.battle.chunks_detached);
   const int stats = HF_SNAP_HEADER + HF_SNAP_CAMERA;
   printf("  run           time %.1fs  outcome %d  level %d  kills %.0f\n", br.battle.run_time,
          (int)f32[HF_SH_OUTCOME], (int)f32[HF_SH_LEVEL], f32[stats + HF_SS_KILLS]);
@@ -750,12 +791,32 @@ int main(int argc, char **argv) {
         int kinds[HF_CELL_KIND_COUNT];
         memset(kinds, 0, sizeof kinds);
         for (int i = 0; i < d->n_mods; i++) kinds[d->mods[i].kind]++;
-        printf("  anatomy       design %d (%dx%d px, %.0f units), %d modules:", first_drawn, d->sprite_w,
-               d->sprite_h, (double)d->length, d->n_mods);
+        printf("  anatomy       drawn  design %2d (%3dx%-3d px, %3.0f units), %3d modules:", first_drawn,
+               d->sprite_w, d->sprite_h, (double)d->length, d->n_mods);
         for (int k = 1; k < HF_CELL_KIND_COUNT; k++) {
           if (kinds[k]) printf(" %s %d", hf_cell_kind_name((hf_cell_kind)k), kinds[k]);
         }
         printf("\n");
+
+        // And a generated hull of the same class beside it, because the two are
+        // supposed to be the same kind of object. A drawn capital whose keel is
+        // half its modules cannot be broken in half until it is nearly dead,
+        // while a generated one breaks at a third — and that difference is
+        // invisible until the two are printed on consecutive lines.
+        for (int g = 0; g < first_drawn; g++) {
+          const hf_ship_design *gd = &br.battle.designs[g];
+          if (!gd->sprite || gd->size != d->size) continue;
+          int gk[HF_CELL_KIND_COUNT];
+          memset(gk, 0, sizeof gk);
+          for (int i = 0; i < gd->n_mods; i++) gk[gd->mods[i].kind]++;
+          printf("  anatomy       made   design %2d (%3dx%-3d px, %3.0f units), %3d modules:", g, gd->sprite_w,
+                 gd->sprite_h, (double)gd->length, gd->n_mods);
+          for (int k = 1; k < HF_CELL_KIND_COUNT; k++) {
+            if (gk[k]) printf(" %s %d", hf_cell_kind_name((hf_cell_kind)k), gk[k]);
+          }
+          printf("\n");
+          break;
+        }
       }
     }
     if (dump) printf("                wrote .hull-dump/design-*.png\n");

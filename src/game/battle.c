@@ -2112,13 +2112,51 @@ bool hf_battle_design_allowed(const hf_level_def *lvl, const hf_ship_design *d) 
 // two fielded the same five factions and differed only in how big the hulls
 // were allowed to get. A level called THE SCAVENGERS has to be pirates, and
 // one called THE FAITHFUL has to be the faithful, or the names are decoration.
+// The roster index of the n-th drawn hull of a size class, or -1.
+//
+// A drawn hull's design index is its position in the artwork plus `art_start`,
+// because that is the order the roster was built in. Asking the artwork and
+// adding the offset is the only way to name a drawn ship from a table that must
+// not know any indices: the level table says "a capital", not "design 29".
+static int drawn_design_of_class(const hf_battle *b, int size, int nth) {
+  if (!b || b->art_start < 0) return -1;
+  const int a = hf_hull_art_of_class(&b->art, size, nth);
+  if (a < 0) return -1;
+  const int d = b->art_start + a;
+  return d < b->n_designs ? d : -1;
+}
+
 static int pick_design(hf_battle *b, int max_size) {
   int candidates[HF_BATTLE_DESIGNS];
   int n = 0;
-  for (int i = 0; i < HF_BOSS_DESIGN_BASE; i++) {
-    if ((int)b->designs[i].size > max_size) continue;
-    if (!hf_battle_design_allowed(b->level_def, &b->designs[i])) continue;
-    candidates[n++] = i;
+
+  // The artwork first, and only if there is none does the generated roster get
+  // a turn.
+  //
+  // This is what "keep your hulls in the tree but do not use them" means,
+  // written as a rule rather than as a filter: level one's faction is the
+  // pirate one, and the generated roster still holds a pirate fighter, frigate
+  // and destroyer from before the drawings existed. Filtering by faction let
+  // all three keep flying — measured at tick 11400, thirteen of the level's
+  // thirty-four enemies were procedural hulls, thirty-eight per cent of the
+  // level not being the art it was drawn for.
+  //
+  // Not a deletion: a level whose faction has no artwork still gets the whole
+  // generated roster, which is every level but this one.
+  const bool have_art = b->art_start >= 0;
+  const int art_lo = have_art ? b->art_start : 0;
+  const int art_hi = have_art ? HF_BOSS_DESIGN_BASE : 0;
+  const int gen_lo = 0;
+  const int gen_hi = have_art ? b->art_start : HF_BOSS_DESIGN_BASE;
+
+  for (int pass = 0; pass < 2 && n == 0; pass++) {
+    const int lo = pass == 0 ? art_lo : gen_lo;
+    const int hi = pass == 0 ? art_hi : gen_hi;
+    for (int i = lo; i < hi; i++) {
+      if ((int)b->designs[i].size > max_size) continue;
+      if (!hf_battle_design_allowed(b->level_def, &b->designs[i])) continue;
+      candidates[n++] = i;
+    }
   }
   if (n == 0) {
     // Nothing in this level's roster fits. Rather than spawn nothing at all,
@@ -2226,7 +2264,8 @@ static void spawn_boss(hf_battle *b, SDL_Renderer *ren, int boss_slot) {
   if (!slot) return;
   if (slot->roster < 0 || slot->roster >= HF_BOSSES_N) return;
   const hf_boss_def *def = &HF_BOSSES[slot->roster];
-  const int design = HF_BOSS_DESIGN_BASE + slot->roster;
+  int design = slot->art_size >= 0 ? drawn_design_of_class(b, slot->art_size, slot->art_nth) : -1;
+  if (design < 0) design = HF_BOSS_DESIGN_BASE + slot->roster;
   if (design >= b->n_designs) return;
 
   const float power = b->phase_power;

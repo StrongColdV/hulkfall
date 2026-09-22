@@ -247,21 +247,65 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
   DIR *d = opendir(dir);
   if (!d) return 0;
 
+  // Sorted by name before anything is loaded, because the order of `readdir` is
+  // whatever the filesystem feels like returning. It happens to be stable for
+  // an unchanged directory, so this looked fine — but the roster index of every
+  // drawn hull is its position in this list, and the roster index is what the
+  // whole run is generated from. Adding one file to the directory renumbered
+  // twelve ships, and the same seed produced a different battle. A contract that
+  // says "the same seed gives the same PNG" cannot rest on directory order.
+  //
+  // The comparison is `strcmp` on the file name rather than anything cleverer:
+  // these are the artist's own names, and the order they sort into is the order
+  // the files are listed in, which is the order a person would predict.
+  // A full file name, not the 40-character display name: these are the
+  // artist's files and a name that does not fit would be silently truncated
+  // into a different ship.
+  char names[HF_HULL_ART_MAX][260];
+  int n_names = 0;
   struct dirent *e;
-  while ((e = readdir(d)) != NULL && set->n < HF_HULL_ART_MAX) {
-    const char *dot = strrchr(e->d_name, '.');
+  while ((e = readdir(d)) != NULL && n_names < HF_HULL_ART_MAX) {
+    const char *name = e->d_name;
+    const char *dot = strrchr(name, '.');
     if (!dot || strcmp(dot, ".png") != 0) continue;
-    if (e->d_name[0] == '_') continue; // a sheet, not a ship
+    if (name[0] == '_') continue; // a sheet, not a ship
+    snprintf(names[n_names], sizeof names[0], "%s", name);
+    n_names++;
+  }
+  for (int a = 1; a < n_names; a++) {
+    char key[sizeof names[0]];
+    snprintf(key, sizeof key, "%s", names[a]);
+    int b = a - 1;
+    while (b >= 0 && strcmp(names[b], key) > 0) {
+      snprintf(names[b + 1], sizeof names[0], "%s", names[b]);
+      b--;
+    }
+    snprintf(names[b + 1], sizeof names[0], "%s", key);
+  }
+
+  for (int ni = 0; ni < n_names && set->n < HF_HULL_ART_MAX; ni++) {
+    const char *fname = names[ni];
 
     char base[HF_HULL_ART_NAME];
-    size_t stem = (size_t)(dot - e->d_name);
+    size_t stem = (size_t)(strrchr(fname, '.') - fname);
     if (stem >= sizeof base) continue;
-    memcpy(base, e->d_name, stem);
+    memcpy(base, fname, stem);
     base[stem] = 0;
 
-    char png_path[512], txt_path[512];
-    snprintf(png_path, sizeof png_path, "%s/%s", dir, e->d_name);
-    snprintf(txt_path, sizeof txt_path, "%s/%.*s.txt", dir, (int)stem, e->d_name);
+    // Built with lengths checked rather than with snprintf, because a path that
+    // does not fit truncates into a *different* file — which then loads as a
+    // ship with no sidecar and no slots, and gets blamed on the artwork. The
+    // compiler cannot bound `dir`, so it warns about every snprintf here; the
+    // explicit check is both the answer to the warning and the thing the warning
+    // is actually about.
+    char png_path[1024], txt_path[1024];
+    const size_t dlen = strlen(dir), flen = strlen(fname);
+    if (dlen + flen + 8 >= sizeof png_path || stem + 8 >= sizeof txt_path) continue;
+    memcpy(png_path, dir, dlen);
+    png_path[dlen] = '/';
+    memcpy(png_path + dlen + 1, fname, flen + 1);
+    memcpy(txt_path, png_path, dlen + 1 + stem);
+    memcpy(txt_path + dlen + 1 + stem, ".txt", 5);
 
     int size_class = 1;
     float length = 60.0f;
@@ -282,7 +326,7 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
     // refusing to load the ship over that would be the tail wagging the dog.
     {
       char slot_path[512];
-      snprintf(slot_path, sizeof slot_path, "%s/%.*s.slots", dir, (int)stem, e->d_name);
+      snprintf(slot_path, sizeof slot_path, "%s/%.*s.slots", dir, (int)stem, fname);
       FILE *sf = fopen(slot_path, "r");
       if (sf) {
         char line[256];

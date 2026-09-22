@@ -38,6 +38,14 @@ typedef struct {
   int roster;   // index into HF_BOSSES
   float hp_mul; // multiplier on top of the roster entry
   int escorts;
+  // A drawn hull to fly instead of the roster entry's, as "the n-th hull of
+  // this size class in the level's artwork". The name stays the roster entry's,
+  // because a name is the boss's identity and the hull is what the user drew.
+  //
+  // -1 keeps the generated hull. Set only where a level's whole point is that
+  // its ships are the artwork, which is level one.
+  int art_size;  // hf_size_class, or -1
+  int art_nth;
 } hf_level_boss;
 
 typedef struct {

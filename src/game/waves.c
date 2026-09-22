@@ -58,9 +58,14 @@ static const hf_wave_phase L1_PHASES[] = {
     {456.0f, 48, 0.27f, 14, HF_SIZE_DESTROYER, -1, "THE LAST MILE"},
 };
 
+// Level one flies the drawn pirate hulls and nothing else, bosses included —
+// which is why the second slot no longer fields a Hegemony dreadnought under a
+// letter of marque. The drawn set has exactly two capitals, so the two bosses of
+// this level are exactly those two ships; the names are kept, because the name
+// is the boss's identity and the hull is what the artist drew.
 static const hf_level_boss L1_BOSSES[] = {
-    {0, 1.15f, 2}, // PIRATE WARLORD
-    {1, 1.30f, 3}, // HEGEMONY DREADNOUGHT, flying under a letter of marque
+    {0, 1.15f, 2, HF_SIZE_CAPITAL, 0}, // PIRATE WARLORD
+    {1, 1.30f, 3, HF_SIZE_CAPITAL, 1}, // THE BARON
 };
 
 // ── level two: the faithful ──────────────────────────────────────────────────
@@ -82,8 +87,8 @@ static const hf_wave_phase L2_PHASES[] = {
 };
 
 static const hf_level_boss L2_BOSSES[] = {
-    {2, 1.55f, 3}, // LUDD CATHEDRAL
-    {1, 1.95f, 4}, // HEGEMONY DREADNOUGHT
+    {2, 1.55f, 3, -1, 0}, // LUDD CATHEDRAL
+    {1, 1.95f, 4, -1, 0}, // HEGEMONY DREADNOUGHT
 };
 
 // ── level three: what grew in the dark ───────────────────────────────────────
@@ -102,7 +107,7 @@ static const hf_wave_phase L3_PHASES[] = {
 };
 
 static const hf_level_boss L3_BOSSES[] = {
-    {3, 1.0f, 4}, // THE BROODFATHER
+    {3, 1.0f, 4, -1, 0}, // THE BROODFATHER
 };
 
 // ── the tables ───────────────────────────────────────────────────────────────
@@ -110,8 +115,12 @@ static const hf_level_boss L3_BOSSES[] = {
 #define HF_NELEMS(a) (int)(sizeof(a) / sizeof((a)[0]))
 
 const hf_level_def HF_LEVELS[] = {
-    {"LEVEL 1", "THE SCAVENGERS", 460.0f, false, {HF_FACTION_PIRATE, HF_FACTION_TRI}, 2, L1_PHASES,
-     HF_NELEMS(L1_PHASES), L1_BOSSES, HF_NELEMS(L1_BOSSES)},
+    // One faction, and it is the only level that is one faction. The megacorp
+    // outriders that used to share this level were the reason a third of it was
+    // not the artwork: the level is called THE SCAVENGERS and it is the drawn
+    // pirate hulls or it is nothing.
+    {"LEVEL 1", "THE SCAVENGERS", 460.0f, false, {HF_FACTION_PIRATE}, 1, L1_PHASES, HF_NELEMS(L1_PHASES),
+     L1_BOSSES, HF_NELEMS(L1_BOSSES)},
     {"LEVEL 2", "THE FAITHFUL", 512.0f, false, {HF_FACTION_HEGEMONY, HF_FACTION_LUDD}, 2, L2_PHASES,
      HF_NELEMS(L2_PHASES), L2_BOSSES, HF_NELEMS(L2_BOSSES)},
     {"LEVEL 3", "WHAT GREW IN THE DARK", 380.0f, true, {HF_FACTION_SWARM}, 1, L3_PHASES, HF_NELEMS(L3_PHASES),
