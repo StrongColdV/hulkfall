@@ -31,17 +31,27 @@ set -- $args
 if [ "$use_gpu" = 1 ]; then
   # ── the machine's 3D, which on this host means OpenGL ──────────────────────
   #
-  # Godot's default here is `forward_plus`, which is Vulkan. This host advertises
-  # virgl but not venus, so Vulkan has no hardware device to land on and falls
-  # back to llvmpipe — which is why the game ran on the CPU even with an RTX
-  # 4080 in the machine. The card is reachable, but only through OpenGL, so
-  # asking for it means asking for the GL compatibility renderer as well.
+  # Godot's default is `forward_plus`, which is Vulkan. This VM is launched by
+  # Try Omarchy with `virtio-gpu-gl,...,venus=on`, and that launcher documents
+  # Venus Vulkan as working, so Vulkan is probably reachable too.
+  #
+  # It is not used, and that is a decision rather than a limitation. Everything
+  # Vulkan would add is either 3D-only (SDFGI, VoxelGI) or belongs to rooms
+  # rather than to ships in a void (shadows, SSAO, SSR). The one feature this
+  # game actually wants, glow, was measured working in the compatibility
+  # renderer: two frames of one fight differ in 90.45% of pixels with it and
+  # without it. See docs/next.md 9.
+  #
+  # An earlier version of this comment said the host "advertises virgl but not
+  # venus". That came from a probe, was never re-measured, and the QEMU command
+  # line says otherwise. The conclusion survived the correction; the claim did
+  # not.
   #
   # Measured, not assumed. tools/gpu-probe on this host reports
   #
   #     renderer: virgl (NVIDIA GeForce RTX 4080 SUPER/PCIe/SSE2)
   #
-  # and a 1600x900 frame of the running game then came back in seconds.
+  # and a 1600x900 frame of the running game comes back in about a second.
   #
   # This is still the path that killed a desktop session once, before the probe
   # existed. It has since rendered a full frame without incident, but the
