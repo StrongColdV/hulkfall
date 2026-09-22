@@ -499,9 +499,10 @@ int main(int argc, char **argv) {
         for (int i = 0; i < HF_ENEMY_MAX; i++) {
           const hf_enemy *e = &pool->items[i];
           if (!e->alive || !e->ship.design) continue;
-          printf("    e%-3d design %2d len %5.1f ai %d at %8.1f,%8.1f rot %7.1f hull %.2f\n", i, e->design_idx,
-                 (double)e->ship.design->length, (int)e->ai, (double)e->ship.x, (double)e->ship.y,
-                 (double)(e->ship.rot * 57.29578f), (double)hf_ship_hull_fraction(&e->ship));
+          printf("    e%-3d design %2d len %5.1f ai %d gun %-12s at %8.1f,%8.1f rot %7.1f hull %.2f\n", i,
+                 e->design_idx, (double)e->ship.design->length, (int)e->ai,
+                 e->weapon < HF_WPN_COUNT ? HF_WEAPONS[e->weapon].short_name : "?", (double)e->ship.x,
+                 (double)e->ship.y, (double)(e->ship.rot * 57.29578f), (double)hf_ship_hull_fraction(&e->ship));
         }
       }
     }

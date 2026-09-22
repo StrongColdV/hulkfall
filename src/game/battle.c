@@ -59,6 +59,36 @@
 // distance, because the role is now decided by size: a kiter or a brawler from
 // a faction that never used to do either would otherwise hold station at zero
 // and fly straight through the player.
+// What each faction's hulls carry.
+//
+// The character is the point, not the statistics. A pirate's gun is scavenged
+// and short-ranged, a Hegemony line fires on a calculation, TRI cuts with
+// things that do not miss, Ludd throws whatever is in the barrel, and the
+// Remnant's weapons were grown rather than built. The player already learns
+// this from how the factions fly; this is the same lesson told by what comes
+// out of them.
+//
+// Damage is deliberately *not* taken from the table. `e->shot_damage` is what
+// every balance number in this project was measured against, and moving it
+// would invalidate the table in docs/balance.md for a visual change. What comes
+// from the weapon is how it flies and what it looks like: speed, calibre, round
+// type, colour, how many pellets, how wide the cone, whether it bursts.
+static const uint8_t WEAPONS_SMALL[HF_FACTION_COUNT][3] = {
+    {HF_WPN_AUTOCANNON, HF_WPN_FLAK, HF_WPN_MORTAR},        // pirate
+    {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_PD_LASER},   // hegemony
+    {HF_WPN_PD_LASER, HF_WPN_ION, HF_WPN_BEAM},             // tri
+    {HF_WPN_FLAK, HF_WPN_MORTAR, HF_WPN_MINES},             // ludd
+    {HF_WPN_MISSILES, HF_WPN_ARC, HF_WPN_PD_LASER},         // remnant
+};
+
+static const uint8_t WEAPONS_BIG[HF_FACTION_COUNT][3] = {
+    {HF_WPN_MORTAR, HF_WPN_FLAK, HF_WPN_AUTOCANNON},        // pirate
+    {HF_WPN_RAILGUN, HF_WPN_MISSILES, HF_WPN_AUTOCANNON},   // hegemony
+    {HF_WPN_BEAM, HF_WPN_ION, HF_WPN_PLASMA},               // tri
+    {HF_WPN_MORTAR, HF_WPN_MINES, HF_WPN_FLAK},             // ludd
+    {HF_WPN_PLASMA, HF_WPN_MISSILES, HF_WPN_ARC},           // remnant
+};
+
 static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_size_class size, hf_rng *rng) {
   e->design_idx = (uint8_t)design_idx;
   e->spawn_anim = 1.0f;
@@ -128,6 +158,15 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
   }
   e->ai = hf_enemy_role_for(faction, size);
   e->xp = 1.5f + 4.0f * (float)size;
+
+  // One of three, drawn from the run's own generator, so a fleet is mixed and
+  // the same seed still fields the same fleet.
+  {
+    const int f = (faction >= 0 && faction < HF_FACTION_COUNT) ? (int)faction : 0;
+    const uint8_t *pool = big ? WEAPONS_BIG[f] : WEAPONS_SMALL[f];
+    e->weapon = pool[hf_rng_int(rng, 0, 2)];
+    e->mount = 0;
+  }
   e->fire_cd = hf_rng_range(rng, 0.2f, 1.4f);
 }
 

@@ -43,6 +43,16 @@ typedef struct {
   // cooldown — so one value per hull is the whole of what there is to say.
   float muzzle;
   float fire_rate;    // seconds between shots; <= 0 means it never shoots
+  // Which row of HF_WEAPONS this hull is carrying, and which of its own mounts
+  // fired last.
+  //
+  // Every enemy in the game used to fire the same round — one colour, one
+  // speed, one size — from a single point at the nose, so a pirate fighter and
+  // a Hegemony cruiser were the same gun on different hulls. The table was
+  // already there and the player was already using it; what was missing on the
+  // enemy side was any reason to look at it.
+  uint8_t weapon;     // hf_weapon_id
+  uint8_t mount;      // cycles through the hull's living weapon modules
   // How much of the round's flight time this gunner accounts for when aiming.
   //
   // 0 aims at where the player is, which is where they no longer are by the

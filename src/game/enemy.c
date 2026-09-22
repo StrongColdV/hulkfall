@@ -1,6 +1,8 @@
 // enemy.c — see enemy.h.
 #include "enemy.h"
 
+#include "game/weapons.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -198,23 +200,57 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
       // at a point behind it because the player is sliding sideways looks broken.
       const float to_target = heading_towards(player->x - s->x, player->y - s->y);
       if (fabsf(angle_delta(s->rot, to_target)) < 0.55f) {
+        const hf_weapon_def *w = &HF_WEAPONS[e->weapon < HF_WPN_COUNT ? e->weapon : HF_WPN_AUTOCANNON];
         e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
         e->muzzle = 1.0f;
-        const float ang = to_aim + hf_rng_spread(rng, 0.05f);
-        hf_proj proto;
-        memset(&proto, 0, sizeof proto);
-        proto.x = s->x + sinf(s->rot) * s->design->length * 0.45f;
-        proto.y = s->y - cosf(s->rot) * s->design->length * 0.45f;
-        proto.vx = sinf(ang) * 520.0f;
-        proto.vy = -cosf(ang) * 520.0f;
-        proto.life = 2.0f;
-        proto.damage = e->shot_damage;
-        proto.radius = 3.0f;
-        proto.kind = HF_PROJ_BULLET;
-        proto.from_player = 0;
-        proto.target = -1;
-        proto.color = hf_rgb(255, 128, 96);
-        hf_proj_spawn(shots, &proto);
+
+        // From a mount, not from the nose.
+        //
+        // Every enemy used to fire from a single point at the bow, which is
+        // most of why they read as one weapon on different hulls even after the
+        // table was wired in: a broadside fired out of the ship's nose is not a
+        // broadside. The mount cycles, so a hull with four guns walks its fire
+        // along them, and a hull whose guns have all been shot off falls back to
+        // the nose and looks like what it is.
+        float mx = s->x + sinf(s->rot) * s->design->length * 0.45f;
+        float my = s->y - cosf(s->rot) * s->design->length * 0.45f;
+        {
+          const int n_mods = s->design->n_mods;
+          for (int k = 0; k < n_mods; k++) {
+            const int idx = ((int)e->mount + k) % n_mods;
+            if (!s->alive[idx] || s->design->mods[idx].kind != HF_CELL_WEAPON) continue;
+            e->mount = (uint8_t)(idx + 1);
+            const float c = cosf(s->rot), sn = sinf(s->rot);
+            mx = s->x + s->design->mods[idx].wx * c - s->design->mods[idx].wy * sn;
+            my = s->y + s->design->mods[idx].wx * sn + s->design->mods[idx].wy * c;
+            break;
+          }
+        }
+
+        // One volley, with the table's own pattern. Damage is divided between
+        // the pellets so a four-round flak burst is not four times the gun.
+        const int pellets = w->pellets < 1 ? 1 : (w->pellets > 6 ? 6 : w->pellets);
+        for (int k = 0; k < pellets; k++) {
+          const float ang = to_aim + hf_rng_spread(rng, w->spread_rad > 0.0f ? w->spread_rad : 0.05f);
+          hf_proj proto;
+          memset(&proto, 0, sizeof proto);
+          proto.x = mx;
+          proto.y = my;
+          proto.vx = sinf(ang) * w->speed;
+          proto.vy = -cosf(ang) * w->speed;
+          proto.life = w->life > 0.0f ? w->life : 2.0f;
+          proto.damage = e->shot_damage / (float)pellets;
+          proto.radius = w->radius > 0.0f ? w->radius : 3.0f;
+          proto.blast = w->blast;
+          proto.kind = (uint8_t)w->kind;
+          proto.style = w->style;
+          proto.pierce = (int8_t)(w->pierce > 1 ? 1 : w->pierce);
+          proto.drift = w->dispersion > 0.0f ? hf_rng_spread(rng, w->dispersion) : 0.0f;
+          proto.from_player = 0;
+          proto.target = -1;
+          proto.color = hf_rgb((uint8_t)w->rgb[0], (uint8_t)w->rgb[1], (uint8_t)w->rgb[2]);
+          hf_proj_spawn(shots, &proto);
+        }
       }
     }
   }
