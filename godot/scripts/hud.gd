@@ -44,6 +44,7 @@ func _draw() -> void:
 	_draw_xp_bar(f, st, vw, vh)
 	_draw_banner(f, vw, vh)
 	_draw_control_mode(vh)
+	_draw_fps(vh)
 
 	if int(f[HulkfallBattle.H_OUTCOME]) != 0:
 		_draw_summary(f, st, vw, vh)
@@ -72,6 +73,24 @@ func _panel(r: Rect2, border: Color = AMBER, fill: Color = Color(0.03, 0.035, 0.
 # pressing keys at a hull that ignores them cannot tell whether the game did not
 # hear the keys or heard them and chose otherwise, and neither could anyone
 # reading a bug report about it. Two words turn that into a fact.
+# The frame rate, while somebody is playing, and never in a screenshot.
+#
+# The C renderer has shown this for a long time; this one did not, and the sky
+# just became three to four times as expensive per pixel without anybody
+# measuring the fragment cost — so "it feels slow" would have been a report with
+# no number in it. The gate is `shot_path`, because a screenshot is evidence and
+# a frame rate is not reproducible: with a shot pending this draws nothing, which
+# is what keeps `verify.sh` byte-identical.
+func _draw_fps(vh: float) -> void:
+	if battle.shot_path != "":
+		return
+	var fps := Engine.get_frames_per_second()
+	# Amber below 50, red below 30. The simulation is a fixed 60 Hz and the
+	# display is uncapped, so 60 is the number to want and anything under it is
+	# the renderer rather than the game.
+	var col := GREEN if fps >= 50 else (AMBER if fps >= 30 else RED)
+	_text(Vector2(14.0, vh - 26.0), "FPS %d" % fps, col)
+
 func _draw_control_mode(vh: float) -> void:
 	var manual: bool = battle.get("manual")
 	_text(Vector2(24.0, vh - 16.0), "MANUAL" if manual else "AUTO",
