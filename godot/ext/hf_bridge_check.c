@@ -16,6 +16,34 @@
 #include "engine/snd.h"
 #include "hf_bridge.h"
 
+// FNV-1a. Any hash would do; this one has no state, no allocation and no
+// library, which is what a check that runs on every build wants.
+static uint64_t fnv1a(const void *data, size_t n, uint64_t h) {
+  const uint8_t *p = (const uint8_t *)data;
+  for (size_t i = 0; i < n; i++) {
+    h ^= p[i];
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
+// One fresh run of `ticks` ticks, leaving the hash of each tick's snapshot in
+// `out`. Returns the number of ticks hashed, or -1 if the run would not start.
+static int run_hashed(uint64_t seed, const char *bot, int ticks, uint64_t *out, float *f32, int32_t *i32) {
+  hf_bridge hb;
+  if (!hf_bridge_start(&hb, seed, bot, 800, 600)) return -1;
+  for (int t = 0; t < ticks; t++) {
+    hf_bridge_step(&hb, HF_TICK_DT);
+    const int nf = hf_bridge_snapshot(&hb, f32, HF_SNAP_FLOAT_CAP, i32, HF_SNAP_INT_CAP);
+    uint64_t h = 1469598103934665603ull;
+    h = fnv1a(f32, (size_t)nf * sizeof(float), h);
+    h = fnv1a(i32, (size_t)hb.i32_n * sizeof(int32_t), h);
+    out[t] = h;
+  }
+  hf_bridge_stop(&hb);
+  return ticks;
+}
+
 static uint8_t *read_whole_sprite(hf_bridge *br, int handle, int *w, int *h) {
   int32_t meta[4];
   if (!hf_bridge_sprite_meta(br, handle, meta) || meta[0] <= 0) return NULL;
@@ -55,6 +83,7 @@ int main(int argc, char **argv) {
   int flash_ticks = 0, flash_max = 0, flash_bad = 0;
   int layout_bad = 0;
   int input_bad = 0;
+  int determinism_bad = 0;
 
   for (int t = 0; t < ticks; t++) {
     hf_bridge_step(&br, HF_TICK_DT);
@@ -265,6 +294,48 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (flash_bad || layout_bad || input_bad) return 1;
+  // ── the same seed twice, without a renderer ───────────────────────────────
+  //
+  // The same seed has to produce the same run. That was checked by rendering a
+  // PNG in each build and comparing the files, which asks a question about
+  // arithmetic through the renderer, and so needs a renderer present to answer
+  // it — a GPU, or a software rasteriser, and a person to keep a queue running.
+  //
+  // Hashing the snapshot asks it directly. The snapshot is everything the
+  // renderer is allowed to see, and it is written by the same function both
+  // builds share, so two runs that hash the same have nothing left to draw
+  // differently. Per tick rather than once at the end, so a divergence is
+  // reported at the tick it starts instead of as "these differ somewhere".
+  {
+    static uint64_t hash_a[8192], hash_b[8192];
+    const int want = ticks < 8192 ? ticks : 8192;
+    const int got_a = run_hashed(seed, bot, want, hash_a, f32, i32);
+    const int got_b = run_hashed(seed, bot, want, hash_b, f32, i32);
+
+    int first_bad = -1;
+    if (got_a < 0 || got_b < 0) {
+      printf("  determinism   could not start a second run to compare\n");
+      determinism_bad = 1;
+    } else if (got_a != got_b) {
+      first_bad = got_a < got_b ? got_a : got_b;
+    } else {
+      for (int t = 0; t < got_a; t++) {
+        if (hash_a[t] != hash_b[t]) {
+          first_bad = t;
+          break;
+        }
+      }
+    }
+
+    if (first_bad >= 0) {
+      printf("  determinism   FAILED: seed %llu diverged at tick %d\n", (unsigned long long)seed, first_bad);
+      determinism_bad = 1;
+    } else if (!determinism_bad) {
+      printf("  determinism   %d ticks of seed %llu hashed the same twice (%016llx)\n", got_a,
+             (unsigned long long)seed, (unsigned long long)hash_a[got_a > 0 ? got_a - 1 : 0]);
+    }
+  }
+
+  if (flash_bad || layout_bad || input_bad || determinism_bad) return 1;
   return 0;
 }
