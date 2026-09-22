@@ -379,16 +379,40 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   }
 
   // 3. The front, thrown outward from the blast's own edge: this is what gives
-  //    the explosion a radius, and it is why the edge moves. The count grows
-  //    with the radius so a capital's front is a line rather than a dotted
-  //    circle.
+  //    the explosion a radius, and it is why the edge moves.
+  //
+  //    It used to be `hf_fx_ring`, which places its sparks on a circle with
+  //    almost no jitter because a ring is a shape. The user asked for the
+  //    yellow circles to go, and this is what they were looking at: at a
+  //    capital's radius that call draws twenty-four evenly spaced yellow dots
+  //    on a perfect circle of their own, sitting inside the fireball, twice
+  //    over — once from the ring and once from the embers that follow the same
+  //    radius. An explosion has no edge you could draw with a compass.
+  //
+  //    So it is a spray now. The count is unchanged, because the cost is in the
+  //    particles and not in their arrangement, and the speed still grows with
+  //    the blast, so a capital's front still reaches further than a shell's.
   {
-    // The count is held near what the old single-puff blast threw, because a
-    // hull coming apart is already the most expensive thing on the screen and
-    // the layering is worth more than the volume: at this count the front is a
-    // front, and at twice it the tick cost more than the picture gained.
     const int n = 5 + (int)(r * 0.10f);
-    hf_fx_ring(p, rng, x, y, r * 0.55f, n, r * 2.4f, hf_rgba(255, hf_rng_int(rng, 150, 215), 80, 235), true);
+    for (int i = 0; i < n; i++) {
+      hf_fx *f = claim(p);
+      const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
+      // Thrown from anywhere in the outer half rather than from one radius:
+      // a front that starts on a circle and stays on one is a ring again by
+      // the time it is a second old.
+      const float d = r * hf_rng_range(rng, 0.35f, 0.95f);
+      const float speed = r * hf_rng_range(rng, 1.4f, 3.4f);
+      f->x = x + cosf(a) * d;
+      f->y = y + sinf(a) * d;
+      f->vx = cosf(a) * speed;
+      f->vy = sinf(a) * speed;
+      f->life_max = f->life = hf_rng_range(rng, 0.22f, 0.55f);
+      f->size = hf_rng_range(rng, 1.2f, 2.6f);
+      f->growth = -0.5f;
+      f->drag = 2.2f;
+      f->kind = HF_FX_SPARK;
+      f->color = hf_rgba(255, hf_rng_int(rng, 150, 215), 80, 235);
+    }
   }
 
   // 4. Fragments: fast, streaking, gone in a third of a second. These carry
