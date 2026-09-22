@@ -54,4 +54,40 @@ void hf_hull_grid_free(hf_hull_grid *g);
 // obvious in this and invisible in a module count.
 void hf_hull_grid_print(const hf_hull_grid *g);
 
+// ── the registry ─────────────────────────────────────────────────────────────
+//
+// One entry per drawing on disk. A directory of them is the faction: the sheet
+// the user drew was twelve ships with a name and a size each, and the game needs
+// exactly that and nothing more to put them in the air.
+#define HF_HULL_ART_MAX 64
+#define HF_HULL_ART_NAME 40
+
+typedef struct {
+  char name[HF_HULL_ART_NAME];
+  int size_class;  // hf_size_class, kept as int so this header owes ship.h nothing
+  float length;    // world units, nose to tail
+  SDL_Surface *sprite;
+  hf_hull_grid grid;
+  // Where the hull sits inside its own sprite, normalized to -0.5..0.5 nose to
+  // tail and across. The drawing is exported with whatever margin the author
+  // left and a rotated hull has to turn about its middle, not about the corner
+  // of the file it happens to be in.
+  float cx, cy;
+} hf_hull_art;
+
+typedef struct {
+  hf_hull_art items[HF_HULL_ART_MAX];
+  int n;
+} hf_hull_art_set;
+
+// Loads every PNG in `dir` that has a sidecar beside it. Returns how many were
+// loaded; a hull whose sprite will not read is skipped and named on stderr,
+// because a faction that silently comes up one ship short is a bug that gets
+// blamed on the spawner.
+int hf_hull_art_load(hf_hull_art_set *set, const char *dir);
+void hf_hull_art_free(hf_hull_art_set *set);
+
+// The entry whose name matches, case-insensitively, or -1.
+int hf_hull_art_find(const hf_hull_art_set *set, const char *name);
+
 #endif // HF_HULL_ART_H

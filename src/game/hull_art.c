@@ -152,3 +152,121 @@ void hf_hull_grid_print(const hf_hull_grid *g) {
     putchar('\n');
   }
 }
+
+// ── the registry ─────────────────────────────────────────────────────────────
+
+#include "engine/png.h"
+
+#include <dirent.h>
+
+// Rows per class, matching what the generated hulls use. Written here rather
+// than read from ship.h so this file does not depend on the thing it exists to
+// replace.
+static int rows_for_class(int size_class) {
+  switch (size_class) {
+    case 0: return 9;  // fighter
+    case 1: return 13; // frigate
+    case 2: return 15; // destroyer
+    case 3: return 21; // cruiser
+    default: return 25; // capital
+  }
+}
+
+static int class_from_name(const char *s) {
+  if (!strcmp(s, "fighter")) return 0;
+  if (!strcmp(s, "frigate")) return 1;
+  if (!strcmp(s, "destroyer")) return 2;
+  if (!strcmp(s, "cruiser")) return 3;
+  if (!strcmp(s, "capital")) return 4;
+  return 1;
+}
+
+// The sidecar, which is two lines and deliberately not a format. Anything
+// cleverer needs a parser and a person who knows it; `class = frigate` does not.
+static bool read_sidecar(const char *path, int *size_class, float *length) {
+  FILE *f = fopen(path, "r");
+  if (!f) return false;
+  char line[256];
+  bool any = false;
+  while (fgets(line, sizeof line, f)) {
+    char key[64], val[128];
+    if (sscanf(line, "%63s = %127s", key, val) == 2) {
+      if (!strcmp(key, "class")) {
+        *size_class = class_from_name(val);
+        any = true;
+      } else if (!strcmp(key, "length")) {
+        *length = strtof(val, NULL);
+        any = true;
+      }
+    }
+  }
+  fclose(f);
+  return any;
+}
+
+int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
+  if (!set) return 0;
+  memset(set, 0, sizeof *set);
+  DIR *d = opendir(dir);
+  if (!d) return 0;
+
+  struct dirent *e;
+  while ((e = readdir(d)) != NULL && set->n < HF_HULL_ART_MAX) {
+    const char *dot = strrchr(e->d_name, '.');
+    if (!dot || strcmp(dot, ".png") != 0) continue;
+    if (e->d_name[0] == '_') continue; // a sheet, not a ship
+
+    char base[HF_HULL_ART_NAME];
+    size_t stem = (size_t)(dot - e->d_name);
+    if (stem >= sizeof base) continue;
+    memcpy(base, e->d_name, stem);
+    base[stem] = 0;
+
+    char png_path[512], txt_path[512];
+    snprintf(png_path, sizeof png_path, "%s/%s", dir, e->d_name);
+    snprintf(txt_path, sizeof txt_path, "%s/%.*s.txt", dir, (int)stem, e->d_name);
+
+    int size_class = 1;
+    float length = 60.0f;
+    read_sidecar(txt_path, &size_class, &length);
+
+    hf_hull_art *a = &set->items[set->n];
+    if (!hf_png_load(png_path, &a->sprite)) {
+      fprintf(stderr, "hull_art: %s will not read; skipped\n", png_path);
+      continue;
+    }
+    if (!hf_hull_grid_build(a->sprite, rows_for_class(size_class), 0.35f, &a->grid)) {
+      fprintf(stderr, "hull_art: %s has nothing opaque; skipped\n", png_path);
+      SDL_DestroySurface(a->sprite);
+      continue;
+    }
+    snprintf(a->name, sizeof a->name, "%s", base);
+    a->size_class = size_class;
+    a->length = length;
+    // The hull's own middle, in the sprite's pixels, as a fraction of the
+    // sprite. A hull is drawn with whatever margin the author left and the
+    // rotation origin cannot be the corner of the file.
+    a->cx = (float)(a->grid.x0 + (a->grid.cols * a->grid.cell) * 0.5f) / (float)a->sprite->w - 0.5f;
+    a->cy = (float)(a->grid.y0 + (a->grid.rows * a->grid.cell) * 0.5f) / (float)a->sprite->h - 0.5f;
+    set->n++;
+  }
+  closedir(d);
+  return set->n;
+}
+
+void hf_hull_art_free(hf_hull_art_set *set) {
+  if (!set) return;
+  for (int i = 0; i < set->n; i++) {
+    hf_hull_grid_free(&set->items[i].grid);
+    if (set->items[i].sprite) SDL_DestroySurface(set->items[i].sprite);
+  }
+  set->n = 0;
+}
+
+int hf_hull_art_find(const hf_hull_art_set *set, const char *name) {
+  if (!set || !name) return -1;
+  for (int i = 0; i < set->n; i++) {
+    if (SDL_strcasecmp(set->items[i].name, name) == 0) return i;
+  }
+  return -1;
+}
