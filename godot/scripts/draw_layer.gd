@@ -256,6 +256,37 @@ func _draw_behind() -> void:
 				Color(1.0, 0.94, 0.80, 0.32 + 0.30 * push))
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+		# Manoeuvring thrusters. The user asked for them animated on the sides,
+		# and a sideslip is the one thing about how a hull is being flown that a
+		# single frame of the snapshot actually contains: turn rate is a
+		# difference between two frames and reading it here would make the
+		# picture depend on how many frames came before, which is the end of a
+		# screenshot being evidence.
+		#
+		# So the tell is the lateral component of the hull's own velocity. A ship
+		# sliding to starboard has its port thrusters lit, because that is the
+		# side pushing against the slide, and the plume points the way the
+		# exhaust goes — out of the side it is on. Two of them, fore and aft,
+		# because one puff on the centreline reads as a glitch and two read as a
+		# hull being steered.
+		var fwd := Vector2(sin(rot), -cos(rot))
+		var rightv := Vector2(cos(rot), sin(rot))
+		var side := clampf(Vector2(vx, vy).dot(rightv) / 130.0, -1.0, 1.0)
+		if absf(side) > 0.06:
+			var lean := absf(side)
+			for k in 2:
+				var at := pos + Vector2(0.0, length * (0.02 + 0.16 * float(k))).rotated(rot) 						- rightv * signf(side) * length * 0.15
+				var rsize := length * 0.022 * (0.45 + 0.85 * lean)
+				# Pointed along the exhaust: away from the hull, on the side the
+				# thrust is pushing from.
+				var aim := rot + signf(side) * PI * 0.5
+				draw_set_transform(at, aim, Vector2(1.0, 0.35 + 0.9 * lean))
+				draw_texture_rect(soft, Rect2(-rsize, -rsize, rsize * 2.0, rsize * 2.0), false,
+						Color(0.72, 0.86, 1.0, (0.14 + 0.34 * lean) * (1.0 - 0.35 * float(k))))
+				draw_texture_rect(soft, Rect2(-rsize * 0.45, -rsize * 0.45, rsize * 0.9, rsize * 0.9), false,
+						Color(0.94, 0.97, 1.0, (0.20 + 0.36 * lean) * (1.0 - 0.35 * float(k))))
+				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
 # ── wreckage ─────────────────────────────────────────────────────────────────
 
 # On its own layer, under the living hulls. Wreckage is deliberately not lit: it
