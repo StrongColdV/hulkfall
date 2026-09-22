@@ -1642,7 +1642,25 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
       }
     }
 
-    if (has_target) {
+    // The mouse is the aim. The user asked for it plainly: the crosshair is the
+    // point, and the guns fire at it.
+    //
+    // Everything below this is what a hull does when nobody is pointing — an
+    // aircraft already in the air, then point defence picking for itself, then
+    // whatever happens to be in the arc — and it was reaching all of that with
+    // a hand on the mouse. A gun that fires at what it prefers while the
+    // crosshair sits somewhere else is exactly the complaint.
+    //
+    // No lead is applied, because there is nothing at the point to lead: aiming
+    // at a place means the round goes to the place, and hitting something that
+    // moved is the player's problem, which is the same bargain a fixed mount
+    // already makes.
+    if (b->aim_valid) {
+      tx = b->aim_x;
+      ty = b->aim_y;
+      tvx = tvy = 0.0f;
+      has_target = true;
+    } else if (has_target) {
       // An aircraft has already been chosen; nothing below may override it.
     } else if (def->mount == HF_MOUNT_OMNI) {
       // "Point defence: fires on its own at whatever comes closest" was the
