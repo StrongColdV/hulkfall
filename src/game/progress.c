@@ -116,7 +116,12 @@ void hf_stats_recompute(hf_stats *st, const uint8_t *lv) {
   // Generous on purpose. At 90 units a player crossing the arena at 260 units
   // a second flew past almost everything, and the measured result was a bot
   // that fought for five minutes and never reached level two.
-  st->pickup_radius = 175.0f + 52.0f * (float)lv[HF_PAS_GANTRY];
+  // A magnet that reaches about a ship's length was too short to be one: a
+  // player crossing a wreck at speed collected the pieces they happened to fly
+  // over and left the rest, which is most of an experience curve thrown away
+  // and, from the seat, a run where levels never seem to arrive. Salvage is
+  // meant to be the reason to cross the field, not a tax on aim.
+  st->pickup_radius = 260.0f + 70.0f * (float)lv[HF_PAS_GANTRY];
   st->xp_mul = 1.0f + 0.12f * (float)lv[HF_PAS_GANTRY];
   st->shield_mul = 1.0f + 0.25f * (float)lv[HF_PAS_SHIELD];
   st->shield_regen_mul = 1.0f + 0.30f * (float)lv[HF_PAS_SHIELD];

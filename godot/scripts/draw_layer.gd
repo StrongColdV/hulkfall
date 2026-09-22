@@ -215,23 +215,16 @@ func gather_lights() -> int:
 func _draw_behind() -> void:
 	var f: PackedFloat32Array = battle.floats
 
-	var n_shocks := int(f[HulkfallBattle.H_N_SHOCKS])
-	var shock_at := _shocks_at(f)
-	for k in n_shocks:
-		var b := shock_at + k * HulkfallBattle.SH_SHOCK
-		if f[b + HulkfallBattle.SK_MAX_RADIUS] <= 0.0:
-			continue
-		var centre := Vector2(f[b + HulkfallBattle.SK_X], f[b + HulkfallBattle.SK_Y])
-		var radius := f[b + HulkfallBattle.SK_RADIUS]
-		var life := f[b + HulkfallBattle.SK_LIFE_MAX]
-		# Bright while it is young and thin, fading as it spreads — a ring that
-		# keeps its brightness as it grows reads as a bubble, not as a front.
-		var a := life * life
-		var col := Color(0.95, 0.35, 0.42) if f[b + HulkfallBattle.SK_FLESH] > 0.5 else Color(1.0, 0.72, 0.36)
-		draw_arc(centre, radius, 0.0, TAU, 72, Color(col.r, col.g, col.b, a * 0.55), maxf(2.0, 26.0 * life), true)
-		draw_arc(centre, radius * 0.86, 0.0, TAU, 48, Color(col.r, col.g, col.b, a * 0.16),
-				maxf(1.0, 14.0 * life), true)
-
+	# A blast front is not drawn.
+	#
+	# It used to be two concentric arcs expanding from the centre — a thin bright
+	# ring and a fainter one inside it — and it was the single most cartoonish
+	# thing on the screen: a perfect circle is the one shape an explosion never
+	# is, and it read as a ripple in water rather than as a shock in vacuum. The
+	# front itself stays in the simulation, where it is real: it pushes hulls and
+	# wreckage off their line and sweeps incoming fire out of the air. What went
+	# is the ring drawn on top of it, which said "something round happened here"
+	# over the fireball that was already saying it properly.
 
 	# Engine plumes: one per hull, behind it, scaled by how hard it is pushing.
 	# The snapshot carries no per-module engine positions, so the plume hangs off

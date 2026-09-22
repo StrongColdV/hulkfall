@@ -40,12 +40,21 @@ if ! make >/dev/null 2>&1; then
   exit 1
 fi
 
-checks=$(./hulkfall --selftest 2>&1 | grep -c '\[ok\]')
-fails_line=$(./hulkfall --selftest 2>&1 | grep -c 'failure(s)')
-if [ "$fails_line" -gt 0 ]; then
+# The exit code, not a substring of the summary.
+#
+# This used to grep the output for `failure(s)` and treat a hit as success — but
+# the summary is `hulkfall: N failure(s)` and it says that when N is zero too, so
+# the branch that reports a failure was unreachable and the line said "0
+# failures" over a suite that was red. It is the same failure the project already
+# paid for once: a check that cannot fail is worse than no check, because it is
+# believed. The suite runs once here and its code is what is reported.
+selftest_out=$(./hulkfall --selftest 2>&1)
+selftest_rc=$?
+checks=$(printf '%s\n' "$selftest_out" | grep -c '\[ok\]')
+if [ "$selftest_rc" -eq 0 ]; then
   ok "C self-tests" "$checks checks, 0 failures"
 else
-  bad "C self-tests" "$(./hulkfall --selftest 2>&1 | tail -1)"
+  bad "C self-tests" "$(printf '%s\n' "$selftest_out" | tail -1)"
 fi
 
 ./hulkfall --shot "$TMP/det1.png" --sim 6 --seed 7 >/dev/null 2>&1

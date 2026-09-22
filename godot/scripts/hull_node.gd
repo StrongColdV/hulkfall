@@ -25,6 +25,14 @@ func _init() -> void:
 	mat = ShaderMaterial.new()
 	mat.shader = load("res://shaders/hull.gdshader")
 	material = mat
+	# The sprite arrives with mipmaps and is drawn at about two fifths of its
+	# baked size. Sampling it linearly without them is what made the hulls
+	# speckle: at that ratio the sampler takes every second or third texel, so
+	# the plating crawls as the ship moves and most of the detail in the artwork
+	# never reaches the screen. The texture has to carry mipmaps for this to mean
+	# anything — see the upload in battle.gd — and the sampler has to be told to
+	# use them, which is this line.
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 
 # Development only, reached through --flat-hull. Switches every lighting term off
 # and puts the hull back to exactly what the sprite says, so the same frame can

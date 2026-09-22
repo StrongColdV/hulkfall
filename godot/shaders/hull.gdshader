@@ -22,9 +22,17 @@ shader_type canvas_item;
 
 // A sun, fixed in world space, so the whole battlefield is lit from one
 // direction and a turning hull visibly turns through the light.
+//
+// The energies below are deliberately small, and they were not. Ambient 0.75,
+// sun 0.70, specular 1.0 and environment 0.25 add up to more than twice the
+// sprite's own brightness, so the plates the artwork draws arrive at the screen
+// blown to white with black seams between them — measured against the reference
+// before this change, our hulls clipped twice as often as the reference's and
+// had no colour left at the top end. The reference lights rust: r/b 1.75 to 1.93
+// across its lit bands. A hull should look like the ship that was drawn, lit.
 uniform vec2 u_sun_dir = vec2(-0.55, -0.83);
-uniform vec3 u_sun_col : source_color = vec3(1.0, 0.95, 0.86);
-uniform float u_sun_energy : hint_range(0.0, 2.0) = 0.70;
+uniform vec3 u_sun_col : source_color = vec3(1.0, 0.89, 0.72);
+uniform float u_sun_energy : hint_range(0.0, 2.0) = 0.52;
 
 // Ambient is nearly white and close to one, because the sprites are already
 // shaded when C bakes them: they arrive looking like lit metal. So the lighting
@@ -34,14 +42,14 @@ uniform float u_sun_energy : hint_range(0.0, 2.0) = 0.70;
 // is left is a floor of about three quarters brightness, so a hull is never
 // darker than legible, with the sun and the explosions adding on top of it.
 uniform vec3 u_ambient : source_color = vec3(1.0, 1.0, 1.0);
-uniform float u_ambient_energy : hint_range(0.0, 2.0) = 0.75;
+uniform float u_ambient_energy : hint_range(0.0, 2.0) = 0.62;
 
 // The colour the hull reflects when it is edge-on. This is the "reflection": a
 // cheap environment term, sampled by the reflected view vector, that makes
 // plating pick up a cold sheen from the sky instead of only a white highlight.
 uniform vec3 u_env_low : source_color = vec3(0.10, 0.13, 0.22);
 uniform vec3 u_env_high : source_color = vec3(0.42, 0.52, 0.72);
-uniform float u_env_energy : hint_range(0.0, 2.0) = 0.25;
+uniform float u_env_energy : hint_range(0.0, 2.0) = 0.18;
 
 // Strong on purpose. A normal read out of a sprite's luminance barely leans away
 // from the screen — the slope between neighbouring pixels is small — so at a
@@ -49,8 +57,8 @@ uniform float u_env_energy : hint_range(0.0, 2.0) = 0.25;
 // comes out evenly lit whatever direction it is facing. Exaggerating the slope
 // is what turns the relief into a direction the light can catch.
 uniform float u_normal_strength : hint_range(0.0, 16.0) = 6.0;
-uniform float u_spec_power : hint_range(1.0, 128.0) = 22.0;
-uniform float u_spec_energy : hint_range(0.0, 4.0) = 1.0;
+uniform float u_spec_power : hint_range(1.0, 128.0) = 30.0;
+uniform float u_spec_energy : hint_range(0.0, 4.0) = 0.55;
 
 // Development only, reached from --flat-hull. Skips everything below and draws
 // the sprite as it is, so the same frame can be rendered lit and flat and the

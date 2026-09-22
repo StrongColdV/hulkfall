@@ -105,9 +105,20 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->standoff = big ? 130.0f : 110.0f;
       e->speed = big ? 120.0f : 175.0f;
       e->turn_rate = 2.6f;
-      e->fire_rate = big ? 1.5f : 0.0f;
+      // Small pirates shoot now. They used to carry `fire_rate = 0`, so the
+      // whole first stretch of the game could only be lost to ramming and an
+      // idle ship survived all of it. Their guns are the worst in the game —
+      // slow, barely aimed, and fired from close range — which is what a
+      // scavenged mount on a fighter is.
+      e->fire_rate = big ? 1.9f : 2.6f;
       e->lead = 0.20f; // scavenged guns, no fire control to speak of
-      e->shot_damage = 9.0f;
+      // A pirate's gun is a threat, not a sentence. At 1.35 s and nine damage
+      // a volley, the opening wave deleted a charging fighter in twelve
+      // seconds without it killing anything at all — measured on the bot that
+      // flies straight in. Slower and lighter leaves the ram as what a pirate
+      // actually kills you with, which is the faction's whole character.
+      e->shot_damage = big ? 9.0f : 5.0f;
+      e->shot_speed = 250.0f;
       // Raised when level one stopped mixing in Ludd and Hegemony. Ludd
       // carries the heaviest contact damage in the game, and taking three of
       // the five non-living factions out of the level took about a third of
@@ -116,7 +127,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       // population instead, which restores the danger to a stationary ship and
       // triples the kill count for one that moves — more targets, not more
       // pressure. This is the lever that does not add targets.
-      e->contact_dps = big ? 62.0f : 44.0f;
+      e->contact_dps = big ? 70.0f : 54.0f;
       break;
     case HF_FACTION_HEGEMONY:
       e->standoff = big ? 300.0f : 210.0f;
@@ -125,6 +136,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->fire_rate = 1.1f;
       e->lead = 0.50f; // disciplined: this is the faction that calculates
       e->shot_damage = 13.0f;
+      e->shot_speed = 300.0f;
       e->contact_dps = 34.0f;
       break;
     case HF_FACTION_TRI:
@@ -134,6 +146,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->fire_rate = 0.85f;
       e->lead = 0.45f; // sleek and computerised
       e->shot_damage = 11.0f;
+      e->shot_speed = 310.0f;
       e->contact_dps = 22.0f;
       break;
     case HF_FACTION_LUDD:
@@ -143,6 +156,7 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->fire_rate = 2.1f;
       e->lead = 0.10f; // built to be rebuilt, not to aim
       e->shot_damage = 7.0f;
+      e->shot_speed = 240.0f;
       e->contact_dps = 46.0f;
       break;
     case HF_FACTION_REMNANT:
@@ -153,11 +167,23 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->fire_rate = 1.3f;
       e->lead = 0.35f; // grown, not trained: quick to learn, slow to master
       e->shot_damage = 10.0f;
+      e->shot_speed = 285.0f;
       e->contact_dps = 28.0f;
       break;
   }
   e->ai = hf_enemy_role_for(faction, size);
-  e->xp = 1.5f + 4.0f * (float)size;
+  e->xp = 2.5f + 5.0f * (float)size;
+
+  // Two ships of the same hull are not the same ship.
+  //
+  // Every enemy of a faction and size used to fly at exactly the same speed, so
+  // a wave arrived as one wall and withdrew as one line: nothing in the fight
+  // was ever out of position. The spread is drawn once per hull at spawn from
+  // the run's own generator, so the same seed still fields the same fleet, and
+  // it is drawn for the muzzle velocity too — which is what makes a volley
+  // arrive as separate rounds rather than as one curtain.
+  e->speed *= hf_rng_range(rng, 0.86f, 1.18f);
+  e->shot_speed *= hf_rng_range(rng, 0.88f, 1.14f);
 
   // One of three, drawn from the run's own generator, so a fleet is mixed and
   // the same seed still fields the same fleet.
@@ -345,6 +371,15 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   b->spawn_cd = 0;
   b->spawn_enabled = true;
   b->persist_meta = true;
+  // A bench hook, not a feature. Two entry points that both seed the same run
+  // have produced different runs, and the only way to tell a real divergence
+  // from a difference in what was loaded before the battle started is to print
+  // the state the battle started from.
+  if (getenv("HF_DBG_INIT")) {
+    fprintf(stderr, "init: seed %llu bot %s designs %d art %d start %d player_hull %llu rng %016llx\n",
+            (unsigned long long)b->seed, b->bot, b->n_designs, b->art.n, b->art_start, (unsigned long long)(b->player.design ? b->player.design->seed : 0),
+            (unsigned long long)b->rng.state);
+  }
   return true;
 }
 
@@ -872,7 +907,16 @@ static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) 
   // docs/reference.md §3 for the measurement and this paragraph for the
   // disagreement with it.
   const float t = ship->design ? ship->design->length / 180.0f : 0.5f;
-  const float blast = is_player ? 180.0f : 18.0f + 172.0f * t * t;
+  // Cubed rather than squared, and the reason is the user's note that the
+  // explosions still do not look like the reference: at the square, a capital
+  // dying threw a fireball 380 units across on a 1600-unit frame — a quarter of
+  // the width, where the reference's fills more than half of it. The cubic
+  // keeps a fighter's death exactly as small as it was (20 units, a puff) and
+  // makes a capital's four times that, which is the difference between every
+  // death in the game looking like the same event and the size of what died
+  // being the thing you notice. The physical front is unchanged: this radius is
+  // what is drawn and what casts light, not what shoves wreckage.
+  const float blast = is_player ? 200.0f : 18.0f + 240.0f * t * t * t;
   // The number of pieces an explosion throws scales with the hull too, and it
   // did not: every enemy in the game passed `strength = 2`, so a fighter and a
   // dreadnought both came apart into six fragments and eight embers and only
@@ -2100,8 +2144,11 @@ static void reap_enemies(hf_battle *b, SDL_Renderer *ren) {
     // comes apart into are the pieces the player then collects.
     {
       const float value = e->xp;
-      int pieces = 1 + (int)(value / 9.0f);
-      if (pieces > 7) pieces = 7;
+      // More pieces, each worth less: the drop is what tells a player that a
+      // kill paid, and one lump per frigate reads as scenery rather than as
+      // something to go and get.
+      int pieces = 1 + (int)(value / 4.0f);
+      if (pieces > 9) pieces = 9;
       hf_loot_kind kind = HF_LOOT_SCRAP;
       if (e->tier == HF_TIER_BOSS) kind = HF_LOOT_CORE;
       else if (e->tier == HF_TIER_ELITE) kind = HF_LOOT_CORE;
@@ -2470,6 +2517,22 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
   b->tick++;
   b->time += dt;
 
+  // A bench hook, not a feature: two entry points that seed the same run
+  // stopped agreeing, and the only way to tell a real divergence from chaos is
+  // to see the first tick they differ on. Prints a line every HF_DBG_TICK ticks.
+  {
+    static int dbg_every = -2;
+    if (dbg_every == -2) {
+      const char *v = getenv("HF_DBG_TICK");
+      dbg_every = v ? atoi(v) : 0;
+    }
+    if (dbg_every > 0 && (int)b->tick % dbg_every == 0) {
+      fprintf(stderr, "tick s%llu b%s %5d  player %9.3f %9.3f  hull %3d  live %3d  kills %3llu  shots %3d  rng %016llx\n",
+              (unsigned long long)b->seed, b->bot, (int)b->tick, (double)b->player.x, (double)b->player.y, b->player.n_alive, b->enemies.live,
+              (unsigned long long)b->kills, b->shots.live, (unsigned long long)b->rng.state);
+    }
+  }
+
   // Two ways for a run to end, and both have to be real or the only way to
   // finish is to die.
   if (b->outcome == HF_RUN_ACTIVE) {
@@ -2613,7 +2676,7 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
 
   // Salvage, and the experience it carries.
   {
-    const float gained = hf_loot_tick(&b->loot, dt, b->player.x, b->player.y, b->pickup_radius, 26.0f, &b->rng);
+    const float gained = hf_loot_tick(&b->loot, dt, b->player.x, b->player.y, b->pickup_radius, 32.0f, &b->rng);
     if (gained > 0.0f) {
       // One blip per tick no matter how much was swept up: a magnet pulling in
       // twenty pieces should sound like a pickup, not like a machine gun.

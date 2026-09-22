@@ -67,12 +67,14 @@ if [ -z "${HF_SHOT_ALLOW_STALE:-}" ]; then
     echo "gpu-shot: no $so; build it with 'make -C godot/ext'" >&2
     exit 4
   fi
-  # src/main.c is excluded on purpose: it owns a main() and a command line, the
-  # extension's makefile filters it out, and it is therefore the one source file
-  # that cannot change what a frame looks like. Counting it made the check cry
-  # wolf every time the standalone build was touched, and a guard that fires on
-  # things that cannot matter is a guard people learn to skip.
-  stale=$(find "$ROOT/src" "$ROOT/godot/ext" \( -name '*.c' -o -name '*.h' \) ! -path "$ROOT/src/main.c" -newer "$so" 2>/dev/null | head -5)
+  # src/main.c and hf_bridge_check.c are excluded on purpose: main.c owns a
+  # command line and the check harness owns a main() of its own, and the
+  # extension's makefile filters both out. They are the two sources that cannot
+  # change what a frame looks like. Counting them made the guard cry wolf every
+  # time either was touched, and a guard that fires on what cannot matter is one
+  # people learn to skip.
+  stale=$(find "$ROOT/src" "$ROOT/godot/ext" \( -name '*.c' -o -name '*.h' \) \
+    ! -path "$ROOT/src/main.c" ! -path "$ROOT/godot/ext/hf_bridge_check.c" -newer "$so" 2>/dev/null | head -5)
   if [ -n "$stale" ]; then
     echo "gpu-shot: the extension predates these sources, so the shot would not contain them:" >&2
     echo "$stale" | sed 's/^/  /' >&2

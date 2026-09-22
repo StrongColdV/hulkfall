@@ -180,6 +180,16 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   if (player && shots && e->fire_rate > 0.0f && !s->destroyed) {
     e->fire_cd -= dt;
     if (e->fire_cd <= 0.0f && dist < 620.0f) {
+      // The round, and how long it takes to arrive. Both come from this hull's
+      // own muzzle velocity, which is what the lead below is measured against:
+      // a slow gun has to be aimed further ahead, and aiming a slow gun as if
+      // it were a fast one is how a faction ends up hitting nothing at all.
+      const hf_weapon_def *w = &HF_WEAPONS[e->weapon < HF_WPN_COUNT ? e->weapon : HF_WPN_AUTOCANNON];
+      // The weapon keeps its own character — a railgun is still the fastest
+      // thing on the field — but every enemy round is slower than the player's
+      // version of the same gun. See hf_enemy.shot_speed.
+      const float muzzle_speed = e->shot_speed * (w->speed / 520.0f);
+
       // Where to point the gun, which is not where the player is.
       //
       // Aiming at the player's current position meant a pilot who kept moving
@@ -194,7 +204,7 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
       // the faction's character expressed as gunnery rather than as a stat: the
       // Hegemony calculate, Ludd spray, and the difference is legible in a fight
       // without a single number being shown to the player.
-      const float flight = dist / 520.0f; // the round speed below
+      const float flight = dist / (muzzle_speed > 1.0f ? muzzle_speed : 1.0f);
       const float aim_x = player->x + player->vx * flight * e->lead;
       const float aim_y = player->y + player->vy * flight * e->lead;
       const float to_aim = heading_towards(aim_x - s->x, aim_y - s->y);
@@ -202,7 +212,6 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
       // at a point behind it because the player is sliding sideways looks broken.
       const float to_target = heading_towards(player->x - s->x, player->y - s->y);
       if (fabsf(angle_delta(s->rot, to_target)) < 0.55f) {
-        const hf_weapon_def *w = &HF_WEAPONS[e->weapon < HF_WPN_COUNT ? e->weapon : HF_WPN_AUTOCANNON];
         e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
         e->muzzle = 1.0f;
 
@@ -238,9 +247,11 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
           memset(&proto, 0, sizeof proto);
           proto.x = mx;
           proto.y = my;
-          proto.vx = sinf(ang) * w->speed;
-          proto.vy = -cosf(ang) * w->speed;
-          proto.life = w->life > 0.0f ? w->life : 2.0f;
+          proto.vx = sinf(ang) * muzzle_speed;
+          proto.vy = -cosf(ang) * muzzle_speed;
+          // A slow round that expires on the player's weapon's clock dies in
+          // mid-air before it has crossed the gap it was fired across.
+          proto.life = (w->life > 0.0f ? w->life : 2.0f) * (520.0f / (muzzle_speed > 1.0f ? muzzle_speed : 1.0f));
           proto.damage = e->shot_damage / (float)pellets;
           proto.radius = w->radius > 0.0f ? w->radius : 3.0f;
           proto.blast = w->blast;

@@ -1070,39 +1070,11 @@ static void draw_muzzle_flashes(hf_gfx *g, const hf_battle *b, const hf_view *v)
   hf_blend(ren, SDL_BLENDMODE_BLEND);
 }
 
-// The blast front of something large dying.
-//
-// Drawn as several concentric arcs at slightly different radii rather than one
-// clean circle, because a shockwave that reads as a drawn ring looks like a
-// targeting aid. The raggedness is the point.
-static void draw_shockwaves(hf_gfx *g, const hf_battle *b, const hf_view *v) {
-  SDL_Renderer *ren = g->ren;
-  hf_blend(ren, SDL_BLENDMODE_ADD);
-
-  for (int i = 0; i < HF_SHOCK_MAX; i++) {
-    const hf_shock *w = &b->shocks[i];
-    if (!w->alive) continue;
-
-    const float t = w->life / w->life_max;
-    float sx, sy;
-    view_project(v, w->x, w->y, &sx, &sy);
-    const float r = w->radius * v->zoom;
-
-    const SDL_FColor core = w->flesh ? hf_rgba(255, 120, 130, (int)(200.0f * t))
-                                     : hf_rgba(255, 206, 150, (int)(210.0f * t));
-    const SDL_FColor wide = w->flesh ? hf_rgba(190, 40, 60, (int)(70.0f * t))
-                                     : hf_rgba(255, 140, 60, (int)(80.0f * t));
-
-    // Three rings at slightly different radii: the front has thickness.
-    ring_outline(ren, sx, sy, r, 34, core, 2.0f + 2.0f * t);
-    ring_outline(ren, sx, sy, r * 0.94f, 30, wide, 4.0f);
-    ring_outline(ren, sx, sy, r * 1.04f, 30, wide, 3.0f);
-    // And a wash inside it, so the front is a volume rather than a line.
-    hf_blob(ren, sx, sy, r, hf_with_alpha(wide, wide.a / 255.0f * 0.16f), hf_rgba(0, 0, 0, 0), 24);
-  }
-
-  hf_blend(ren, SDL_BLENDMODE_BLEND);
-}
+// A blast front is not drawn. See the same note in the Godot renderer: the
+// front is real in the simulation — it shoves hulls and sweeps rounds out of
+// the air — but two concentric arcs expanding from the centre read as a ripple
+// in water, and the fireball under it is already saying what happened. What is
+// left of this function's subject is the light, which the blast itself carries.
 
 // The player marker.
 //
@@ -1868,7 +1840,6 @@ void hf_render_battle(hf_gfx *g, const hf_battle *b, const hf_meta *meta, uint64
     draw_ship_instance(g, &b->player, &v, thrust);
   }
 
-  draw_shockwaves(g, b, &v);
   draw_muzzle_flashes(g, b, &v);
   draw_loot(g, b, &v);
   draw_chests(g, b, &v);

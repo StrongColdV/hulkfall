@@ -293,6 +293,8 @@ var _wash := true
 # --no-normal: light the hulls from the sprite's brightness instead of the baked
 # relief, so the two can be compared on the same seed and tick.
 var _normal_maps := true
+var _normal_debug := OS.get_environment("HF_DBG_NORMAL") != ""
+var _normal_dumps := 0
 var glow_behind: Node2D
 var debris_layer: Node2D
 var hull_field: Node2D
@@ -610,8 +612,14 @@ func _ready() -> void:
 				sim.step(HF_TICK_DT)
 				ticks += 1
 				if hold == "cards":
+					# A chest and a level-up both stop the run, and either can
+					# come first. Waiting only for a card therefore parked on the
+					# first chest and photographed that instead — which is what
+					# the shot of "the upgrade screen" was, for a while.
 					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
 						break
+					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
+						sim.chest_confirm(0)
 				# Run the whole thing out, to reach the summary screen. The
 				# ending is the one frame a run only ever shows once, so it is
 				# the one most worth looking at.
@@ -1274,6 +1282,18 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, sprite_buf)
 	if img == null:
 		return
+	# A hull sprite is drawn at roughly two fifths of its baked size, and a
+	# minified sprite sampled without mipmaps is the speckle the ships have been
+	# wearing: every other pixel of an edge picked or dropped depending on where
+	# the hull happens to be that frame, so the plating crawls as a ship moves
+	# and the detail that is in the artwork is not what reaches the screen.
+	#
+	# Only for hulls. A debris shard is drawn at its own scale and mipmapping it
+	# would cost memory for a texture that is never minified; `world_per_px` is
+	# the argument that already tells the two apart. The normal map gets the same
+	# treatment below, for the same reason.
+	if world_per_px > 0.0:
+		img.generate_mipmaps()
 	# A handle is not a sprite, it is a slot, and slots are reused by things that
 	# are not the same size. Wreckage is the case that made this visible: every
 	# shard is cut out of a hull at its own dimensions and put in the first free
@@ -1301,10 +1321,16 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 	# ship is shot, so unlike the artwork it has no version to track.
 	if not normals.has(handle):
 		sprite_buf.resize(w * h * 4)
-		if sim.sprite_normal(handle, sprite_buf):
+		var got_normal: bool = sim.sprite_normal(handle, sprite_buf)
+		if _normal_debug:
+			print("hf: normal handle ", handle, " ", w, "x", h, " ok=", got_normal)
+		if got_normal:
 			var nimg := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, sprite_buf)
 			if nimg != null:
 				normals[handle] = ImageTexture.create_from_image(nimg)
+				if _normal_debug and _normal_dumps < 4:
+					nimg.save_png("res://shots/dbg-normal-%d.png" % handle)
+					_normal_dumps += 1
 		sprite_buf.resize(0)
 	# Built on the first upload for a handle and never again, so a hit — which
 	# re-uploads the artwork — costs nothing here. The first upload of a design's

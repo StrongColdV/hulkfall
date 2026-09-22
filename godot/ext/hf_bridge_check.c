@@ -617,6 +617,12 @@ int main(int argc, char **argv) {
   // Zero here means the plates are not flying at all, whatever the code says.
   printf("  plates        %llu knocked off, %llu modules destroyed\n",
          (unsigned long long)br.battle.plates_knocked, (unsigned long long)br.battle.mods_destroyed);
+  // Salvage, and the level it buys. A run where nothing is ever collected has no
+  // card screen, no weapon past the first, and no way for a player to tell that
+  // apart from the cards being broken — which is how it was reported.
+  printf("  loot          %llu dropped, %llu collected, %d on the field; xp %.1f/%.1f level %d, %d owed\n",
+         (unsigned long long)br.battle.loot.dropped, (unsigned long long)br.battle.loot.collected, br.battle.loot.live,
+         (double)br.battle.xp, (double)br.battle.xp_next, br.battle.level, br.battle.pending_levels);
   const int stats = HF_SNAP_HEADER + HF_SNAP_CAMERA;
   printf("  run           time %.1fs  outcome %d  level %d  kills %.0f\n", br.battle.run_time,
          (int)f32[HF_SH_OUTCOME], (int)f32[HF_SH_LEVEL], f32[stats + HF_SS_KILLS]);

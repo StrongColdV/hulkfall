@@ -3686,25 +3686,40 @@ void hf_ship_design_free(hf_ship_design *d) {
 // the whole reason this exists is the measurement that said so — the brightness
 // gradient inside a module is 105% of the gradient at its edges.
 static float normal_height_for_kind(uint8_t kind) {
+  // Three levels, not thirteen.
+  //
+  // Every kind used to have a height of its own, and since the kinds alternate
+  // from module to module — armour at the rim, structure inside, a spar down
+  // the middle, a bunker here and there — the relief came out as a lattice of
+  // little plates. That is the grid texture the user reported, and it is why
+  // the ships read as tiles rather than as hulls: with `--flat-hull`, which
+  // draws the sprite and no lighting at all, the same hull is clean.
+  //
+  // A hull seen from above is a deck with things standing on it and things sunk
+  // into it. So: the deck is one height, and the step threshold below is wider
+  // than the spread within it, which is what makes a run of armour, structure
+  // and spar into one flat surface instead of a grid.
   switch (kind) {
-    // Standing proud: the things a hull is armoured around, and the things the
-    // player is meant to be able to pick out from above.
-    case HF_CELL_ARMOR_HEAVY: return 1.00f;
-    case HF_CELL_ARMOR: return 0.78f;
-    case HF_CELL_WEAPON: return 0.92f;
-    case HF_CELL_ENGINE: return 0.70f;
-    case HF_CELL_RCS: return 0.62f;
-    case HF_CELL_SENSOR: return 0.86f;
-    case HF_CELL_REACTOR: return 0.88f;
-    case HF_CELL_BRIDGE: return 0.84f;
-    // Recessed: the machinery under the plating, which is what the player is
-    // shooting at and what should read as a hole in the deck.
-    case HF_CELL_HANGAR: return 0.30f;
-    case HF_CELL_MAGAZINE: return 0.34f;
-    case HF_CELL_FUEL: return 0.36f;
-    case HF_CELL_SPAR: return 0.60f;
-    case HF_CELL_STRUCTURE:
-    default: return 0.48f;
+    // Standing proud: what the hull is armoured around, and what the player is
+    // meant to be able to pick out from above.
+    case HF_CELL_WEAPON: return 1.00f;
+    case HF_CELL_BRIDGE: return 0.94f;
+    case HF_CELL_REACTOR: return 0.92f;
+    case HF_CELL_SENSOR: return 0.90f;
+    // Sunk into it: a hangar is a well, an engine is a recess at the stern, and
+    // a manoeuvring thruster is a notch in the flank.
+    case HF_CELL_HANGAR: return 0.52f;
+    case HF_CELL_ENGINE: return 0.60f;
+    case HF_CELL_RCS: return 0.64f;
+    // The deck, within four hundredths of itself: armour, the frame under it,
+    // the bunkers and the plating all read as one surface.
+    case HF_CELL_ARMOR_HEAVY: return 0.82f;
+    case HF_CELL_ARMOR: return 0.80f;
+    case HF_CELL_SPAR: return 0.79f;
+    case HF_CELL_STRUCTURE: return 0.78f;
+    case HF_CELL_MAGAZINE:
+    case HF_CELL_FUEL:
+    default: return 0.77f;
   }
 }
 
@@ -3720,29 +3735,64 @@ bool hf_ship_bake_normal(hf_ship_design *d, SDL_Renderer *ren) {
   float *height = calloc((size_t)w * (size_t)h, sizeof(float));
   if (!height) return false;
 
-  // Each module is a plate with its own height and a bevelled edge. Later
-  // modules overwrite earlier ones where their rectangles overlap, which is
-  // what the artwork does too: the grid is a tiling, and a cell belongs to the
-  // module that was placed on it.
-  for (int m = 0; m < d->n_mods; m++) {
-    const hf_module *mo = &d->mods[m];
-    const float base = normal_height_for_kind(mo->kind);
-    for (int y = mo->py; y < mo->py + mo->ph; y++) {
-      if (y < 0 || y >= h) continue;
-      for (int x = mo->px; x < mo->px + mo->pw; x++) {
-        if (x < 0 || x >= w) continue;
-        const int dxl = x - mo->px, dxr = mo->px + mo->pw - 1 - x;
-        const int dyt = y - mo->py, dyb = mo->py + mo->ph - 1 - y;
-        int edge = dxl < dxr ? dxl : dxr;
-        if (dyt < edge) edge = dyt;
-        if (dyb < edge) edge = dyb;
-        // A bevel, not a step: a hard edge between two plates one pixel apart
-        // produces a normal that flips through ninety degrees and lights as a
-        // black line. The groove is real, the cliff is not.
-        const float t = edge < HF_NORMAL_BEVEL_PX ? (float)edge / HF_NORMAL_BEVEL_PX : 1.0f;
-        height[(size_t)y * w + x] = base * (0.55f + 0.45f * t);
+  // Every module is a plate at its own height, and the relief is the *steps*
+  // between them.
+  //
+  // The first version bevelled every module's own rectangle, and that is a grid:
+  // a 148-module capital came out covered in a regular lattice of grooves, one
+  // around every cell, including the hundreds of seams between two plates of
+  // exactly the same kind and height. The user's words were that after the
+  // modules break there is a grid texture left on the hull and it looks strange.
+  // What a hull actually has is edges where something changes — armour meeting
+  // structure, a turret standing off the deck, the silhouette itself.
+  //
+  // The plate a pixel stands on comes from `hf_ship_module_at_pixel`, not from
+  // the module rectangles. That is the difference between a hull and a lattice:
+  // the rectangles overlap and leave seams, so "no module owns this pixel" is
+  // true all over the inside of a hull, and every such seam became a groove the
+  // moment it was treated as sky. The pixel-to-module map is the same one the
+  // wreckage cutter uses, so it is a tiling by construction.
+  {
+    const float step_eps = 0.06f;
+    float *plate = malloc((size_t)w * (size_t)h * sizeof(float));
+    if (!plate) {
+      free(height);
+      return false;
+    }
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        const int m = hf_ship_module_at_pixel(d, x, y);
+        plate[(size_t)y * (size_t)w + x] = m >= 0 ? normal_height_for_kind(d->mods[m].kind) : -1.0f;
       }
     }
+
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        const size_t i = (size_t)y * (size_t)w + x;
+        const float own = plate[i];
+        if (own < 0.0f) continue;
+        // How far this pixel is from a step, out to HF_NORMAL_BEVEL_PX. Flat
+        // plate in the middle of a run of the same plate, ramped at its edges.
+        int found = -1;
+        for (int r = 0; r <= HF_NORMAL_BEVEL_PX && found < 0; r++) {
+          for (int oy = -r; oy <= r && found < 0; oy++) {
+            for (int ox = -r; ox <= r && found < 0; ox++) {
+              if (ox > -r && ox < r && oy > -r && oy < r) continue; // ring only
+              const int nx = x + ox, ny = y + oy;
+              if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+              const float nb = plate[(size_t)ny * (size_t)w + nx];
+              if (nb < 0.0f || fabsf(nb - own) > step_eps) found = r;
+            }
+          }
+        }
+        // A bevel, not a cliff: a hard edge between two plates one pixel apart
+        // produces a normal that flips through ninety degrees and lights as a
+        // black line. The groove is real, the cliff is not.
+        const float t = found < 0 ? 1.0f : (float)found / HF_NORMAL_BEVEL_PX;
+        height[i] = own * (0.55f + 0.45f * t);
+      }
+    }
+    free(plate);
   }
 
   // Sobel, then encode. The scale is what turns a one-pixel groove into a slope

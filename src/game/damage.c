@@ -1375,6 +1375,44 @@ static void emit_burn(hf_ship *s, hf_fx_pool *fx, hf_rng *rng, float dt, float r
     const float y = s->y + m->wx * sr + m->wy * cr;
     const float size = s->design->cell * (0.5f + 1.1f * s->burn);
     hf_fx_smoke(fx, rng, x, y, 1, 6.0f + 10.0f * s->burn, size);
+
+    // Arcing at the burnt edges.
+    //
+    // A hole in a hull is a live thing: the bus bars are still energised behind
+    // it and the plating that used to cover them is somewhere else, so what is
+    // left is a rim of charred metal with current jumping across it. The user
+    // asked for exactly this — parts fly off, and where they flew from there
+    // should be burnt edges that spark. Smoke alone reads as a fire, and a fire
+    // is what a wreck has; sparks read as a ship that is still alive and losing.
+    //
+    // The arc is placed at a *dead* module that still touches a living one,
+    // found by trying a handful of random cells rather than by scanning the
+    // hull: this runs several times a second per burning ship, and a full scan
+    // of a hundred and fifty modules each time is the kind of cost that only
+    // shows up in a big fight.
+    if (hf_rng_chance(rng, 0.30f + 0.35f * s->burn)) {
+      const hf_ship_design *d = s->design;
+      for (int attempt = 0; attempt < 8; attempt++) {
+        const int cand = hf_rng_int(rng, 0, d->n_mods - 1);
+        if (s->alive[cand]) continue;
+        bool touches_living = false;
+        for (int k = 0; k < 8 && !touches_living; k++) {
+          const uint8_t nb = d->mods[cand].nbr[k];
+          if (nb != HF_MOD_NONE && s->alive[nb]) touches_living = true;
+        }
+        if (!touches_living) continue;
+        const hf_module *dm = &d->mods[cand];
+        const float ax = s->x + dm->wx * cr - dm->wy * sr;
+        const float ay = s->y + dm->wx * sr + dm->wy * cr;
+        // A short crackle outward from the hole, in the colour of an arc rather
+        // than of burning metal: blue-white, quick, and gone.
+        const float dirx = dm->wx, diry = dm->wy;
+        const float len = sqrtf(dirx * dirx + diry * diry) + 1e-3f;
+        hf_fx_sparks(fx, rng, ax, ay, dirx / len, diry / len, 2 + (int)(4.0f * s->burn), 130.0f,
+                     hf_rgba(196, 226, 255, 235));
+        break;
+      }
+    }
     if (hf_rng_chance(rng, 0.45f)) {
       hf_fx *e = &fx->items[fx->cursor];
       fx->cursor = (fx->cursor + 1) % HF_FX_MAX;

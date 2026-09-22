@@ -298,8 +298,14 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   // a half to contract to an ember. The numbers below reach that for a hull
   // around a hundred units long and leave a small blast — a shell, a module —
   // as quick as it was, because at r = 5 they come out at 0.15 s and 0.44 s.
-  const float core_life = 0.10f + 0.005f * r;
-  const float fire_life = 0.34f + 0.011f * r;
+  // Slower in the radius than they were, because the radius itself got bigger:
+  // a capital's fireball is now some four times the area it was, and the same
+  // coefficients would have held a white core on screen for a second and a
+  // half. The reference holds its near-white core for about three quarters of a
+  // second and spends another second and a half contracting to an ember, and
+  // that is what these two lines are fitted to — see docs/reference.md §3.
+  const float core_life = 0.10f + 0.0032f * r;
+  const float fire_life = 0.34f + 0.0075f * r;
 
   // 1. The core. Very short, very bright, and it does not move: this is the
   //    frame of the detonation itself.

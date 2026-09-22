@@ -61,6 +61,15 @@ typedef struct {
   // and it is what makes movement a decision rather than an off switch.
   float lead;
   float shot_damage;
+  // How fast this hull's rounds travel, in world units per second.
+  //
+  // The player's guns fire at the weapon table's own speeds and an enemy used
+  // to as well, which made incoming fire a thing that arrived rather than a
+  // thing that came at you: a round from off the screen crosses the gap in
+  // under a second and there is nothing to do about it. Enemy fire is slow on
+  // purpose — slow enough to see, to read the direction of, and to fly out of —
+  // and it varies from ship to ship, so a wing does not arrive as one wall.
+  float shot_speed;
   float contact_dps;  // damage per second while touching the player
   float contact_cd;   // seconds until it can ram again
   float xp;           // salvage it will be worth
