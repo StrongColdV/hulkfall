@@ -482,3 +482,13 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   out->world_per_px = out->cell / a->grid.cell;
   return true;
 }
+
+int hf_hull_art_of_class(const hf_hull_art_set *set, int size_class, int nth) {
+  if (!set) return -1;
+  int seen = 0;
+  for (int i = 0; i < set->n; i++) {
+    if (set->items[i].size_class != size_class) continue;
+    if (seen++ == nth) return i;
+  }
+  return -1;
+}

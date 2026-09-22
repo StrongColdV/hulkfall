@@ -205,6 +205,23 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     }
   }
 
+  // Drawn hulls, if there are any. Not an error when there are not: the
+  // generated roster is still complete and still what every faction but one
+  // uses, which is what "keep them in the tree but do not use them" means.
+  //
+  // Looked for beside the executable first, the same way the sounds are.
+  {
+    hf_hull_art_set *set = &b->art;
+    memset(set, 0, sizeof *set);
+    // The binary lives at the top of the build tree and Godot runs from the
+    // project root, so both are relative to the working directory. Tried in
+    // order and the first that yields anything wins; an empty registry is the
+    // normal case and not a failure.
+    static const char *DIRS[] = {"assets/ships/pirate", "../assets/ships/pirate", "godot/../assets/ships/pirate"};
+    for (int i = 0; i < 3 && set->n == 0; i++) hf_hull_art_load(set, DIRS[i]);
+  }
+  b->art_start = -1;
+
   // The enemy roster: every faction at three sizes, then one capital per boss.
   b->n_designs = 0;
   {
@@ -213,6 +230,23 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     static const hf_size_class sizes[3] = {HF_SIZE_FIGHTER, HF_SIZE_FRIGATE, HF_SIZE_DESTROYER};
     for (int f = 0; f < HF_FACTION_COUNT && b->n_designs < HF_BOSS_DESIGN_BASE; f++) {
       for (int s = 0; s < 3 && b->n_designs < HF_BOSS_DESIGN_BASE; s++) {
+        // A drawn hull takes the slot when the faction has one of this size.
+        //
+        // The user asked for the first level to be their pirates and for the
+        // generated hulls to stay in the tree unused, and this is the seam that
+        // does both: the registry is consulted first, and a faction with no
+        // drawings — which is every faction but this one — falls through to the
+        // generator exactly as before. Delete assets/ships/pirate and the game
+        // is what it was.
+        //
+        // One slot per faction per size is what the roster has, so three of the
+        // twelve can appear this way. Widening it so all twelve do is the next
+        // step and is a change to this table rather than to any of the above.
+        const int drawn = (f == HF_FACTION_PIRATE) ? hf_hull_art_of_class(&b->art, (int)sizes[s], 0) : -1;
+        if (drawn >= 0 && hf_hull_art_design(&b->art.items[drawn], ren, &b->designs[b->n_designs], b->seed + 31u * (uint64_t)s)) {
+          b->n_designs++;
+          continue;
+        }
         if (hf_ship_generate(&b->designs[b->n_designs], ren, &b->rng, (hf_faction)f, sizes[s])) b->n_designs++;
       }
     }
@@ -275,6 +309,9 @@ void hf_battle_free(hf_battle *b, SDL_Renderer *ren) {
   hf_ship_detach(&b->player);
   hf_ship_design_free(&b->player_design);
   for (int i = 0; i < b->n_designs; i++) hf_ship_design_free(&b->designs[i]);
+  // After the designs, because a drawn hull's sprite wraps the surface the
+  // registry owns and the sprites have to go first.
+  hf_hull_art_free(&b->art);
   hf_debris_pool_free(&b->debris, ren);
   hf_spatial_free(&b->hash);
   free(b->query_buf);

@@ -93,6 +93,11 @@ typedef struct {
 int hf_hull_art_load(hf_hull_art_set *set, const char *dir);
 void hf_hull_art_free(hf_hull_art_set *set);
 
+// The n-th hull of a size class, or -1. The roster has one slot per faction per
+// size, so this is how a level made of drawn ships asks for "a pirate fighter"
+// without knowing any of their names.
+int hf_hull_art_of_class(const hf_hull_art_set *set, int size_class, int nth);
+
 // The entry whose name matches, case-insensitively, or -1.
 int hf_hull_art_find(const hf_hull_art_set *set, const char *name);
 

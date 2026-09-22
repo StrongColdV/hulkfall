@@ -21,6 +21,7 @@
 #include "engine/gfx.h"
 #include "engine/spatial.h"
 #include "game/damage.h"
+#include "game/hull_art.h"
 #include "game/debris.h"
 #include "game/enemy.h"
 #include "game/fx.h"
@@ -151,6 +152,11 @@ typedef struct {
 
   hf_ship_design player_design;
   hf_ship_design designs[HF_BATTLE_DESIGNS];
+  // Hulls drawn by hand, loaded from assets/ships/. Empty when the directory is
+  // absent, and then everything below falls back to the generated roster, which
+  // is why the generated generator is still in the tree and still works.
+  hf_hull_art_set art;
+  int art_start; // first design index that came from a drawing, or -1 for none
   int n_designs;
 
   hf_ship player;
