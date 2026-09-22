@@ -101,6 +101,7 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
 
   if (e->spawn_anim > 0.0f) e->spawn_anim = fmaxf(0.0f, e->spawn_anim - dt * 2.0f);
   if (s->flash > 0.0f) s->flash = fmaxf(0.0f, s->flash - dt * 4.5f);
+  if (e->muzzle > 0.0f) e->muzzle = fmaxf(0.0f, e->muzzle - dt * 4.5f);
 
   float want_x = 0.0f, want_y = 0.0f;
   float dist = 1e9f;
@@ -198,6 +199,7 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
       const float to_target = heading_towards(player->x - s->x, player->y - s->y);
       if (fabsf(angle_delta(s->rot, to_target)) < 0.55f) {
         e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
+        e->muzzle = 1.0f;
         const float ang = to_aim + hf_rng_spread(rng, 0.05f);
         hf_proj proto;
         memset(&proto, 0, sizeof proto);

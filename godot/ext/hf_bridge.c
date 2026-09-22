@@ -454,6 +454,38 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
         n_flashes++;
       }
     }
+
+    // And the enemy's guns, which had no flash at all before this: the section
+    // was built from the player's weapons and nothing else, so incoming fire
+    // could be read from the round's style and never from a flash. Half of
+    // "tell what is being shot at you" was simply missing.
+    //
+    // An enemy has no weapon slots to resolve against, so it gets one record
+    // at the nose — the same place its round leaves from, so the flash and the
+    // shot agree — sized from the hull rather than from a gun, because the
+    // round is the hull's own. The colour is the enemy round's colour, so a
+    // flash and the thing it threw are the same colour.
+    for (int i = 0; i < HF_ENEMY_MAX && n_flashes < HF_SNAP_MAX_FLASH; i++) {
+      const hf_enemy *e = &b->enemies.items[i];
+      if (!e->alive || e->ship.destroyed || e->muzzle <= 0.0f) continue;
+      const hf_ship *s = &e->ship;
+      const hf_ship_design *ed = s->design;
+      if (!ed) continue;
+      const float cal = 3.0f + ed->length * 0.035f;
+      wf(&w, s->x + sinf(s->rot) * ed->length * 0.45f);
+      wf(&w, s->y - cosf(s->rot) * ed->length * 0.45f);
+      wf(&w, s->rot);
+      wf(&w, cal);
+      wf(&w, 255.0f / 255.0f);
+      wf(&w, 128.0f / 255.0f);
+      wf(&w, 96.0f / 255.0f);
+      wf(&w, e->muzzle);
+      wf(&w, (float)HF_SPREAD_CONE);
+      wf(&w, 1.0f);
+      wf(&w, 0.05f);
+      wf(&w, 1.0f);
+      n_flashes++;
+    }
   }
 
   // ── particles ──

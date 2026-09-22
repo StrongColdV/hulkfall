@@ -334,9 +334,15 @@ enum { HF_SR_LX = 0, HF_SR_LY, HF_SR_AGE, HF_SR_POWER };
 //
 // So the positions are resolved here and the host draws blobs at them. A flash
 // lives a fifth of a second and at most a couple are ever up at once, so a
-// dozen records is generous.
+// dozen records is generous for one ship.
+//
+// It was not generous for a battle. The section used to be built from the
+// player's weapons alone, so incoming fire had no flash at all and "tell what
+// is being shot at you from the flash" was only deliverable for your own guns.
+// Every enemy that shoots now contributes one record, and a busy frame has a
+// dozen hulls firing.
 #define HF_SNAP_FLASH 12
-#define HF_SNAP_MAX_FLASH 12
+#define HF_SNAP_MAX_FLASH 40
 
 #define HF_SNAP_FLOAT_CAP                                                                                             \
   (HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS + HF_SNAP_MAX_SHIPS * HF_SNAP_SHIP +                                \

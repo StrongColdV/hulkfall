@@ -38,6 +38,10 @@ typedef struct {
   float turn_rate;    // radians per second
   float standoff;     // preferred distance, for the non-ramming behaviours
   float fire_cd;      // seconds until it can shoot again
+  // Lit when it fires, falling to zero like a hit flash. An enemy has no
+  // weapon slots and no per-weapon state — it shoots from the nose on a
+  // cooldown — so one value per hull is the whole of what there is to say.
+  float muzzle;
   float fire_rate;    // seconds between shots; <= 0 means it never shoots
   // How much of the round's flight time this gunner accounts for when aiming.
   //
