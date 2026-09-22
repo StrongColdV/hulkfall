@@ -22,7 +22,16 @@
 // overruns every correction is worse than one that feels light.
 #define HF_PLAYER_ACCEL 520.0f
 #define HF_PLAYER_MAX_SPEED 260.0f
-#define HF_PLAYER_DRAG 1.85f
+// How hard the hull is slowed by nothing at all. The user asked for the ship to
+// be inertial, and this is the whole of it: at 1.85 the term below settles the
+// hull at accel/drag — 281 units a second — so releasing the thrust stops the
+// ship inside a fifth of a second and a warship in vacuum handles like a car.
+// At 0.15 the drag-free terminal speed is 3467, well past the 260 cap, so the cap
+// governs ordinary flight and letting go coasts instead of braking. Not zero:
+// a hull that never loses anything drifts for the rest of the run after one
+// mistake, and the number is small enough to be momentum and large enough to be
+// a game.
+#define HF_PLAYER_DRAG 0.15f
 #define HF_PLAYER_TURN 7.0f
 #define HF_PLAYER_SHIELD 140.0f
 #define HF_PLAYER_ARMOR 160.0f
