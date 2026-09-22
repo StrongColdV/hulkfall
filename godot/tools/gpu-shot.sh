@@ -46,6 +46,36 @@ else
   MODE=queue
 fi
 
+# ── refuse to measure a build that is not the current one ────────────────────
+#
+# The extension has two build products — the .so Godot loads and the check
+# harness — and building one does not build the other. `make check` builds the
+# harness; a shot runs the .so. So a change can be written, compiled, verified by
+# the check, and then photographed through a library that predates it.
+#
+# That is not hypothetical and it is not cheap: two frames came back byte for
+# byte identical to the frames taken before the fix, which reads as "the change
+# did nothing" and is really "the change was never loaded". Comparing mtimes
+# costs nothing and settles it before the render starts, so the answer arrives
+# before the wait rather than after it.
+#
+# HF_SHOT_ALLOW_STALE=1 is the way out when a stale frame is genuinely what is
+# wanted — measuring the old build against the new one on purpose.
+if [ -z "${HF_SHOT_ALLOW_STALE:-}" ]; then
+  so="$ROOT/godot/ext/libhulkfall_godot.so"
+  if [ ! -f "$so" ]; then
+    echo "gpu-shot: no $so; build it with 'make -C godot/ext'" >&2
+    exit 4
+  fi
+  stale=$(find "$ROOT/src" "$ROOT/godot/ext" \( -name '*.c' -o -name '*.h' \) -newer "$so" 2>/dev/null | head -5)
+  if [ -n "$stale" ]; then
+    echo "gpu-shot: the extension predates these sources, so the shot would not contain them:" >&2
+    echo "$stale" | sed 's/^/  /' >&2
+    echo "gpu-shot: run 'make -C godot/ext', or set HF_SHOT_ALLOW_STALE=1 to measure the old build" >&2
+    exit 4
+  fi
+fi
+
 if [ "$MODE" = direct ]; then
   LOG=$(mktemp)
   # shellcheck disable=SC2086

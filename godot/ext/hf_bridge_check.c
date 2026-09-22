@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <math.h>
+#include <sys/stat.h>
+
 #include "engine/png.h"
 #include "engine/snd.h"
 #include "hf_bridge.h"
@@ -180,6 +183,12 @@ int main(int argc, char **argv) {
   const float seconds = argc > 2 ? strtof(argv[2], NULL) : 20.0f;
   const char *bot = argc > 3 ? argv[3] : "duel";
 
+  // A tick to print the enemy roster at, for lining a measurement up against a
+  // screenshot of the same seed and tick. Zero means never. A second number
+  // repeats it, so a cluster can be watched forming rather than only found.
+  const int roster_at = argc > 4 ? (int)strtol(argv[4], NULL, 10) : 0;
+  const int roster_every = argc > 5 ? (int)strtol(argv[5], NULL, 10) : 0;
+
   hf_bridge br;
   if (!hf_bridge_start(&br, seed, bot, 1600, 900)) {
     fprintf(stderr, "start failed: %s\n", hf_bridge_last_error());
@@ -202,6 +211,15 @@ int main(int argc, char **argv) {
   int input_bad = 0;
   int determinism_bad = 0;
   int fuse_bad = 0;
+  // The closest two enemies ever came, as a fraction of the distance at which
+  // their hulls would just touch. Below 1 they are inside each other, and a pile
+  // of overlapping hulls is what a formation bug looks like from the camera: a
+  // single smear of plating rather than several ships, which is easy to blame on
+  // the renderer and is not one.
+  float closest_pair = 1e9f;
+  int closest_tick = -1;
+  int overlap_ticks = 0;
+  int overlap_worst = 0;
 
   for (int t = 0; t < ticks; t++) {
     hf_bridge_step(&br, HF_TICK_DT);
@@ -211,6 +229,76 @@ int main(int argc, char **argv) {
     shots = (int)f32[HF_SH_N_SHOTS];
     fx = (int)f32[HF_SH_N_FX];
     debris = (int)f32[HF_SH_N_DEBRIS];
+
+    // ── and whether any two of them are inside each other ──
+    //
+    // Hulls are separated by their own length, so the yardstick is the sum of
+    // two half-lengths. Anything under that is interpenetration, and the pool is
+    // small enough that the quadratic scan is free at 60 Hz for a 20 s run.
+    {
+      const hf_enemy_pool *pool = &br.battle.enemies;
+      int over = 0;
+      for (int i = 0; i < HF_ENEMY_MAX; i++) {
+        const hf_enemy *a = &pool->items[i];
+        if (!a->alive || !a->ship.design) continue;
+        for (int j = i + 1; j < HF_ENEMY_MAX; j++) {
+          const hf_enemy *c = &pool->items[j];
+          if (!c->alive || !c->ship.design) continue;
+          const float dx = a->ship.x - c->ship.x, dy = a->ship.y - c->ship.y;
+          const float reach = (a->ship.design->length + c->ship.design->length) * 0.5f;
+          if (reach <= 0.0f) continue;
+          const float ratio = sqrtf(dx * dx + dy * dy) / reach;
+          if (ratio < closest_pair) {
+            closest_pair = ratio;
+            closest_tick = t;
+          }
+          if (ratio < 0.9f) over++;
+        }
+      }
+      if (over > 0) overlap_ticks++;
+      if (over > overlap_worst) overlap_worst = over;
+    }
+
+    if (roster_at > 0 && t + 1 >= roster_at && (roster_every <= 0 ? t + 1 == roster_at
+                                                                 : (t + 1 - roster_at) % roster_every == 0)) {
+      const hf_enemy_pool *pool = &br.battle.enemies;
+      // How many hulls are piled on the same patch of sky, and where the worst
+      // pile is. A count of ships does not say this: sixty ships spread over the
+      // field is a battle, and sixty at one point is a rendering bug the renderer
+      // did not cause.
+      int live = 0, worst = 0;
+      float worst_x = 0.0f, worst_y = 0.0f;
+      for (int i = 0; i < HF_ENEMY_MAX; i++) {
+        const hf_enemy *a = &pool->items[i];
+        if (!a->alive || !a->ship.design) continue;
+        live++;
+        int near = 0;
+        for (int j = 0; j < HF_ENEMY_MAX; j++) {
+          if (j == i) continue;
+          const hf_enemy *c = &pool->items[j];
+          if (!c->alive || !c->ship.design) continue;
+          const float dx = a->ship.x - c->ship.x, dy = a->ship.y - c->ship.y;
+          if (dx * dx + dy * dy < 60.0f * 60.0f) near++;
+        }
+        if (near > worst) {
+          worst = near + 1;
+          worst_x = a->ship.x;
+          worst_y = a->ship.y;
+        }
+      }
+      printf("  t=%-6d player %7.0f,%7.0f  enemies %3d  worst pile %3d within 60u at %.0f,%.0f\n", t + 1,
+             (double)br.battle.player.x, (double)br.battle.player.y, live, worst, (double)worst_x,
+             (double)worst_y);
+      if (getenv("HF_CHECK_FULL")) {
+        for (int i = 0; i < HF_ENEMY_MAX; i++) {
+          const hf_enemy *e = &pool->items[i];
+          if (!e->alive || !e->ship.design) continue;
+          printf("    e%-3d design %2d len %5.1f ai %d at %8.1f,%8.1f rot %7.1f hull %.2f\n", i, e->design_idx,
+                 (double)e->ship.design->length, (int)e->ai, (double)e->ship.x, (double)e->ship.y,
+                 (double)(e->ship.rot * 57.29578f), (double)hf_ship_hull_fraction(&e->ship));
+        }
+      }
+    }
 
     // ── the flash section ──
     const int n_flash = (int)f32[HF_SH_N_FLASH];
@@ -286,6 +374,8 @@ int main(int argc, char **argv) {
   printf("  flashes       %d ticks with one, at most %d at once, %d bad records\n", flash_ticks, flash_max,
          flash_bad);
   printf("  layout        %d ticks where the sections did not add up\n", layout_bad);
+  printf("  spacing       closest pair %.2f of touching, at tick %d; %d ticks with an overlap (worst %d pairs)\n",
+         (double)closest_pair, closest_tick, overlap_ticks, overlap_worst);
 
   // Sample the first ship record so the reader's offsets can be eyeballed
   // against the writer's.
@@ -325,7 +415,12 @@ int main(int argc, char **argv) {
       }
       SDL_Surface *surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, px, w * 4);
       if (surf) {
-        hf_png_save("bridge-sprite.png", surf);
+        // The RGBA writer, not the plain one. `hf_png_save` normalises to XRGB
+        // on its way out, which drops the alpha channel — and a sprite's
+        // transparent background is black, so the file it wrote was of a black
+        // rectangle with a black ship on it. Every dumped sprite this check has
+        // ever produced looked like that, and none of them was ever opened.
+        hf_png_save_rgba("bridge-sprite.png", surf);
         SDL_DestroySurface(surf);
       }
       printf("  sprite read   handle %d  %dx%d  %ld opaque px (%.1f%%)\n", handle, w, h, opaque,
@@ -333,6 +428,72 @@ int main(int argc, char **argv) {
       printf("                wrote bridge-sprite.png\n");
       free(px);
     }
+  }
+
+  // ── every design, on its own ──
+  //
+  // Dumping the largest live sprite answers a question about the hull that
+  // happens to be biggest, and the biggest one is the player's: baked into a
+  // render target. A drawn enemy hull never goes near that path — its pixels
+  // come off the surface it was loaded from — so a clean dump of the player's
+  // artwork says nothing at all about the enemies, and reading one as evidence
+  // about the other is a mistake this project has already made once.
+  //
+  // With HF_CHECK_DESIGNS set, one PNG per design into `.hull-dump/`, which is
+  // the only way to answer "are the pixels Godot will receive the pixels the
+  // artist drew". Off by default because it is forty-odd files, and a check that
+  // litters the tree is a check that gets run with its output ignored.
+  //
+  // The count that runs always is the one that would have caught the bug this
+  // was written for: a design whose artwork is not there at all. An enemy with
+  // no sprite of its own is invisible rather than wrong, and an invisible enemy
+  // looks exactly like an enemy that has not spawned.
+  {
+    int32_t meta[4];
+    const int n_designs = br.battle.n_designs;
+    const bool dump = SDL_getenv("HF_CHECK_DESIGNS") != NULL;
+    int with_art = 0, drawn = 0, missing = 0;
+    if (dump) mkdir(".hull-dump", 0755);
+    for (int d = 0; d <= n_designs; d++) {
+      if (!hf_bridge_design_sprite(&br, d, meta, NULL)) {
+        missing++;
+        continue;
+      }
+      with_art++;
+      const int w = meta[0], h = meta[1];
+      if (w <= 0 || h <= 0) continue;
+      // A drawn hull is a pirate: the only faction whose artwork comes from a
+      // file rather than from the generator.
+      const bool is_drawn = meta[2] == (int32_t)HF_FACTION_PIRATE;
+      if (is_drawn) drawn++;
+      if (!dump) continue;
+      uint8_t *px = malloc((size_t)w * (size_t)h * 4);
+      if (!px) continue;
+      if (!hf_bridge_design_sprite(&br, d, meta, px)) {
+        free(px);
+        continue;
+      }
+      long opaque = 0;
+      for (long i = 0; i < (long)w * h; i++) {
+        if (px[i * 4 + 3] > 0) opaque++;
+      }
+      char path[256];
+      snprintf(path, sizeof path, ".hull-dump/design-%02d.png", d);
+      SDL_Surface *surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, px, w * 4);
+      if (surf) {
+        hf_png_save_rgba(path, surf);
+        SDL_DestroySurface(surf);
+      }
+      // The player's design is the one past the end of the roster, and it is
+      // the only one whose artwork is baked rather than drawn; saying which is
+      // which here is what keeps a later reader from comparing the wrong pair.
+      printf("  design %2d     %3dx%-3d f%d s%d  %5.1f%% opaque%s\n", d, w, h, meta[2], meta[3],
+             100.0 * (double)opaque / ((double)w * h), d == n_designs ? "  (player, baked)" : "");
+      free(px);
+    }
+    printf("  designs       %d in the roster, %d with artwork (%d drawn), %d without\n", n_designs + 1, with_art,
+           drawn, missing);
+    if (dump) printf("                wrote .hull-dump/design-*.png\n");
   }
 
   // ── sound ──

@@ -219,3 +219,114 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
     }
   }
 }
+
+// ── keeping hulls out of each other ──────────────────────────────────────────
+//
+// Every steering formula above is a function of one thing: where the player is.
+// The kiter slides anticlockwise, the brawler takes a tangent, the orbiter
+// circles. That makes a wing deterministic, and it also makes it a wing of
+// clones — with nothing in the arithmetic that knows the others exist, they
+// converge on the same curve at the same phase and finish the manoeuvre inside
+// each other.
+//
+// This is measured rather than reasoned about. Over a hundred and eighty seconds
+// of seed 7 flown by the duel bot, ten hulls sat within sixty units of a single
+// point, the closest two were at 0.00 of the distance at which they would touch,
+// and the pile had been there for most of the run. On screen that is not ten
+// ships; it is one horizontally smeared mass of plating, which is exactly what a
+// broken sprite looks like and is not one.
+//
+// Three terms, because no two of them are enough. The hard term moves hulls
+// apart once their circles overlap, which is what stops the pile existing. The
+// soft term is a shove felt well before that, which is what makes a wing arrive
+// spread out instead of arriving stacked and being sorted out afterwards. The
+// third takes the closing part out of their relative velocity, without which the
+// first two lose to a head-on pass.
+//
+// Both are arithmetic on positions and indices. No RNG is involved, so the run
+// stays a pure function of its seed — the property every other decision in this
+// file is careful about.
+void hf_enemy_separate(hf_enemy_pool *p, float dt) {
+  // The live ones, in slot order. Iterating the slots directly would be the same
+  // order, but it would also be a quarter of a million comparisons per tick on
+  // the frames where the pool is full.
+  int live[HF_ENEMY_MAX];
+  int n = 0;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    const hf_enemy *e = &p->items[i];
+    if (e->alive && e->ship.design) live[n++] = i;
+  }
+
+  // How hard the soft term pushes, in units per second at contact range, and how
+  // far away it is felt as a multiple of the touching distance. A hull's own
+  // half-length is the radius here: it is not the shape, but it is the distance
+  // at which two hulls lying end to end or side by side are exactly touching,
+  // which is the question being asked.
+  const float shove_rate = 220.0f;
+  const float feel = 2.8f;
+
+  for (int a = 0; a < n; a++) {
+    hf_enemy *ea = &p->items[live[a]];
+    for (int b = a + 1; b < n; b++) {
+      hf_enemy *eb = &p->items[live[b]];
+      const float touch = (ea->ship.design->length + eb->ship.design->length) * 0.5f;
+      if (touch <= 0.0f) continue;
+      const float reach = touch * feel;
+      float dx = eb->ship.x - ea->ship.x;
+      float dy = eb->ship.y - ea->ship.y;
+      float d2 = dx * dx + dy * dy;
+      if (d2 >= reach * reach) continue;
+
+      float d = sqrtf(d2);
+      if (d < 1e-3f) {
+        // Exactly on top of each other, which is the state this exists to end.
+        // The direction comes from the two slot numbers rather than from the
+        // generator: an arbitrary choice, but a reproducible one.
+        const float ang = (float)((live[a] * 7 + live[b] * 13) % 360) * 0.017453292f;
+        dx = cosf(ang);
+        dy = sinf(ang);
+        d = 1.0f;
+      }
+      const float nx = dx / d, ny = dy / d;
+
+      if (d < touch) {
+        // A fraction of the overlap per tick rather than all of it: resolving
+        // the whole overlap at once turns a crowd into a popcorn machine.
+        const float push = (touch - d) * 0.5f * 0.55f;
+        ea->ship.x -= nx * push;
+        ea->ship.y -= ny * push;
+        eb->ship.x += nx * push;
+        eb->ship.y += ny * push;
+
+        // Separating them is not enough on its own, because they are still
+        // flying at each other. Two fighters closing head-on cover six hundred
+        // units a second, so they cross the whole touching distance in three
+        // ticks and a positional push only gets three goes at it. Taking the
+        // closing part out of their relative velocity is what actually stops a
+        // pass-through, and it leaves the sideways part alone, so a glancing
+        // meeting still slides instead of sticking.
+        const float rvx = eb->ship.vx - ea->ship.vx;
+        const float rvy = eb->ship.vy - ea->ship.vy;
+        const float closing = rvx * nx + rvy * ny;
+        if (closing < 0.0f) {
+          const float j = closing * 0.5f;
+          ea->ship.vx += nx * j;
+          ea->ship.vy += ny * j;
+          eb->ship.vx -= nx * j;
+          eb->ship.vy -= ny * j;
+        }
+      }
+
+      // Strongest at contact, falling to nothing at the edge of the feel. Added
+      // to the velocity and not to the position, so a ship that is being pushed
+      // still has to fly its own way out.
+      float w = 1.0f - d / reach;
+      w *= w;
+      const float shove = w * shove_rate * dt;
+      ea->ship.vx -= nx * shove;
+      ea->ship.vy -= ny * shove;
+      eb->ship.vx += nx * shove;
+      eb->ship.vy += ny * shove;
+    }
+  }
+}

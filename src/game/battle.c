@@ -216,9 +216,14 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     // The binary lives at the top of the build tree and Godot runs from the
     // project root, so both are relative to the working directory. Tried in
     // order and the first that yields anything wins; an empty registry is the
-    // normal case and not a failure.
-    static const char *DIRS[] = {"assets/ships/pirate", "../assets/ships/pirate", "godot/../assets/ships/pirate"};
-    for (int i = 0; i < 3 && set->n == 0; i++) hf_hull_art_load(set, DIRS[i]);
+    // normal case and not a failure — except in the fourth case here, which is
+    // the bridge check run from `godot/ext` by the extension's own Makefile.
+    // Without it that check started every battle with no drawn hulls in it and
+    // reported "failed to start", which it did for long enough that the check
+    // was not being run at all.
+    static const char *DIRS[] = {"assets/ships/pirate", "../assets/ships/pirate", "godot/../assets/ships/pirate",
+                                 "../../assets/ships/pirate"};
+    for (int i = 0; i < 4 && set->n == 0; i++) hf_hull_art_load(set, DIRS[i]);
   }
   b->art_start = -1;
 
@@ -2369,6 +2374,11 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
 
   bot_input(b);
   tick_player(b, ren, dt);
+
+  // Hulls first push each other out of the way, then each one flies. Doing it
+  // before the loop means a ship integrates from where it was actually put,
+  // rather than being teleported after the fact.
+  hf_enemy_separate(&b->enemies, dt);
 
   // Enemies move first, then the index is rebuilt, then everything that needs
   // to find an enemy queries it.
