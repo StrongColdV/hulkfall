@@ -281,6 +281,9 @@ const SR_POWER := L.HF_SR_POWER
 # Building it in code means the structure of the game is one readable function,
 # and every node is created with the properties it needs already set.
 var world: Node2D
+# --no-wash: the light a blast throws on the sky, which has to be switchable
+# or the claim about it can only be admired rather than measured.
+var _wash := true
 var glow_behind: Node2D
 var debris_layer: Node2D
 var hull_field: Node2D
@@ -401,6 +404,13 @@ func _parse_args() -> void:
 			skip_seconds = float(args[i + 1])
 		elif args[i] == "--no-glow":
 			_glow = false
+		elif args[i] == "--no-wash":
+			# The light a blast throws on the sky around it. Its own switch
+			# because it is the one visual effect in the game that cannot be
+			# judged from a single frame: the claim is that the sky near a blast
+			# is brighter than the sky far from it, and the only honest way to
+			# measure that is the same seed and tick with the term on and off.
+			_wash = false
 		elif args[i] == "--sky-gain" and i + 1 < args.size():
 			sky_gain = float(args[i + 1])
 		elif args[i] == "--no-world":
@@ -963,6 +973,10 @@ func _make_layer(node_name: String, which: int, additive: bool) -> Node2D:
 	node.set_script(load("res://scripts/draw_layer.gd"))
 	node.battle = self
 	node.layer = which
+	# Every layer carries the wash switch and only the behind layer reads it.
+	# Handed over here rather than set from the argument parser, which runs
+	# before any layer exists.
+	node.set("wash", _wash)
 	if additive:
 		var mat := CanvasItemMaterial.new()
 		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD

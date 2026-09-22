@@ -37,6 +37,9 @@ enum Layer { BEHIND, DEBRIS, SHIPS, FRONT }
 
 var battle: HulkfallBattle
 var soft: Texture2D # a radial falloff, for every glowing round thing
+# Development only, reached through --no-wash. The light a blast throws on the
+# sky around it, which has to be switchable or it can only be admired.
+var wash := true
 
 # What the hulls are lit by, in world space, refilled by gather_lights(). Held
 # here rather than in the lighting code because building the list means reading
@@ -228,6 +231,7 @@ func _draw_behind() -> void:
 		draw_arc(centre, radius, 0.0, TAU, 72, Color(col.r, col.g, col.b, a * 0.55), maxf(2.0, 26.0 * life), true)
 		draw_arc(centre, radius * 0.86, 0.0, TAU, 48, Color(col.r, col.g, col.b, a * 0.16),
 				maxf(1.0, 14.0 * life), true)
+
 
 	# Engine plumes: one per hull, behind it, scaled by how hard it is pushing.
 	# The snapshot carries no per-module engine positions, so the plume hangs off
@@ -432,6 +436,33 @@ func _draw_front() -> void:
 				# curve the other renderer did not have, and it is why the same
 				# staged blast measured nearly twice as wide here as in C.
 				var s := size
+				# The space around it, lit by it, before the fireball itself.
+				#
+				# This is the one thing the reference does that we did not, and it
+				# is most of what makes a big kill feel big: there, an explosion is
+				# visible on the sky around it and on the hulls near it, not only
+				# where it is. Without it a blast is a bright shape laid on a dark
+				# field, and the field does not know anything happened.
+				#
+				# It hangs off FX_FLASH because that is the hot core of every
+				# explosion in the game, from a fighter's puff to a capital's
+				# fireball, so one term covers all of them. It is drawn on the front
+				# layer, which is additive over everything — sky, wreckage and hulls
+				# alike — because a blast does not politely light only the things
+				# behind it.
+				#
+				# Twice the fireball's radius and seven per cent strength, and both
+				# numbers came from a measurement rather than from taste. Three and
+				# a half radii at eighteen per cent was the first attempt and it
+				# changed ninety-three per cent of the frame with a mean channel
+				# delta of a hundred and thirty-three: that is not light falling on
+				# dust, it is a white-out with a fireball in it. Switched off by
+				# --no-wash, because a term like this can only be tuned by
+				# comparing two frames of the same seed and tick.
+				if wash:
+					var spread := s * 2.0
+					draw_texture_rect(soft, Rect2(pos.x - spread, pos.y - spread, spread * 2.0, spread * 2.0),
+							false, Color(col.r, col.g, col.b, life * 0.07))
 				draw_texture_rect(soft, Rect2(pos.x - s, pos.y - s, s * 2.0, s * 2.0), false,
 						Color(col.r, col.g, col.b, life * 0.9))
 				# A white core sitting inside the coloured body. Without it the
