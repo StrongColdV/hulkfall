@@ -457,6 +457,21 @@ const hf_named_hull HF_NAMED_HULLS[] = {
 };
 const int HF_NAMED_HULLS_N = (int)(sizeof HF_NAMED_HULLS / sizeof HF_NAMED_HULLS[0]);
 
+// What a cell is, for anything that has to print a hull's anatomy.
+//
+// The generator places armour, spars, magazines and bunkerage from the
+// silhouette, and a drawn hull is given the same anatomy from its own grid, so
+// "what is this hull made of" is a question worth being able to ask. A hull of
+// featureless cells is not a hull with less detail; it is one the damage model
+// cannot reason about at all.
+const char *hf_cell_kind_name(hf_cell_kind k) {
+  static const char *N[HF_CELL_KIND_COUNT] = {
+      "EMPTY", "ARMOR", "ARMOR_HEAVY", "STRUCTURE", "SPAR",   "WEAPON",   "ENGINE", "REACTOR",
+      "BRIDGE", "FUEL", "HANGAR",      "MAGAZINE",  "SENSOR",
+  };
+  return (k >= 0 && k < HF_CELL_KIND_COUNT) ? N[k] : "?";
+}
+
 const char *hf_size_name(hf_size_class s) {
   static const char *N[HF_SIZE_COUNT] = {"FIGHTER", "FRIGATE", "DESTROYER", "CRUISER", "CAPITAL"};
   return (s >= 0 && s < HF_SIZE_COUNT) ? N[s] : "?";

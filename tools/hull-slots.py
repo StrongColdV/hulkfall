@@ -190,11 +190,21 @@ def main():
         print(f"{base:<24} {len(found):>2} nozzles: " +
               "  ".join(f"({c[0]:.0f},{c[1]:.0f} r{max(c[3], c[4]) / 2:.0f})" for c in found))
         if args.write and found:
-            lines = ["# written by tools/hull-slots.py -- engines only; guns are placed by eye",
+            # The gun lines are kept, not rebuilt. Both tools write this one
+            # file and each owns half of it; the first version of this rewrote
+            # the whole thing and silently deleted every gun slot the other tool
+            # had found, which is only visible as ships that stop shooting.
+            sp = f[:-4] + ".slots"
+            guns = []
+            if os.path.exists(sp):
+                guns = [l for l in open(sp).read().splitlines()
+                        if l.strip().startswith("gun ")]
+            lines = ["# written by tools/hull-slots.py (engines) and tools/hull-guns.py (guns)",
                      "# x y radius, in sprite pixels, origin top-left, nose up"]
             for c in found:
                 lines.append(f"engine {c[0]:.0f} {c[1]:.0f} {max(c[3], c[4]) / 2:.0f}")
-            with open(f[:-4] + ".slots", "w") as out:
+            lines.extend(guns)
+            with open(sp, "w") as out:
                 out.write("\n".join(lines) + "\n")
         if args.preview and found:
             os.makedirs(args.preview, exist_ok=True)

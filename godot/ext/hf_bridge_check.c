@@ -257,11 +257,15 @@ static void sample_bodies(const hf_debris_pool *p, float *sep, float *radius) {
 // a test that quietly measures nothing passes for the wrong reason.
 static bool breakup_drill(uint64_t seed, int design_idx, breakup_report *out) {
   hf_bridge d;
-  if (!hf_bridge_start(&d, seed, "duel", 1600, 900)) return false;
+  if (!hf_bridge_start(&d, seed, "duel", 1600, 900)) {
+    fprintf(stderr, "drill design %d: the run would not start: %s\n", design_idx, hf_bridge_last_error());
+    return false;
+  }
   memset(out, 0, sizeof *out);
 
   hf_enemy *e = hf_battle_spawn_enemy(&d.battle, d.gfx.ren, design_idx, 600.0f);
   if (!e) {
+    fprintf(stderr, "drill design %d: no enemy slot (n_designs %d)\n", design_idx, d.battle.n_designs);
     hf_bridge_stop(&d);
     return false;
   }
@@ -281,18 +285,37 @@ static bool breakup_drill(uint64_t seed, int design_idx, breakup_report *out) {
   // a different ending that sheds nothing. Walking the aim point through the
   // centre killed the ship the one way that cannot produce a breakup, and the
   // drill spent a whole run measuring the wrong ending.
+  int cursor = 0;
   for (int t = 0; t < 60 * 90 && !broke; t++) {
     if (e->ship.design == want && t % 8 == 0) {
-      static const float ALONG[4] = {-0.72f, -0.55f, 0.55f, 0.72f};
-      const float along = ALONG[(t / 8) % 4];
-      const float px = e->ship.x + sinf(e->ship.rot) * want->length * along;
-      const float py = e->ship.y - cosf(e->ship.rot) * want->length * along;
-      hf_ship_damage(&e->ship, d.gfx.ren, px, py, 150.0f, 0.0f, 0.0f, &d.battle.rng, 3);
+      // Aimed at a module rather than at a point along the spine, and never at
+      // the reactor. A point on the centreline is a point on the reactor of any
+      // hull narrow enough, and a dead reactor is a detonation — a different
+      // ending that sheds no sections at all. This drill has now reported that
+      // a pirate cruiser cannot be killed at all, and that a capital comes apart
+      // into nothing, both for that one reason.
+      for (int k = 0; k < want->n_mods; k++) {
+        const int idx = (cursor + k) % want->n_mods;
+        if (!e->ship.alive[idx]) continue;
+        if (want->mods[idx].flags & HF_MODF_CORE) continue;
+        cursor = idx + 1;
+        const float c = cosf(e->ship.rot), sn = sinf(e->ship.rot);
+        const float mx = e->ship.x + want->mods[idx].wx * c - want->mods[idx].wy * sn;
+        const float my = e->ship.y + want->mods[idx].wx * sn + want->mods[idx].wy * c;
+        hf_ship_damage(&e->ship, d.gfx.ren, mx, my, 150.0f, 0.0f, 0.0f, &d.battle.rng, 3);
+        break;
+      }
     }
     hf_bridge_step(&d, HF_TICK_DT);
     if (e->ship.design != want || e->ship.destroyed) broke = true;
+    if (SDL_getenv("HF_CHECK_DRILL") && t % 60 == 0) {
+      printf("    drill t=%4d hull %.2f alive %3d/%3d fuse %.2f\n", t, (double)hf_ship_hull_fraction(&e->ship),
+             e->ship.n_alive, want->n_mods, (double)e->ship.fuse);
+    }
   }
   if (!broke) {
+    fprintf(stderr, "drill design %d: still alive after 90s, hull %.2f, %d of %d modules\n", design_idx,
+            (double)hf_ship_hull_fraction(&e->ship), e->ship.n_alive, want->n_mods);
     hf_bridge_stop(&d);
     return false;
   }
@@ -572,8 +595,11 @@ int main(int argc, char **argv) {
     } CASES[] = {
         {"capital", HF_BOSS_DESIGN_BASE},
         {"fighter", 0},
+        // A drawn hull, which is the case that could not come apart at all: its
+        // modules all had kind EMPTY, so it had no spine for the fuse to watch.
+        {"drawn", 26},
     };
-    for (int c = 0; c < 2; c++) {
+    for (int c = 0; c < 3; c++) {
       breakup_report rep;
       if (!breakup_drill(seed, CASES[c].design, &rep)) {
         printf("  breakup %-8s FAILED to come apart at all\n", CASES[c].what);
@@ -702,6 +728,35 @@ int main(int argc, char **argv) {
     }
     printf("  designs       %d in the roster, %d with artwork (%d drawn), %d without\n", n_designs + 1, with_art,
            drawn, missing);
+
+    // What a drawn hull is made of, one line per kind.
+    //
+    // This is the check that matters for the drawn ships, and it is not a
+    // cosmetic one. Every module of a drawn hull used to have kind EMPTY, and
+    // kind is what the whole damage model reads: armour takes the hit first, a
+    // failing spar lights the break fuse, a weapon module is what a hardpoint
+    // is. A hull of featureless cells has no plating, no spine to break and no
+    // guns to shoot off — and its structure can never fail, because the fuse
+    // needs two spars. A pirate ship could not come apart at all.
+    if (n_designs >= 0) {
+      // `art_start` is the roster's own marker for the first design that came
+      // from a drawing. Filtering on faction and size instead found a *generated*
+      // pirate destroyer — the generated roster still holds one of each — and
+      // printed the anatomy of the wrong kind of hull.
+      const int first_drawn = br.battle.art_start;
+      if (first_drawn >= 0 && first_drawn < n_designs) {
+        const hf_ship_design *d = &br.battle.designs[first_drawn];
+        int kinds[HF_CELL_KIND_COUNT];
+        memset(kinds, 0, sizeof kinds);
+        for (int i = 0; i < d->n_mods; i++) kinds[d->mods[i].kind]++;
+        printf("  anatomy       design %d (%dx%d px, %.0f units), %d modules:", first_drawn, d->sprite_w,
+               d->sprite_h, (double)d->length, d->n_mods);
+        for (int k = 1; k < HF_CELL_KIND_COUNT; k++) {
+          if (kinds[k]) printf(" %s %d", hf_cell_kind_name((hf_cell_kind)k), kinds[k]);
+        }
+        printf("\n");
+      }
+    }
     if (dump) printf("                wrote .hull-dump/design-*.png\n");
   }
 

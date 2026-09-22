@@ -73,12 +73,15 @@ typedef struct {
   // left and a rotated hull has to turn about its middle, not about the corner
   // of the file it happens to be in.
   float cx, cy;
-  // Hardpoints, in sprite pixels. Engines are found by the tool; guns are not
-  // found at all and are placed by eye, because a wrong gun slot is worse than
-  // no gun slot — the hull looks right and fires from somewhere it has no
-  // barrel, and the only person who would notice is the one who drew it.
+  // Hardpoints, in sprite pixels, both from tools rather than by eye: engines
+  // because an engine glows warm and nothing else on a ship does, and guns
+  // because a mount stands on a shoulder one cell in from the silhouette edge,
+  // paired across the hull. `tools/hull-guns.py` draws its placements back onto
+  // the drawing so the rule can be looked at rather than trusted.
   struct { float x, y, r; } engines[8];
   int n_engines;
+  struct { float x, y, r; } guns[16];
+  int n_guns;
 } hf_hull_art;
 
 typedef struct {

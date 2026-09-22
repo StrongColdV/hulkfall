@@ -286,15 +286,21 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
       FILE *sf = fopen(slot_path, "r");
       if (sf) {
         char line[256];
-        while (fgets(line, sizeof line, sf) && a->n_engines < 8) {
+        while (fgets(line, sizeof line, sf)) {
           char kind[32];
           float sx, sy, sr;
           if (line[0] == '#' || line[0] == '\n') continue;
-          if (sscanf(line, "%31s %f %f %f", kind, &sx, &sy, &sr) == 4 && !strcmp(kind, "engine")) {
+          if (sscanf(line, "%31s %f %f %f", kind, &sx, &sy, &sr) != 4) continue;
+          if (!strcmp(kind, "engine") && a->n_engines < 8) {
             a->engines[a->n_engines].x = sx;
             a->engines[a->n_engines].y = sy;
             a->engines[a->n_engines].r = sr;
             a->n_engines++;
+          } else if (!strcmp(kind, "gun") && a->n_guns < 16) {
+            a->guns[a->n_guns].x = sx;
+            a->guns[a->n_guns].y = sy;
+            a->guns[a->n_guns].r = sr;
+            a->n_guns++;
           }
         }
         fclose(sf);
@@ -417,6 +423,167 @@ int hf_hull_art_modules(const hf_hull_art *a, hf_module *mods, int mod_cap, uint
 
 // ── a drawn hull as a design ─────────────────────────────────────────────────
 
+// ── what the cells are ───────────────────────────────────────────────────────
+//
+// The generated hulls get their anatomy from the silhouette curve: the belt
+// amidships, the centre-line run, a casemate around each mount, a handling room
+// inboard of it. A drawn hull has no curve, but it has something better — the
+// artist's own intentions, already in the picture. The engines glow and were
+// found from that. The guns stand on the shoulders and were placed from the
+// structure. The spine is where the drawing runs unbroken from bow to stern.
+//
+// Before this existed, every module of a drawn hull had kind HF_CELL_EMPTY.
+// That is not a cosmetic gap. The damage model reads kinds: armour takes the hit
+// first, a spar failing lights the break fuse, a weapon module is what a
+// hardpoint is. A hull of featureless cells has no plating to speak of, no spine
+// to break and no guns to shoot off — and, measured, its structure can never
+// fail at all, because the fuse needs two spars and there were none. A pirate
+// ship could not come apart. It died by reactor and by nothing else.
+static int module_at_cell(const hf_ship_design *d, int gx, int gy) {
+  if (gx < 0 || gy < 0 || gx >= d->gw || gy >= d->gh) return -1;
+  const uint8_t m = d->grid[gy * d->gw + gx];
+  return m == HF_MOD_NONE ? -1 : (int)m;
+}
+
+// The module a hardpoint lands on.
+//
+// Matched in sprite pixels, against each module's own pixel rectangle, and not
+// by converting the slot to a cell. The first version did the conversion and
+// found nothing: it assumed the grid the slot file was written against is the
+// grid the game builds, and it is not — the tool used one row count per class
+// and hull_art.c uses another, and a capital's grid is coarsened again when it
+// comes out over the module budget. A slot is a point in the drawing and a
+// module is a patch of the drawing, so the question "which patch is this point
+// on" needs nothing but the drawing.
+static int module_at_slot(const hf_ship_design *d, const hf_hull_art *a, float px, float py) {
+  int best = -1;
+  float best_d2 = 1e18f;
+  for (int i = 0; i < d->n_mods; i++) {
+    const hf_module *m = &d->mods[i];
+    const float cx = (float)m->px + (float)m->pw * 0.5f;
+    const float cy = (float)m->py + (float)m->ph * 0.5f;
+    const float dx = px - cx, dy = py - cy;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      best = i;
+    }
+  }
+  // A slot more than a couple of cells from any module is off the hull — a
+  // mount the tool placed on a boom the grid called empty — and is dropped
+  // rather than snapped onto whatever happens to be nearest.
+  const float limit = 2.5f * (a->grid.cell > 0.0f ? a->grid.cell : 8.0f);
+  return best_d2 <= limit * limit ? best : -1;
+}
+
+static void assign_anatomy(hf_ship_design *out, const hf_hull_art *a) {
+  const int gw = out->gw, gh = out->gh;
+
+  // Plating first, and only plating: a cell with nothing outside it is an edge,
+  // which is where a hull's armour is.
+  for (int i = 0; i < out->n_mods; i++) {
+    hf_module *m = &out->mods[i];
+    const bool edge = module_at_cell(out, m->gx - 1, m->gy) < 0 || module_at_cell(out, m->gx + 1, m->gy) < 0 ||
+                      module_at_cell(out, m->gx, m->gy - 1) < 0 || module_at_cell(out, m->gx, m->gy + 1) < 0;
+    m->kind = edge ? HF_CELL_ARMOR : HF_CELL_STRUCTURE;
+  }
+
+  // The core, at the middle of the drawing, is a reactor. One is enough: a hull
+  // drawn by hand has one power plant and the grid flags one cell.
+  if (out->core_mod >= 0) out->mods[out->core_mod].kind = HF_CELL_REACTOR;
+
+  // Engines, from the slot file. A nozzle is a module that can be shot off, and
+  // shooting it off is what stops the ship: it is the one part whose loss is
+  // visible from outside and legible from the inside.
+  for (int i = 0; i < a->n_engines; i++) {
+    const int m = module_at_slot(out, a, a->engines[i].x, a->engines[i].y);
+    if (m >= 0) out->mods[m].kind = HF_CELL_ENGINE;
+  }
+
+  if (getenv("HF_DBG_ANATOMY")) {
+    fprintf(stderr, "anatomy %s: %d mods, %d engines, %d guns, cell %.1f, grid %dx%d\n", a->name, out->n_mods,
+            a->n_engines, a->n_guns, (double)a->grid.cell, out->gw, out->gh);
+    for (int i = 0; i < a->n_engines; i++) {
+      fprintf(stderr, "  engine slot %.0f,%.0f -> module %d\n", (double)a->engines[i].x, (double)a->engines[i].y,
+              module_at_slot(out, a, a->engines[i].x, a->engines[i].y));
+    }
+    for (int i = 0; i < a->n_guns; i++) {
+      fprintf(stderr, "  gun slot %.0f,%.0f -> module %d\n", (double)a->guns[i].x, (double)a->guns[i].y,
+              module_at_slot(out, a, a->guns[i].x, a->guns[i].y));
+    }
+  }
+
+  // Guns, and a casemate around each: the heavy belt a turret is built into.
+  // That is where the generator puts ARMOR_HEAVY too, and for the same reason —
+  // a mount is the part of a hull that is expected to be shot at.
+  int gun_mods[16];
+  int n_gun_mods = 0;
+  for (int i = 0; i < a->n_guns && n_gun_mods < 16; i++) {
+    const int m = module_at_slot(out, a, a->guns[i].x, a->guns[i].y);
+    if (m < 0) continue;
+    out->mods[m].kind = HF_CELL_WEAPON;
+    gun_mods[n_gun_mods++] = m;
+    for (int k = 0; k < 8; k++) {
+      const uint8_t nb = out->mods[m].nbr[k];
+      if (nb != HF_MOD_NONE && out->mods[nb].kind == HF_CELL_ARMOR) out->mods[nb].kind = HF_CELL_ARMOR_HEAVY;
+    }
+  }
+
+  // The keel: the centre-line run, one cell wide on a small hull and three on a
+  // capital. It is what a ship is built around, it is the toughest thing aboard
+  // after the reactor, and it is what the fuse watches — a hull with no spine
+  // cannot break in half, which is exactly what was wrong with these.
+  {
+    const int wide = out->gw >= 13 ? 1 : 0; // cells either side of the centre
+    const int mid = gw / 2;
+    for (int r = 0; r < gh; r++) {
+      for (int dc = -wide; dc <= wide; dc++) {
+        const int m = module_at_cell(out, mid + dc, r);
+        if (m < 0) continue;
+        hf_cell_kind k = (hf_cell_kind)out->mods[m].kind;
+        // Plating stays plating: a spine that ran along the very edge of a
+        // narrow hull would be armour, and the fuse counts spars.
+        if (k == HF_CELL_STRUCTURE || k == HF_CELL_ARMOR) out->mods[m].kind = HF_CELL_SPAR;
+      }
+    }
+    // Restored, because the keel runs the whole length and the nozzles are on
+    // the centreline of a narrow hull: without this an engine becomes a spar
+    // and the ship loses the one part whose destruction is legible from
+    // outside.
+    if (out->core_mod >= 0) out->mods[out->core_mod].kind = HF_CELL_REACTOR;
+    for (int i = 0; i < n_gun_mods; i++) out->mods[gun_mods[i]].kind = HF_CELL_WEAPON;
+    for (int i = 0; i < a->n_engines; i++) {
+      const int m = module_at_slot(out, a, a->engines[i].x, a->engines[i].y);
+      if (m >= 0 && out->mods[m].kind == HF_CELL_SPAR) out->mods[m].kind = HF_CELL_ENGINE;
+    }
+  }
+
+  // A handling room inboard of the mounts, and bunkerage by the nozzles. Both
+  // are the generator's own choices and both are here for its reasons: a
+  // magazine is the reason a hull can come apart in one hit, and fuel is the
+  // reason a ship that is already dying burns.
+  {
+    int placed = 0;
+    for (int i = 0; i < n_gun_mods && placed < 3; i++) {
+      const hf_module *w = &out->mods[gun_mods[i]];
+      const int inward = w->gx < gw / 2 ? 1 : -1;
+      const int m = module_at_cell(out, w->gx + inward, w->gy);
+      if (m >= 0 && out->mods[m].kind == HF_CELL_STRUCTURE) {
+        out->mods[m].kind = HF_CELL_MAGAZINE;
+        placed++;
+      }
+    }
+    int fuelled = 0;
+    for (int r = gh - 1; r >= 0 && fuelled < 2; r--) {
+      const int m = module_at_cell(out, gw / 2, r);
+      if (m >= 0 && out->mods[m].kind == HF_CELL_STRUCTURE) {
+        out->mods[m].kind = HF_CELL_FUEL;
+        fuelled++;
+      }
+    }
+  }
+}
+
 bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design *out, uint64_t seed,
                        hf_faction faction) {
   if (!a || !out || !a->sprite) return false;
@@ -485,6 +652,8 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
     if (out->engine_row < r) out->engine_row = r;
   }
   if (out->n_engines == 0) out->engine_row = out->gh - 1;
+
+  assign_anatomy(out, a);
 
   out->sprite = hf_sprite_from_surface(ren, a->sprite);
   if (!out->sprite) return false;

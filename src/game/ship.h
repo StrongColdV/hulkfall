@@ -232,6 +232,9 @@ typedef struct {
   float world_per_px;
 } hf_ship_design;
 
+// What a cell kind is called, for anything that prints a hull's anatomy.
+const char *hf_cell_kind_name(hf_cell_kind k);
+
 const char *hf_size_name(hf_size_class s);
 const char *hf_faction_name(hf_faction f);
 // The inverses, case-insensitive. Return false and leave `out` alone on a name
