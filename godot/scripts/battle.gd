@@ -514,6 +514,8 @@ var tex_seen := {}
 # lost a wing keeps the bubble it launched with. That is both the right reading
 # and the cheap one, because the alternative is a contour walk per hit.
 var membranes := {}
+# The artwork extent per handle, measured beside the membrane it is measured with.
+var extents := {}
 var frame := 0
 
 # Scratch for the draw pass, reused so a frame allocates nothing.
@@ -1433,6 +1435,7 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 	if tex == null or tex.get_width() != w or tex.get_height() != h:
 		textures[handle] = ImageTexture.create_from_image(img)
 		membranes.erase(handle)
+		extents.erase(handle)
 	else:
 		tex.update(img)
 	# The relief the hull was baked with, if it has one. Uploaded once per
@@ -1457,12 +1460,24 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 	# project.
 	if world_per_px > 0.0 and not membranes.has(handle):
 		membranes[handle] = SHIELD.membrane_from_image(img, world_per_px)
+		# The hull's own artwork extent, from the same pass over the same alpha.
+		# The plumes need it: `length` says how long the *design* is, not where
+		# the picture of it stops, and the difference is the whole reason the
+		# flames were invisible — drawn inside the hull, under the hull.
+		extents[handle] = SHIELD.hull_extent(img, world_per_px)
 	tex_version[handle] = version
 
 # The field a hull wears, in hull-local world units. Empty when the hull has no
 # sprite of its own yet, which cannot happen for a ship the draw layer can see:
 # `_sync_sprites` runs before the canvas is redrawn, so every handle a frame
 # draws has been through `_touch_sprite` at least once.
+# The opaque half-width and the distance to the aft edge of a hull's artwork, in
+# world units. Vector2.ZERO for anything that has not been through the uploader,
+# which includes every debris shard — they are touched with a scale of zero on
+# purpose. See shield_fx.gd::hull_extent.
+func hull_extent(handle: int) -> Vector2:
+	return extents.get(handle, Vector2.ZERO)
+
 func shield_membrane(handle: int) -> PackedVector2Array:
 	var m = membranes.get(handle)
 	if m == null:
@@ -1484,6 +1499,7 @@ func _prune_textures() -> void:
 		normals.erase(handle)
 		tex_seen.erase(handle)
 		membranes.erase(handle)
+		extents.erase(handle)
 
 func _update_camera() -> void:
 	camera.position = Vector2(floats[CAM + C_X], floats[CAM + C_Y])

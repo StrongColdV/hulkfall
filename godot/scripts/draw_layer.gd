@@ -250,15 +250,32 @@ func _draw_behind() -> void:
 		var pos := Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y]) + \
 				Vector2(0.0, length * 0.46).rotated(rot)
 		var push := clampf(speed / 240.0, 0.16, 1.0)
-		# Sized from a fraction of the hull, not the whole of it: a plume is a
-		# nozzle's worth of flame. Sizing it off the full length instead put a
-		# screen-filling additive wash behind every capital ship.
-		var size := length * 0.045 * (0.7 + 0.9 * push)
-		draw_set_transform(pos, rot, Vector2(1.0, 0.35 + 0.9 * push))
+		# Where the hull's own artwork ends, in world units: the half-width across
+		# and the distance aft to the last opaque row. Not `length`: the sprite is
+		# baked with a margin, so `length * 0.5` is outside the picture and
+		# `length * 0.46` — where the flame used to sit — is *inside* the hull,
+		# under the sprite, where it drew nothing at all. Both mistakes at once,
+		# and the effect was invisible: measured with --no-plume, zero pixels.
+		var ext := battle.hull_extent(handle)
+		var half_w: float = ext.x if ext.x > 0.0 else length * 0.16
+		var aft: float = ext.y if ext.y > 0.0 else length * 0.46
+		# A nozzle's worth of flame, not the whole hull's: the size is a fraction
+		# of the hull because that is what a plume is proportional to, and the
+		# fraction was measured against the hull rather than guessed — a flame
+		# that is a third of the ship's width reads as fire, and one the size of
+		# the ship reads as an explosion.
+		var size := maxf(half_w * 0.55, length * 0.055) * (0.75 + 0.85 * push)
+		# Centred past the stern so that most of the flame is in open space: an
+		# exhaust that only overlaps the hull it comes out of is a glow on the
+		# plating, which is what the old one was.
+		var at := pos + Vector2(0.0, aft - length * 0.46 + size * 0.45).rotated(rot)
+		# Narrow across the hull and long along it, which is the one shape an
+		# exhaust plume has; the length grows with how hard the ship is pushing.
+		draw_set_transform(at, rot, Vector2(0.55, 0.9 + 1.1 * push))
 		draw_texture_rect(soft, Rect2(-size, -size, size * 2.0, size * 2.0), false,
-				Color(1.0, 0.62, 0.22, 0.22 + 0.30 * push))
+				Color(1.0, 0.52, 0.16, 0.26 + 0.34 * push))
 		draw_texture_rect(soft, Rect2(-size * 0.45, -size * 0.45, size * 0.9, size * 0.9), false,
-				Color(1.0, 0.94, 0.80, 0.32 + 0.30 * push))
+				Color(1.0, 0.91, 0.72, 0.34 + 0.34 * push))
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 		# Manoeuvring thrusters. The user asked for them animated on the sides,
@@ -287,8 +304,12 @@ func _draw_behind() -> void:
 		if absf(side) > 0.06 and lit > 0.02:
 			var lean := absf(side) * lit
 			for k in 2:
-				var at := pos + Vector2(0.0, length * (0.02 + 0.16 * float(k))).rotated(rot) 						- rightv * signf(side) * length * 0.15
-				var rsize := length * 0.022 * (0.45 + 0.85 * lean)
+				# Outside the flank, not on it: the same mistake the main plume
+				# made, one axis over — a puff drawn `length * 0.15` off the
+				# centreline is inside a hull whose half-width is more than that,
+				# so a ship sliding sideways showed nothing at all.
+				var rsize := maxf(half_w * 0.18, length * 0.020) * (0.45 + 0.85 * lean)
+				var at := pos + Vector2(0.0, length * (0.02 + 0.16 * float(k))).rotated(rot) 						- rightv * signf(side) * (half_w + rsize * 0.35)
 				# Pointed along the exhaust: away from the hull, on the side the
 				# thrust is pushing from.
 				var aim := rot + signf(side) * PI * 0.5

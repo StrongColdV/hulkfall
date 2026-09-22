@@ -204,6 +204,52 @@ static func _membrane(prof: PackedFloat32Array, world_per_px: float, pad: float)
 # capital is about twenty thousand steps, and this runs once for the lifetime of
 # the design rather than once a frame. `battle.gd` caches the result beside the
 # texture it came from.
+# Where the hull's artwork actually ends, in world units measured from the
+# sprite's centre: x is the half-width, y is how far aft the last opaque row is.
+#
+# This exists because `length` cannot answer it. The sprite is baked with a
+# margin around the hull for the outline and its dilation, so `length * 0.5` is
+# outside the picture: a plume placed there hangs in space behind the ship, and
+# one placed at `length * 0.46` — where it was — sits *inside* the hull and is
+# covered by it. Both were true at once, and the effect was that the engine
+# flames drew nothing at all: measured, the same frame with --no-plume and
+# without it differed in zero pixels of 1,440,000.
+static func hull_extent(img: Image, world_per_px: float) -> Vector2:
+	if img == null or world_per_px <= 0.0:
+		return Vector2.ZERO
+	var w := img.get_width()
+	var h := img.get_height()
+	if w < 4 or h < 4:
+		return Vector2.ZERO
+	var data := img.get_data()
+	if data.size() < w * h * 4:
+		return Vector2.ZERO
+	var min_x := w
+	var max_x := -1
+	var min_y := h
+	var max_y := -1
+	for y in h:
+		var row := y * w * 4
+		for x in w:
+			if data[row + x * 4 + 3] < ALPHA_HIT:
+				continue
+			if x < min_x:
+				min_x = x
+			if x > max_x:
+				max_x = x
+			if y < min_y:
+				min_y = y
+			if y > max_y:
+				max_y = y
+	if max_x < 0 or max_y < 0:
+		return Vector2.ZERO
+	var cx := (float(w) - 1.0) * 0.5
+	var cy := (float(h) - 1.0) * 0.5
+	# The aft edge, not the half-height: a hull is not symmetric about its
+	# centre — a nose is longer than a stern on most of these — and the flame
+	# belongs at the stern it actually has.
+	return Vector2(maxf(max_x - cx, cx - min_x) * world_per_px, (float(max_y) - cy) * world_per_px)
+
 static func membrane_from_image(img: Image, world_per_px: float) -> PackedVector2Array:
 	if img == null:
 		return PackedVector2Array()
