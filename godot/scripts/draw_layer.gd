@@ -44,6 +44,11 @@ var wash := true
 # the note in battle.gd — an intact shield draws nothing, so the pass can only be
 # measured against the same frame without it.
 var shields := true
+# Development only, reached through --no-plume: the engine plumes and the
+# manoeuvring thrusters off, so the same frame can be rendered with and without
+# them. The question "do the ships show fire out of the back" is a question about
+# a difference, and a difference needs both halves of it.
+var plumes := true
 
 # What the hulls are lit by, in world space, refilled by gather_lights(). Held
 # here rather than in the lighting code because building the list means reading
@@ -222,6 +227,7 @@ func gather_lights() -> int:
 
 func _draw_behind() -> void:
 	var f: PackedFloat32Array = battle.floats
+	var i: PackedInt32Array = battle.ints
 
 	# A blast front is not drawn.
 	#
@@ -240,8 +246,12 @@ func _draw_behind() -> void:
 	# bright tail reads correctly even where the nozzle is not exactly right.
 	var n_ships := int(f[HulkfallBattle.H_N_SHIPS])
 	var ships_at := _ships_at()
-	for s in n_ships:
+	for s in n_ships if plumes else 0:
 		var b := ships_at + s * HulkfallBattle.SH_SHIP
+		# The hull's artwork handle: the extent below is cached under it, and the
+		# flame has to know where the hull it belongs to actually ends. This loop
+		# did not need a handle until then.
+		var handle := i[battle.i_ships + s * HulkfallBattle.SI_STRIDE + HulkfallBattle.SI_SPRITE]
 		var vx := f[b + HulkfallBattle.SH_VX]
 		var vy := f[b + HulkfallBattle.SH_VY]
 		var speed := sqrt(vx * vx + vy * vy)
@@ -309,11 +319,17 @@ func _draw_behind() -> void:
 				# centreline is inside a hull whose half-width is more than that,
 				# so a ship sliding sideways showed nothing at all.
 				var rsize := maxf(half_w * 0.18, length * 0.020) * (0.45 + 0.85 * lean)
-				var at := pos + Vector2(0.0, length * (0.02 + 0.16 * float(k))).rotated(rot) 						- rightv * signf(side) * (half_w + rsize * 0.35)
+				# `puff_at`, not `at`: the main plume above declares `at` in the
+				# same function, and GDScript refuses the second declaration —
+				# with a parse error, which means the *whole* layer script fails
+				# to load. The game then runs with no world drawn at all and
+				# prints one error per frame, which is exactly what it did for
+				# the whole of one evening while I looked for it in the plumes.
+				var puff_at := pos + Vector2(0.0, length * (0.02 + 0.16 * float(k))).rotated(rot) 						- rightv * signf(side) * (half_w + rsize * 0.35)
 				# Pointed along the exhaust: away from the hull, on the side the
 				# thrust is pushing from.
 				var aim := rot + signf(side) * PI * 0.5
-				draw_set_transform(at, aim, Vector2(1.0, 0.35 + 0.9 * lean))
+				draw_set_transform(puff_at, aim, Vector2(1.0, 0.35 + 0.9 * lean))
 				draw_texture_rect(soft, Rect2(-rsize, -rsize, rsize * 2.0, rsize * 2.0), false,
 						Color(0.72, 0.86, 1.0, (0.14 + 0.34 * lean) * (1.0 - 0.35 * float(k))))
 				draw_texture_rect(soft, Rect2(-rsize * 0.45, -rsize * 0.45, rsize * 0.9, rsize * 0.9), false,

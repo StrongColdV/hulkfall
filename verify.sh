@@ -102,6 +102,39 @@ else
   bad "bridge harness" "see $TMP/bridge.log"
 fi
 
+# ── every GDScript parses ────────────────────────────────────────────────────
+#
+# A parse error in one file does not stop the game the way it sounds like it
+# should: it stops *that file*, the node comes up as a bare Node2D, and the run
+# carries on printing one error per frame. That is how a broken draw_layer.gd
+# shipped a build with no world drawn at all — the ships were simulated, the
+# snapshot was correct, and the screen was empty — and it hid for an hour because
+# the pictures I was taking to check the *plumes* were taken through the same
+# broken file and looked merely wrong rather than absent.
+#
+# `--check-only` compiles a script without running anything, headless, in about a
+# second. Every script, every time: the cost of this check is one second times
+# the number of files, and the cost of not having it was an evening.
+gd_files=$(ls "$ROOT"/godot/scripts/*.gd 2>/dev/null | wc -l)
+gd_bad=0
+gd_first=""
+for gd in "$ROOT"/godot/scripts/*.gd; do
+  [ -f "$gd" ] || continue
+  gd_out=$(cd "$ROOT/godot" && XDG_DATA_HOME="$ROOT/godot/.godothome/data" \
+    XDG_CONFIG_HOME="$ROOT/godot/.godothome/config" XDG_CACHE_HOME="$ROOT/godot/.godothome/cache" \
+    timeout 120 ./godot --headless --path . --check-only --script "res://scripts/$(basename "$gd")" 2>&1 |
+    grep -m1 -E "SCRIPT ERROR|Parse Error|Failed to load script")
+  if [ -n "$gd_out" ]; then
+    gd_bad=$((gd_bad + 1))
+    [ -z "$gd_first" ] && gd_first="$(basename "$gd"): $gd_out"
+  fi
+done
+if [ "$gd_bad" = "0" ]; then
+  ok "GDScript parse" "$gd_files scripts, all parse"
+else
+  bad "GDScript parse" "$gd_bad of $gd_files fail — $gd_first"
+fi
+
 # ── the Godot build ──────────────────────────────────────────────────────────
 if [ "$quick" = "0" ]; then
   cd "$ROOT/godot" || exit 1

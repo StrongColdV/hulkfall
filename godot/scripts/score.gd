@@ -182,7 +182,6 @@ const LEAD_BOSS := [4, 3, 1, 2] # one note per beat, on the fourth bar of every 
 # of it goes to the delay; `detune`/`drift` are the slow pitch movement that
 # stops three sustained notes from sounding like one organ; `sweep` is a pitch
 # drop in Hz at note-on, which is the whole of what makes a kick a kick.
-const NLAYERDEF := 12
 const LD_LAYER := 0
 const LD_TABLE := 1
 const LD_AMP := 2
@@ -569,10 +568,13 @@ func _fire_chord() -> void:
 	# so a key change is a bend and not a gap.
 	var drone_step := _freq(base - 12) * PHASE_UNIT / float(rate)
 	if _drone_slot < 0 or _v[_drone_slot * VS + V_ALIVE] < 0.5:
-		_drone_slot = _note_on(Wave.SINE, _freq(base - 12), float(LAYERS[1 * NLAYERDEF + LD_AMP]),
-				float(LAYERS[1 * NLAYERDEF + LD_ATK]), float(LAYERS[1 * NLAYERDEF + LD_REL]),
-				float(LAYERS[1 * NLAYERDEF + LD_CUT]), 0.0, 0.0, 0.0, 0.0, Layer.DRONE,
-				float(LAYERS[1 * NLAYERDEF + LD_GLIDE]), 0.0, HOLD_FOREVER)
+		# Row 1 is DRONE, and it is a row of the table rather than a stride into
+		# it: see _note_on_def.
+		var drone_def: Array = LAYERS[Layer.DRONE]
+		_drone_slot = _note_on(Wave.SINE, _freq(base - 12), float(drone_def[LD_AMP]),
+				float(drone_def[LD_ATK]), float(drone_def[LD_REL]),
+				float(drone_def[LD_CUT]), 0.0, 0.0, 0.0, 0.0, Layer.DRONE,
+				float(drone_def[LD_GLIDE]), 0.0, HOLD_FOREVER)
 	else:
 		_v[_drone_slot * VS + V_STEP_TGT] = drone_step
 
@@ -658,12 +660,17 @@ func _root_midi() -> int:
 # ── voices ───────────────────────────────────────────────────────────────────
 
 func _note_on_def(def: int, freq: float, amp: float, pan: float, hold: float) -> void:
-	var ld := def * NLAYERDEF
-	_note_on(int(LAYERS[ld + LD_TABLE]), freq, float(LAYERS[ld + LD_AMP]) * amp,
-			float(LAYERS[ld + LD_ATK]), float(LAYERS[ld + LD_REL]), float(LAYERS[ld + LD_CUT]),
-			float(LAYERS[ld + LD_PAN]) if pan == 0.0 else pan, float(LAYERS[ld + LD_SEND]),
-			float(LAYERS[ld + LD_DETUNE]), float(LAYERS[ld + LD_DRIFT]),
-			int(LAYERS[ld + LD_LAYER]), float(LAYERS[ld + LD_GLIDE]), float(LAYERS[ld + LD_SWEEP]),
+	# `LAYERS` is written as rows — one row per voice definition, twelve fields
+	# each — so this reads a row. It used to stride into the table as if it were
+	# flat (`def * row width + LD_AMP`), which on a table of thirteen rows is a
+	# constant index out of range: a *parse* error, so the whole score could not
+	# load, and nothing noticed because nothing instantiates it yet.
+	var ld: Array = LAYERS[def]
+	_note_on(int(ld[LD_TABLE]), freq, float(ld[LD_AMP]) * amp,
+			float(ld[LD_ATK]), float(ld[LD_REL]), float(ld[LD_CUT]),
+			float(ld[LD_PAN]) if pan == 0.0 else pan, float(ld[LD_SEND]),
+			float(ld[LD_DETUNE]), float(ld[LD_DRIFT]),
+			int(ld[LD_LAYER]), float(ld[LD_GLIDE]), float(ld[LD_SWEEP]),
 			hold)
 
 # The pool. When it is full the quietest voice is the one that goes, which is
