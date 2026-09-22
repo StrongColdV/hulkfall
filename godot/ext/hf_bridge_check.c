@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
   // to be one are exactly the odds of a screenshot test passing by luck.
   int flash_ticks = 0, flash_max = 0, flash_bad = 0;
   int layout_bad = 0;
+  int input_bad = 0;
 
   for (int t = 0; t < ticks; t++) {
     hf_bridge_step(&br, HF_TICK_DT);
@@ -111,7 +112,8 @@ int main(int argc, char **argv) {
     if (meta[1] > max_sprite_h) max_sprite_h = meta[1];
   }
 
-  printf("bridge check\n");
+
+  printf("hulkfall bridge check\n");
   printf("  seed          %llu  bot %s  %.0fs\n", (unsigned long long)seed, bot, seconds);
   printf("  snapshot      %d floats, %d ints (caps %d / %d)\n", last_floats, last_ints, HF_SNAP_FLOAT_CAP,
          HF_SNAP_INT_CAP);
@@ -229,6 +231,40 @@ int main(int argc, char **argv) {
   }
 
   hf_bridge_stop(&br);
-  if (flash_bad || layout_bad) return 1;
+  // ── a person at the controls ─────────────────────────────────────────────
+  //
+  // The bug this exists for: with `bot` set to NULL — which is what the host
+  // does the moment the player touches anything — the simulation zeroed the
+  // input axes at the top of every tick and read them at the bottom, while the
+  // host filled them in between. The ship flew itself and answered nothing, and
+  // every other check in this file passed, because a bot flying the ship is
+  // exactly what the other checks expect.
+  //
+  // So: no bot, full thrust on one axis, and the hull has to move that way.
+  {
+    hf_bridge hb;
+    if (!hf_bridge_start(&hb, seed, "duel", 800, 600)) {
+      printf("  input         could not start a second run to test\n");
+      input_bad = 1;
+    } else {
+      hb.battle.bot = NULL; // what reset_input() does
+      const float x0 = hb.battle.player.x;
+      for (int t = 0; t < 30; t++) {
+        hb.battle.in_x = 1.0f; // hard to starboard, every tick
+        hb.battle.in_y = 0.0f;
+        hb.battle.aim_valid = false;
+        hf_bridge_step(&hb, HF_TICK_DT);
+      }
+      const float moved = hb.battle.player.x - x0;
+      printf("  input         half a second of full thrust moved the hull %.1f units\n", moved);
+      if (moved < 20.0f) {
+        printf("  input         FAILED: the caller's input was not honoured\n");
+        input_bad = 1;
+      }
+      hf_bridge_stop(&hb);
+    }
+  }
+
+  if (flash_bad || layout_bad || input_bad) return 1;
   return 0;
 }

@@ -366,7 +366,22 @@ static int bot_pick_target(hf_battle *b) {
 }
 
 static void bot_input(hf_battle *b) {
-  if (!b->bot || strcmp(b->bot, "idle") == 0) {
+  // No bot at all means a person is flying, and their input must be left
+  // exactly as the caller set it.
+  //
+  // This used to fall into the same branch as "idle" and write zeros, which was
+  // catastrophic in a way nothing could see: bot_input() runs at the top of the
+  // tick and tick_player() reads the input at the bottom of it, while the host
+  // fills the input in *after* stepping. So every tick erased what the player
+  // had just sent, one step before anything would have used it, and the ship
+  // flew itself while answering nothing. The Godot side was calling
+  // reset_input() correctly and setting the axes correctly; the simulation was
+  // throwing them away.
+  //
+  // "idle" still means an empty field with nobody at the controls, which is
+  // what the headless balance runs need.
+  if (!b->bot) return;
+  if (strcmp(b->bot, "idle") == 0) {
     b->in_x = b->in_y = 0.0f;
     b->aim_valid = false;
     return;
