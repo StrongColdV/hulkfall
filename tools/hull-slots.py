@@ -132,6 +132,10 @@ def main():
                          "searching the whole ship is what finds paint")
     ap.add_argument("--preview", default="")
     ap.add_argument("--write", action="store_true", help="write the .slots files")
+    ap.add_argument("--verify", default="",
+                    help="read the .slots files back and draw them on the sprites. A slot "
+                         "file whose coordinates are in the wrong space is worse than no "
+                         "slot file, because it looks like data.")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 
@@ -141,6 +145,37 @@ def main():
     for f in files:
         base = os.path.basename(f)[:-4]
         w, h, ch, px = compare_png.read_png(f)
+
+        if args.verify:
+            # Read the file that was written, not the detection that wrote it:
+            # the point is to catch a coordinate space disagreement between the
+            # tool and whatever consumes the file, and re-running the detector
+            # would agree with itself.
+            slot_path = f[:-4] + ".slots"
+            if not os.path.exists(slot_path):
+                continue
+            out = bytearray(w * h * 4)
+            for i in range(w * h):
+                j = i * ch
+                out[i * 4 + 0] = px[j] // 3
+                out[i * 4 + 1] = px[j + 1] // 3
+                out[i * 4 + 2] = px[j + 2] // 3
+                out[i * 4 + 3] = px[j + 3] if ch == 4 else 255
+            n = 0
+            for line in open(slot_path):
+                if line.startswith("#") or not line.strip():
+                    continue
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                cross(out, w, h, float(parts[1]), float(parts[2]),
+                      (0, 255, 255) if parts[0] == "engine" else (255, 90, 90))
+                n += 1
+            os.makedirs(args.verify, exist_ok=True)
+            dst = os.path.join(args.verify, base + "_verify.png")
+            write_png_rgba(dst, w, h, out)
+            print(f"{base:<24} {n:>2} slots drawn -> {dst}")
+            continue
         ys = [i // w for i in range(w * h) if (ch != 4 or px[i * ch + 3] >= 128)]
         stern_from = min(ys) + (max(ys) - min(ys)) * args.stern if ys else 0
         mask = bytearray(w * h)
