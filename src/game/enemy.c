@@ -257,7 +257,12 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
           proto.blast = w->blast;
           proto.kind = (uint8_t)w->kind;
           proto.style = w->style;
-          proto.pierce = (int8_t)(w->pierce > 1 ? 1 : w->pierce);
+          // The same rule the player's guns obey, from the same function: an
+          // enemy round stops on the hull it hit unless the weapon is one of
+          // the two superweapons, and no faction carries one of those. The old
+          // clamp here — "at most one hull" — was a second copy of a rule that
+          // had already stopped being true.
+          proto.pierce = (int8_t)hf_weapon_pierce(w);
           proto.drift = w->dispersion > 0.0f ? hf_rng_spread(rng, w->dispersion) : 0.0f;
           proto.from_player = 0;
           proto.target = -1;

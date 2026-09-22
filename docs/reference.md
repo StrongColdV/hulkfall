@@ -69,6 +69,11 @@ against our own ship at zoom 4:
 The reference lights rust. Ours is lit by a white sun and wrapped in a cyan
 shield, and the crop is mostly shield.
 
+> Note, added after the shield was made invisible (`docs/plan.md`, wave 1б): the
+> bubble no longer covers the hull, so the cyan cast in the "our ship" column is
+> a measurement of a drawing the game has stopped making. Re-measure before using
+> these r/b figures to judge the sun.
+
 ## 3. Explosions
 
 A capital ship dying, reference at 118.6 s and 249.4 s:

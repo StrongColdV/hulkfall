@@ -293,6 +293,12 @@ var _wash := true
 # --no-normal: light the hulls from the sprite's brightness instead of the baked
 # relief, so the two can be compared on the same seed and tick.
 var _normal_maps := true
+# --no-shield: draw no shield at all. An intact shield is invisible by design
+# now, so "does the game draw a shield here" is a question about flashes, and a
+# flash is a thing that happens on one frame out of twenty. The only way to
+# measure what the shield pass puts on the screen is the same seed and tick with
+# the pass on and off.
+var _shields := true
 var _normal_debug := OS.get_environment("HF_DBG_NORMAL") != ""
 var _normal_dumps := 0
 var glow_behind: Node2D
@@ -424,6 +430,11 @@ func _parse_args() -> void:
 			skip_seconds = float(args[i + 1])
 		elif args[i] == "--no-glow":
 			_glow = false
+		elif args[i] == "--no-shield":
+			# Development only: the shield pass off, so the same frame can be
+			# rendered with and without it and the difference measured rather
+			# than looked for. See _shields above.
+			_shields = false
 		elif args[i] == "--no-wash":
 			# The light a blast throws on the sky around it. Its own switch
 			# because it is the one visual effect in the game that cannot be
@@ -1042,6 +1053,7 @@ func _make_layer(node_name: String, which: int, additive: bool) -> Node2D:
 	# Handed over here rather than set from the argument parser, which runs
 	# before any layer exists.
 	node.set("wash", _wash)
+	node.set("shields", _shields)
 	if additive:
 		var mat := CanvasItemMaterial.new()
 		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD

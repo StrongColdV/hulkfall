@@ -5,9 +5,15 @@
 # It exists because the thing to judge about a shield is not one frame of it but
 # whether the states can be told apart from each other — and four screenshots
 # taken at four moments in a fight are not a comparison, they are four pictures.
-# Here the same `HfShieldFx.draw_bubble` the game calls is drawn ten times
-# with posed values, plus the health ramp, so "cyan through amber to red" can be
-# checked as a ramp rather than believed.
+# Here the same `HfShieldFx.draw_bubble` the game calls is drawn eleven times
+# with posed values, plus the health ramp, so the states can be read as a set.
+#
+# Since an intact field is not drawn at all (see shield_fx.gd), the first two
+# panels are deliberately almost empty: "UP · QUIET" is what a healthy shield
+# looks like, which is to say nothing, and the quiet panels are here to prove
+# that the flash in the panel beside them is the hit and not the field. The ramp
+# at the bottom is no longer what a healthy shield's colour is — it is what a
+# field coming back, or failing, is coloured by.
 #
 # The hull drawn under each bubble is the same polygon the field is built from:
 # `membrane_from_points` makes the sheet's bubbles hug the sheet's hull exactly
@@ -56,9 +62,9 @@ var _membrane := PackedVector2Array()
 # than a lucky one.
 const ARC_MOMENT := 0.2493
 const CASES := [
-	["UP · 100%", 1.0, 0, 0.0, 0.0, [], 1.6],
+	["UP · QUIET", 1.0, 0, 0.0, 0.0, [], 1.6],
 	["UP · 62%", 0.62, 0, 0.0, 0.0, [], 1.6],
-	["HIT · 62%", 0.62, 1, 0.0, 0.9, [[-0.95, -0.30, 0.18, 0.9]], 1.6],
+	["HIT · FLASH", 0.62, 1, 0.0, 0.9, [[-0.95, -0.30, 0.18, 0.9]], 1.6],
 	["RIPPLES · 88%", 0.88, 0, 0.0, 0.0,
 			[[-0.90, -0.40, 0.10, 1.0], [0.80, -0.60, 0.45, 0.8], [0.20, 1.00, 0.75, 0.5]], 1.6],
 	["LOW · 26%", 0.26, 0, 0.0, 0.0, [[0.40, -0.90, 0.30, 0.6]], 1.6],

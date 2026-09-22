@@ -709,16 +709,6 @@ static void draw_debris(hf_gfx *g, const hf_debris_pool *p, const hf_view *v) {
 
 // A ship instance: the shared or damaged artwork, its engine flames, and a
 // white flash on the frame it was hit.
-// Which hulls get a bubble. The player and the ones worth picking out of a
-// crowd: a screen where every fighter wears a glowing dome is a screen where
-// the dome means nothing.
-static bool worth_a_bubble(const hf_ship *s, bool is_player) {
-  if (!hf_ship_shield_visible(s)) return false;
-  if (is_player) return true;
-  // The caller only reaches this for enemies, so the size test is the filter.
-  return s->design && s->design->size >= HF_SIZE_CRUISER;
-}
-
 static void draw_ship_instance(hf_gfx *g, const hf_ship *s, const hf_view *v, float thrust) {
   SDL_Renderer *ren = g->ren;
   const hf_ship_design *d = s->design;
@@ -906,69 +896,88 @@ static void ring_outline(SDL_Renderer *ren, float cx, float cy, float r, int seg
   }
 }
 
-// A hexagon outline, for the shield lattice.
-static void hex_outline(SDL_Renderer *ren, float cx, float cy, float r, SDL_FColor c) {
-  float px = cx + r, py = cy;
-  for (int i = 1; i <= 6; i++) {
-    const float a = 6.2831853f * (float)i / 6.0f;
-    const float nx = cx + cosf(a) * r, ny = cy + sinf(a) * r;
-    hf_line(ren, px, py, nx, ny, c);
-    px = nx;
-    py = ny;
-  }
-}
-
-// The shield bubble.
+// Shields, drawn over the hulls they belong to.
 //
-// It is drawn as a lattice of hexagons inside a bright rim, and everything
-// about it is driven by the shield's state rather than by its number: it
-// brightens where it was hit, it collapses visibly when it breaks, and while
-// it is reforming the lattice comes back from the rim inwards. A bar can tell
-// a player how much shield is left; only this can tell them it is about to
-// come back.
-static void draw_shield_bubble(SDL_Renderer *ren, float cx, float cy, float r, const hf_ship *s, SDL_FColor base) {
-  const float frac = s->shield_max > 0.0f ? s->shield / s->shield_max : 0.0f;
-  const float hit = s->shield_hit;
+// **An intact shield is not drawn.** There is no rim, no honeycomb lattice and
+// no glow around a hull that is quietly holding a field: the only thing that
+// says the field is there is the flash where a round lands on it, and the
+// collapse when the emitter lets go. That is the user's own note — "make the
+// shield invisible for the hero and the enemies; it should flash blue where the
+// round hits, not glow all the time until it is broken" — and it is also the
+// honest picture of what the bubble had become: a dome drawn around every
+// capital meant no dome meant anything.
+//
+// The flash is placed where the C side recorded the hit rather than at the
+// centre of the ship: `ripples[]` keeps the impact point in the hull's own
+// frame, so the flash turns with the hull, and the side the fire is coming from
+// can be read off it. This is the same drawing the Godot layer does, and it is
+// the same decision — an intact field costs one loop over four records and
+// nothing else.
+static void draw_shield_events(SDL_Renderer *ren, const hf_view *v, const hf_ship *s, float r, SDL_FColor base) {
   const float brk = s->shield_break;
-  const bool broken = s->shield_state == HF_SHIELD_BROKEN || s->shield_state == HF_SHIELD_RISING;
+  const bool rising = s->shield_state == HF_SHIELD_RISING;
+  const float frac = s->shield_max > 0.0f ? s->shield / s->shield_max : 0.0f;
 
-  // A lattice that is only as complete as the shield is: a half-strength
-  // shield is a half-drawn field, which is readable at a glance.
-  const float cover = broken ? (1.0f - brk) * 0.5f : frac;
-  const float alpha = 0.10f + 0.30f * cover + hit * 0.55f;
+  bool any = brk > 0.0f || rising;
+  for (int i = 0; i < HF_SHIELD_RIPPLES; i++) {
+    if (s->ripples[i].power > 0.0f && s->ripples[i].age < 1.0f) any = true;
+  }
+  if (!any) return;
 
+  float sx, sy;
+  view_project(v, s->x, s->y, &sx, &sy);
+
+  const float c = cosf(s->rot), sn = sinf(s->rot);
   hf_blend(ren, SDL_BLENDMODE_ADD);
 
-  // The rim. Thicker and brighter when something just landed on it.
-  ring_outline(ren, cx, cy, r, 26, hf_with_alpha(base, alpha * 1.5f), 1.0f + hit * 2.0f);
-
-  // The lattice. Hexagons on a hex grid, drawn only where they fall inside the
-  // bubble; the ones near the rim are skipped so the field does not look
-  // clipped.
-  if (cover > 0.12f) {
-    const float hs = r * 0.30f;
-    const float step_x = hs * 1.5f;
-    const float step_y = hs * 1.7320508f;
-    const float limit = r * 0.86f;
-    const float la = (0.06f + 0.20f * cover + hit * 0.40f);
-    for (int col = -4; col <= 4; col++) {
-      for (int row = -4; row <= 4; row++) {
-        const float hx = cx + (float)col * step_x;
-        const float hy = cy + (float)row * step_y + ((col & 1) ? step_y * 0.5f : 0.0f);
-        const float dx = hx - cx, dy = hy - cy;
-        if (dx * dx + dy * dy > limit * limit) continue;
-        hex_outline(ren, hx, hy, hs * 0.92f, hf_with_alpha(base, la));
-      }
-    }
+  // The flash, one per live ripple, at the point the round stopped. Blue on
+  // purpose: it is the event, and the shield's health ramp is the situation.
+  for (int i = 0; i < HF_SHIELD_RIPPLES; i++) {
+    const hf_shield_ripple *rip = &s->ripples[i];
+    if (rip->age >= 1.0f || rip->power <= 0.0f) continue;
+    const float px = sx + (rip->lx * c - rip->ly * sn) * v->zoom;
+    const float py = sy + (rip->lx * sn + rip->ly * c) * v->zoom;
+    const float strength = fminf(1.0f, rip->power) * (1.0f - rip->age);
+    const float bloom = r * (0.20f + 0.30f * rip->age);
+    hf_blob(ren, px, py, bloom, hf_rgba(70, 150, 255, (uint8_t)(strength * 90.0f)), hf_rgba(40, 110, 255, 0), 14);
+    hf_blob(ren, px, py, bloom * 0.45f, hf_rgba(235, 248, 255, (uint8_t)(strength * 200.0f)),
+            hf_rgba(90, 180, 255, (uint8_t)(strength * 60.0f)), 12);
   }
 
-  // A break throws a ring outward: the shield failing is the one moment in a
-  // fight the player must not miss.
+  // Coming back: a rim that follows the charge, so a hull whose field is down
+  // reads differently from a hull that never had one.
+  if (rising) {
+    ring_outline(ren, sx, sy, r * (0.45f + 0.55f * frac), 26, hf_with_alpha(base, 0.16f + 0.28f * frac),
+                 1.0f + 1.2f * frac);
+  }
+
+  // The collapse itself: the field dragged inward and thrown off, which is the
+  // one moment in a fight the player must not miss.
   if (brk > 0.0f) {
-    ring_outline(ren, cx, cy, r * (1.0f + (1.0f - brk) * 0.9f), 24, hf_with_alpha(base, brk * 0.8f), 2.0f);
+    ring_outline(ren, sx, sy, r * (1.0f + (1.0f - brk) * 0.9f), 24, hf_with_alpha(base, brk * 0.8f), 2.0f);
+    ring_outline(ren, sx, sy, r * (0.55f + 0.45f * brk), 24, hf_rgba(255, 214, 170, (uint8_t)(brk * 130.0f)),
+                 1.5f);
   }
 
   hf_blend(ren, SDL_BLENDMODE_BLEND);
+}
+
+// Every field in the battle that has something to say, in one pass after the
+// hulls: a flash at the point a round stopped has to be over the ship it
+// stopped on, and the old bubble was drawn under the player and over the
+// enemies, which is two answers to one question.
+static void draw_shield_flashes(hf_gfx *g, const hf_battle *b, const hf_view *v) {
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    const hf_enemy *e = &b->enemies.items[i];
+    if (!e->alive || e->ship.destroyed) continue;
+    if (!hf_ship_shield_visible(&e->ship)) continue;
+    const bool boss = e->tier == HF_TIER_BOSS;
+    draw_shield_events(g->ren, v, &e->ship, (e->ship.design->length * 0.5f + 13.0f) * v->zoom,
+                       boss ? hf_rgb(255, 170, 120) : HF_CYAN_F);
+  }
+  if (!b->player.destroyed && hf_ship_shield_visible(&b->player)) {
+    draw_shield_events(g->ren, v, &b->player, (b->player.design->length * 0.5f + 13.0f) * v->zoom, HF_CYAN_F);
+  }
 }
 
 // Muzzle flashes.
@@ -1133,11 +1142,6 @@ static void draw_threat_markers(hf_gfx *g, const hf_battle *b, const hf_view *v)
     view_project(v, e->ship.x, e->ship.y, &sx, &sy);
     const bool boss = e->tier == HF_TIER_BOSS;
     const float r = (e->ship.design->length * 0.5f + (boss ? 22.0f : 9.0f)) * v->zoom;
-
-    if (worth_a_bubble(&e->ship, false)) {
-      draw_shield_bubble(ren, sx, sy, (e->ship.design->length * 0.62f + 10.0f) * v->zoom, &e->ship,
-                         boss ? hf_rgb(255, 170, 120) : HF_CYAN_F);
-    }
 
     // Only draw the ring if it is on screen; an off-screen hull costs nothing
     // to skip and its indicator is handled separately.
@@ -1825,13 +1829,10 @@ void hf_render_battle(hf_gfx *g, const hf_battle *b, const hf_meta *meta, uint64
   draw_projectiles(g, &b->shots, &v);
 
   if (!b->player.destroyed) {
-    // Both go under the hull, so neither covers the ship it is describing.
-    if (worth_a_bubble(&b->player, true)) {
-      float sx, sy;
-      view_project(&v, b->player.x, b->player.y, &sx, &sy);
-      const float r = (b->player.design->length * 0.72f + 12.0f) * v.zoom;
-      draw_shield_bubble(ren, sx, sy, r, &b->player, HF_CYAN_F);
-    }
+    // The marker goes under the hull, so it cannot cover the ship it is
+    // describing. The shield is not drawn here at all any more: it is drawn in
+    // one pass over the whole field after every hull, because a flash at the
+    // point a round stopped has to be over the ship it stopped on.
     draw_player_marker(g, b, &v);
     // The player's plume follows the actual thrust, so the ship visibly
     // accelerates rather than merely moving.
@@ -1847,6 +1848,7 @@ void hf_render_battle(hf_gfx *g, const hf_battle *b, const hf_meta *meta, uint64
   draw_drones_and_shotfx(g, b, &v);
   draw_fx(g, &b->fx, &v);
   draw_threat_markers(g, b, &v);
+  draw_shield_flashes(g, b, &v);
   draw_target_bracket(g, b, &v);
 
   if (b->flash > 0.0f) {

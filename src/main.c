@@ -1330,6 +1330,142 @@ static void test_projectile_reaches_target(hf_gfx *g) {
   hf_battle_free(&b, g->ren);
 }
 
+// A round stops on the hull it hits unless its weapon is one of the game's two
+// superweapons.
+//
+// The rule used to live in three places and they disagreed: a column in the
+// weapon table (the railgun said four hulls, the lance battery twelve, the ion
+// cannon two), a clamp in the enemy's fire code that quietly made every enemy
+// round a one-hull round, and nothing at all for a traced beam, which cut
+// through whatever stood on its line. Now there is one function and this test.
+//
+// It is measured on the round, not on a second target planted behind the first.
+// A target is the obvious way to test this and it is the wrong one: rounds have
+// spread, so a burst fired down a line will sometimes miss the hull in front and
+// hit the one behind, and the test then passes or fails on the weapon's accuracy
+// rather than on what it goes through. The round's own survival is the rule.
+static void test_pierce(hf_gfx *g) {
+  const hf_weapon_id ids[2] = {HF_WPN_RAILGUN, HF_WPN_EV_LANCE};
+  for (int c = 0; c < 2; c++) {
+    const bool super = (c == 1);
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 91, "idle", NULL)) {
+      check(false, "pierce: the battle starts");
+      return;
+    }
+    // The player carries no guns of its own, so the pool holds exactly one
+    // round and "is it still alive" is a question about the round under test.
+    b.n_weapons = 0;
+
+    hf_enemy *e = stage_duel(&b, g->ren, 400.0f, HF_SIZE_FRIGATE);
+    if (!e) {
+      check(false, "pierce: a target can be staged");
+      hf_battle_free(&b, g->ren);
+      return;
+    }
+
+    hf_proj proto;
+    memset(&proto, 0, sizeof proto);
+    proto.x = e->ship.x;
+    proto.y = e->ship.y + 140.0f;
+    proto.vx = 0.0f;
+    proto.vy = -900.0f;
+    proto.life = 2.0f;
+    proto.damage = 10.0f;
+    proto.radius = 3.0f;
+    proto.from_player = 1;
+    proto.kind = HF_PROJ_SLUG;
+    proto.style = HF_PROJ_STYLE_LANCE;
+    proto.target = -1;
+    proto.pierce = (int8_t)hf_weapon_pierce(&HF_WEAPONS[ids[c]]);
+    hf_proj *p = hf_proj_spawn(&b.shots, &proto);
+
+    // 140 units at 900 a second is nine ticks to the hull, and twenty is enough
+    // to be through it and out the far side.
+    const float before = e->ship.shield + e->ship.armor;
+    for (int i = 0; i < 20; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+
+    check(e->ship.shield + e->ship.armor < before || e->ship.n_alive < e->ship.design->n_mods,
+          super ? "pierce: the lance battery's round lands on the hull"
+                : "pierce: the railgun's round lands on the hull");
+    if (super) {
+      check(p->alive, "pierce: and the superweapon's round comes out the other side");
+      check(p->y < e->ship.y, "pierce: past the hull, still travelling");
+    } else {
+      check(!p->alive, "pierce: the ordinary round stops on the hull it hit");
+    }
+    hf_battle_free(&b, g->ren);
+  }
+}
+
+// And the traced beam, which is the other half of the same rule: a beam that is
+// not a superweapon ends on the first hull it touches. It is tested separately
+// because it is separate code — the beam is not a projectile, it is a walk down
+// a line that applies damage at every step, so "does it pass through" is a
+// question about when that walk stops.
+//
+// Two hulls on the nose line, the second beyond the first and inside the
+// weapon's range. The mining beam may touch the first and must not touch the
+// second; the cutting lance, which is the game's laser superweapon, must touch
+// both. The far hull's shield is compared exactly, because it is never hit:
+// a hull that has been hit at all has a smaller shield, and a hull that has not
+// has the same one it was built with.
+static void test_beam_stops(hf_gfx *g) {
+  const hf_weapon_id ids[2] = {HF_WPN_BEAM, HF_WPN_EV_CUTTER};
+  for (int c = 0; c < 2; c++) {
+    const bool super = (c == 1);
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 92, "idle", NULL)) {
+      check(false, "beam: the battle starts");
+      return;
+    }
+    b.n_weapons = 1;
+    hf_weapon_init(&b.weapons[0], ids[c]);
+
+    hf_enemy *near = stage_duel(&b, g->ren, 260.0f, HF_SIZE_FRIGATE);
+    if (!near) {
+      check(false, "beam: a target can be staged");
+      hf_battle_free(&b, g->ren);
+      return;
+    }
+    int idx = -1;
+    for (int i = 0; i < b.n_designs; i++) {
+      if (b.designs[i].size == HF_SIZE_FRIGATE) {
+        idx = i;
+        break;
+      }
+    }
+    // The same design again, so nothing but its place in the line can decide
+    // what happens to it.
+    hf_enemy *far = idx >= 0 ? hf_battle_spawn_enemy(&b, g->ren, idx, 420.0f) : NULL;
+    if (!far) {
+      check(false, "beam: a second target can be staged");
+      hf_battle_free(&b, g->ren);
+      return;
+    }
+    far->ship.x = b.player.x;
+    far->ship.y = b.player.y - 420.0f;
+    far->ship.vx = far->ship.vy = 0.0f;
+    far->speed = 0.0f;
+    far->contact_dps = 0.0f;
+    far->fire_rate = 0.0f;
+
+    const float near_before = near->ship.shield;
+    const float far_before = far->ship.shield;
+    // The mining beam's cooldown is 0.32 s, so forty ticks is two shots.
+    for (int i = 0; i < 40; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+
+    check(near->ship.shield < near_before, super ? "beam: the cutting lance cuts the hull in front"
+                                                 : "beam: the mining beam cuts the hull in front");
+    if (super) {
+      check(far->ship.shield < far_before, "beam: and goes straight through it into the next one");
+    } else {
+      check(far->ship.shield == far_before, "beam: and stops there, leaving the hull behind it untouched");
+    }
+    hf_battle_free(&b, g->ren);
+  }
+}
+
 // And the whole point of it: a hull that has taken enough fire comes apart.
 static void test_kill_and_wreckage(hf_gfx *g) {
   hf_battle b;
@@ -3850,6 +3986,8 @@ static int run_selftest(void) {
   test_sandbox_determinism(&g);
   test_weapons(&g);
   test_projectile_reaches_target(&g);
+  test_pierce(&g);
+  test_beam_stops(&g);
   test_kill_and_wreckage(&g);
   test_battle_determinism(&g);
   test_wave_plan();

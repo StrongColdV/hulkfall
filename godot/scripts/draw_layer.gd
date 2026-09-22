@@ -40,6 +40,10 @@ var soft: Texture2D # a radial falloff, for every glowing round thing
 # Development only, reached through --no-wash. The light a blast throws on the
 # sky around it, which has to be switchable or it can only be admired.
 var wash := true
+# Development only, reached through --no-shield: the whole shield pass off. See
+# the note in battle.gd — an intact shield draws nothing, so the pass can only be
+# measured against the same frame without it.
+var shields := true
 
 # What the hulls are lit by, in world space, refilled by gather_lights(). Held
 # here rather than in the lighting code because building the list means reading
@@ -573,23 +577,23 @@ func _draw_front() -> void:
 		# plate rather than replacing it, and costs no extra draw. See u_flash in
 		# shaders/hull.gdshader.
 		var state := int(f[b + HulkfallBattle.SH_SHIELD_STATE])
-		# Which hulls get a bubble. Every ship in the simulation carries a
-		# shield pool, so this is a drawing decision rather than a data one, and
-		# it is the same decision the standalone renderer makes: the player
-		# always, and of the enemies only the ones worth picking out of a crowd.
-		# A screen where every fighter wears a glowing dome is a screen where
-		# the dome means nothing — and it is also the screen this change
-		# produced before the size test was added.
-		var flags := i[battle.i_ships + s * HulkfallBattle.SI_STRIDE + HulkfallBattle.SI_FLAGS]
-		var size_class := i[battle.i_ships + s * HulkfallBattle.SI_STRIDE + HulkfallBattle.SI_SIZE]
+		# Which hulls get their shield drawn. The dome test that used to sit here
+		# — the player, and of the enemies only cruisers and up — existed because
+		# a screen where every fighter wore a glowing bubble was a screen where
+		# the bubble meant nothing. There are no glowing bubbles any more: what
+		# is drawn is the flash where a round landed and the collapse when the
+		# emitter lets go, and both are news on every hull that has a field,
+		# however small. So all that is left of the filter is "does this hull have
+		# a shield, and is there anything to say about it".
 		var visible := f[b + HulkfallBattle.SH_SHIELD_MAX] > 0.0 and \
 				(f[b + HulkfallBattle.SH_SHIELD_FRAC] > 0.0 or state == 3 or \
 				f[b + HulkfallBattle.SH_SHIELD_BREAK] > 0.0)
-		var worth := (flags & HulkfallBattle.SHIPF_PLAYER) != 0 or size_class >= HulkfallBattle.SIZE_CRUISER
 		# A broken emitter is still drawn while it collapses: that is the one
-		# moment in a fight the player must not miss, and after it a dead rim is
-		# what tells them the bubble is not merely quiet.
-		if visible and worth and (state != 2 or f[b + HulkfallBattle.SH_SHIELD_BREAK] > 0.0):
+		# moment in a fight the player must not miss. Once the collapse is over
+		# the hull has no field at all and nothing is drawn — an ember rim that
+		# never goes away is a light on every ship in the level, which is the
+		# thing this pass just spent its whole shape getting rid of.
+		if shields and visible and (state != 2 or f[b + HulkfallBattle.SH_SHIELD_BREAK] > 0.0):
 			# The field is the hull's own outline, pushed a few pixels clear of
 			# it — no longer a circle sized from the hull's length, which for a
 			# fighter was mostly the constant and stood well outside the ship it

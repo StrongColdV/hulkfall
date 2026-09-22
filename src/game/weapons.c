@@ -36,8 +36,9 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // The railgun fires a lance: three slugs nose to tail down the same line,
     // each carrying a third of the shot. Damage is 36 rather than 34 so that
     // three rounds of 12 lose nothing to the integer truncation every hit
-    // takes on the way into a module.
-    [HF_WPN_RAILGUN] = {"RAILGUN", "RG", 1.15f, 36.0f, 1500.0f, 0.60f, 0.010f, 3, HF_SPREAD_LANCE, 0.0f, 0.0f, 4,
+    // takes on the way into a module. The line ends on the first hull it meets
+    // — the slugs are a burst into one ship, not a skewer through a formation.
+    [HF_WPN_RAILGUN] = {"RAILGUN", "RG", 1.15f, 36.0f, 1500.0f, 0.60f, 0.010f, 3, HF_SPREAD_LANCE, 0.0f, 0.0f, 0,
                         0.0f, 3.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_LANCE, 950.0f, {190, 226, 255}, HF_FIRE_NORMAL, 0.0f,
                         false, HF_MOUNT_FIXED, 0.16f, HF_RARITY_RARE, HF_PAS_TARGETING, HF_WPN_EV_LANCE},
     // The mortar is crude and lobs one shell wherever it likes, and the shell
@@ -61,8 +62,11 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     [HF_WPN_PD_LASER] = {"PD LASER", "PD", 0.10f, 4.2f, 900.0f, 0.35f, 0.070f, 1, HF_SPREAD_SPIRAL, 0.0f, 0.0f, 0,
                          0.0f, 2.0f, HF_PROJ_BULLET, HF_PROJ_STYLE_NEEDLE, 340.0f, {150, 240, 255}, HF_FIRE_NORMAL,
                          0.0f, false, HF_MOUNT_OMNI, 3.15f, HF_RARITY_COMMON, HF_PAS_SHIELD, HF_WPN_EV_INTERCEPTOR},
+    // The mining beam is traced, not fired, and it ends on the first hull it
+    // touches — a rock, or a ship. It stops there: the cutting lance is what
+    // goes through things, and it is the evolved form of this weapon.
     [HF_WPN_BEAM] = {"MINING BEAM", "BEM", 0.32f, 11.0f, 0.0f, 0.0f, 0.0f, 1, HF_SPREAD_CONE, 0.0f, 0.0f, 0, 0.0f, 0.0f,
-                     HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 460.0f, {255, 140, 90}, HF_FIRE_HITSCAN, 9.0f, true,
+                     HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 460.0f, {255, 140, 90}, HF_FIRE_HITSCAN, 9.0f, false,
                      HF_MOUNT_FIXED, 0.14f, HF_RARITY_RARE, HF_PAS_TARGETING, HF_WPN_EV_CUTTER},
     // The shotgun. Nine pellets dealt evenly across a 30-degree cone: the
     // spread is now the pattern rather than a random cloud, so the volley has
@@ -78,7 +82,7 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
                        78.0f, 0, 0.0f, 7.0f, HF_PROJ_SHELL, HF_PROJ_STYLE_BLOOM, 620.0f, {220, 150, 255},
                        HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_FIXED, 0.30f, HF_RARITY_LEGENDARY, HF_PAS_SHIELD,
                        HF_WPN_EV_SUNFIRE},
-    [HF_WPN_ION] = {"ION CANNON", "ION", 1.60f, 18.0f, 700.0f, 1.20f, 0.025f, 1, HF_SPREAD_CONE, 0.05f, 30.0f, 2, 0.0f,
+    [HF_WPN_ION] = {"ION CANNON", "ION", 1.60f, 18.0f, 700.0f, 1.20f, 0.025f, 1, HF_SPREAD_CONE, 0.05f, 30.0f, 0, 0.0f,
                     4.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_ARC, 780.0f, {140, 190, 255}, HF_FIRE_NORMAL, 0.0f, false,
                     HF_MOUNT_FIXED, 0.25f, HF_RARITY_LEGENDARY, HF_PAS_HARDENED, HF_WPN_EV_DISRUPTOR},
     [HF_WPN_ARC] = {"ARC EMITTER", "ARC", 0.95f, 14.0f, 0.0f, 0.0f, 0.0f, 1, HF_SPREAD_CONE, 0.0f, 0.0f, 0, 0.0f, 0.0f,
@@ -110,13 +114,15 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // angle between volleys is what makes a gatling look like a gatling rather
     // than a louder autocannon.
     [HF_WPN_EV_GATLING] = {"GATLING BATTERY", "GAT", 0.075f, 9.0f, 720.0f, 0.80f, 0.055f, 2, HF_SPREAD_SPIRAL, 0.0f,
-                           0.0f, 1, 0.0f, 2.5f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 680.0f, {255, 238, 170},
+                           0.0f, 0, 0.0f, 2.5f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 680.0f, {255, 238, 170},
                            HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_TURRET, 2.90f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE,
                            HF_EVOLVE_NONE},
     // Five rounds rather than three, at 19 each: the same 95 points of damage
-    // strung out over twice the length of hull.
+    // strung out over twice the length of hull. This is the superweapon of the
+    // two: the railgun's line no longer ends where the ships do, so a lance
+    // battery fired into a formation comes out the far side of it.
     [HF_WPN_EV_LANCE] = {"LANCE BATTERY", "LNC", 0.85f, 95.0f, 2400.0f, 0.70f, 0.004f, 5, HF_SPREAD_LANCE, 0.0f,
-                         0.0f, 12, 0.0f, 4.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_LANCE, 1400.0f, {214, 240, 255},
+                         0.0f, 0, 0.0f, 4.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_LANCE, 1400.0f, {214, 240, 255},
                          HF_FIRE_NORMAL, 0.0f, true, HF_MOUNT_FIXED, 0.20f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE,
                          HF_EVOLVE_NONE},
     [HF_WPN_EV_SIEGE] = {"SIEGE MORTAR", "SGE", 0.95f, 50.0f, 340.0f, 2.40f, 0.09f, 1, HF_SPREAD_SCATTER, 0.13f,
@@ -133,9 +139,13 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // Two barrels, two rings, counter-phased: the grid fills the space around
     // the hull instead of tracking one approach.
     [HF_WPN_EV_INTERCEPTOR] = {"INTERCEPTOR GRID", "INT", 0.07f, 9.0f, 1000.0f, 0.40f, 0.080f, 2, HF_SPREAD_STAR,
-                               0.0f, 0.0f, 1, 0.0f, 2.2f, HF_PROJ_BULLET, HF_PROJ_STYLE_NEEDLE, 540.0f,
+                               0.0f, 0.0f, 0, 0.0f, 2.2f, HF_PROJ_BULLET, HF_PROJ_STYLE_NEEDLE, 540.0f,
                                {170, 250, 255}, HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_OMNI, 3.14f,
                                HF_RARITY_LEGENDARY, HF_EVOLVE_NONE, HF_EVOLVE_NONE},
+    // The one true laser: the mining beam taken to its conclusion, and the
+    // second of the game's two superweapons. It does not stop at the first
+    // hull, or the fifth — it draws its line through the whole formation and
+    // everything on that line takes it.
     [HF_WPN_EV_CUTTER] = {"CUTTING LANCE", "CUT", 0.26f, 30.0f, 0.0f, 0.0f, 0.0f, 1, HF_SPREAD_CONE, 0.0f, 0.0f, 0,
                           0.0f, 0.0f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 720.0f, {255, 160, 110}, HF_FIRE_HITSCAN,
                           15.0f, true, HF_MOUNT_FIXED, 0.20f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE, HF_EVOLVE_NONE},
@@ -151,7 +161,7 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
                            HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_FIXED, 0.42f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE,
                            HF_EVOLVE_NONE},
     [HF_WPN_EV_DISRUPTOR] = {"DISRUPTOR ARRAY", "DIS", 1.10f, 40.0f, 820.0f, 1.30f, 0.020f, 1, HF_SPREAD_CONE, 0.06f,
-                             52.0f, 5, 0.0f, 5.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_ARC, 900.0f, {160, 210, 255},
+                             52.0f, 0, 0.0f, 5.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_ARC, 900.0f, {160, 210, 255},
                              HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_FIXED, 0.30f, HF_RARITY_LEGENDARY,
                              HF_EVOLVE_NONE, HF_EVOLVE_NONE},
     [HF_WPN_EV_CROWN] = {"TESLA CROWN", "TSC", 0.62f, 26.0f, 0.0f, 0.0f, 0.0f, 1, HF_SPREAD_CONE, 0.0f, 0.0f, 0, 0.0f,
@@ -182,6 +192,14 @@ static const float MOUNT_SLOP[HF_MOUNT_COUNT] = {
 };
 
 float hf_weapon_mount_jitter(uint8_t mount) { return mount < HF_MOUNT_COUNT ? MOUNT_SLOP[mount] : MOUNT_SLOP[1]; }
+
+int hf_weapon_pierce(const hf_weapon_def *def) {
+  // The superweapons are the only weapons that ignore what is in front of them.
+  // Everything else stops on the hull it hit: a round that carries on through a
+  // frigate and into the one behind it is a round whose damage cannot be read
+  // off the screen, because the player never sees which ship took what.
+  return def->pierces_hulls ? HF_PIERCE_ALL : def->pierce;
+}
 
 int hf_weapon_pellets(const hf_weapon *w) {
   const hf_weapon_def *d = &HF_WEAPONS[w->id];
@@ -486,7 +504,7 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
     proto.radius = def->radius;
     proto.blast = def->blast;
     proto.homing = def->homing;
-    proto.pierce = (int8_t)def->pierce;
+    proto.pierce = (int8_t)hf_weapon_pierce(def);
     proto.from_player = 1;
     proto.kind = (uint8_t)def->kind;
     proto.style = def->style;

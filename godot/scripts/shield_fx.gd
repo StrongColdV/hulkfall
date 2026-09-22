@@ -1,37 +1,43 @@
 # shield_fx.gd — what a shield bubble looks like, in one place.
 #
-# A shield is a field hugging the hull, and everything about it is carried by
-# how it looks rather than by a number: the player should never have to look at
-# the bar to know whether they still have one, whether it is nearly gone, where
-# they are being hit from, or whether it is about to come back.
+# **An intact shield is not drawn.** It has no glow, no rim, no wash and no
+# lattice: the hull is the hull, and the only thing that says a field is there
+# is what happens where a round lands on it. That is the user's own note — "make
+# the shield invisible for the hero and the enemies; it should flash blue where
+# the round hits, not glow all the time until it is broken". The field exists in
+# the simulation either way; what changed is how much of it is worth drawing.
 #
-# **The field is the hull's own outline.** It used to be a bright circle with a
-# honeycomb lattice floating inside it, and the circle was `length * 0.72 + 12`
-# — for a fighter the constant dominated and the bubble stood nearly twice the
-# hull's width clear of it. That reads as a wireframe ball drawn around a ship,
-# not as something the ship is wearing. Here the field is built from the hull:
-# `membrane_from_image` walks the baked sprite's own alpha and takes the
-# farthest covered pixel along each of `BINS` rays, and the outline drawn is
-# that profile pushed out by `PAD_PX`. Nothing is derived from the hull's
-# length, so the field cannot drift away from the hull it belongs to — including
-# on a hull whose sprite is not a circle, which is all of them.
+# So the events carry it, and there are four of them:
 #
-# Four things do the rest of the work:
-#
-#   * the colour, which runs cyan → amber → red with the charge left, so the
-#     bubble's hue alone reads as shield health;
-#   * the ripples, one per hit that landed on it, which bulge the membrane where
-#     the round stopped and then run along the surface from there — the ripple
-#     is carried in the hull's frame, because the C side records it that way, so
-#     it turns with the ship instead of sliding across it;
+#   * the flash, one per hit that landed on the field: a blue bloom at the point
+#     the round stopped, with a wave running away along the surface in both
+#     directions. This is the whole of a healthy shield's appearance, and the
+#     point of it is the same as it ever was — the flash says *which side* the
+#     fire is coming from, in the hull's own frame, so it turns with the ship
+#     instead of sliding across it;
 #   * the break, which implodes the membrane, throws shards out of it and leaves
 #     a dead ember rim behind. A shield that vanishes reads as a rendering bug; a
-#     shield that collapses reads as a system failing;
+#     shield that collapses reads as a system failing. This is the moment the
+#     bubble is allowed to be loud, and the one moment a player must not miss;
+#   * coming back, which is drawn because a shield that is down has to be
+#     distinguishable from a ship that never had one: an ember rim while it is
+#     out, and a rim growing back from the bow while it reforms;
 #   * the arcing, which is what a failing emitter does in the last third of its
 #     charge: it flashes, in the shield's own blue, at points that move around
-#     the hull. The colour ramp already says "low"; the flashes say "now", and
-#     they are the only part of this file that is allowed to be bright on a
-#     shield that is otherwise nearly out.
+#     the hull. Blue rather than the ramp's amber, because the ramp is the
+#     situation and the arc is the event.
+#
+# The membrane polygon is still built from the hull — `membrane_from_image`
+# walks the baked sprite's own alpha and takes the farthest covered pixel along
+# each of `BINS` rays, and the ripples are placed on that profile — because the
+# flash has to land where the hull is, not on a circle drawn around it. Nothing
+# is derived from the hull's length, so the field cannot drift away from the hull
+# it belongs to, including on a hull whose sprite is not a circle, which is all
+# of them.
+#
+# The colour ramp is now only read while the field is coming back or collapsing,
+# and it is kept because both of those still have to say how much charge is
+# behind them.
 #
 # It lives in its own file because two callers need the same drawing: the world
 # layer, which draws the live bubble out of the snapshot, and the shield
@@ -82,6 +88,14 @@ const ALPHA_HIT := 128
 const ARC_BAND := 0.36
 const ARC_BLUE := Color(0.30, 0.70, 1.00)
 const ARC_WHITE := Color(0.84, 0.94, 1.00)
+
+# The flash where a round stops on the field. This is the one thing an intact
+# shield ever draws, so it carries the whole of "you are being hit and from
+# there" — which is why it is bright, and why it is blue: the user asked for the
+# impact itself to be blue, and the health ramp is not read at all until the
+# field is either collapsing or coming back.
+const HIT_BLUE := Color(0.36, 0.74, 1.00)
+const HIT_CORE := Color(0.90, 0.97, 1.00)
 
 # Shield health as a colour, cool at full and hot as it fails.
 #
@@ -399,7 +413,11 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 	var nose := _bin(-PI * 0.5)
 	var closed := _closed(pts)
 
-	if not collapsing:
+	if not collapsing and broken:
+		# Only a shield that is down, or coming back, draws a field at all. An
+		# intact one is invisible: what it shows is the flash below, at the point
+		# it was hit, and nothing else. See the head of this file.
+		#
 		# The wash inside the field. Faint on purpose: the field hugs the hull
 		# now, so everything it covers is the ship, and a shield that tints the
 		# ship it is supposed to be showing off is a shield that hides the game.
@@ -429,41 +447,60 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 			c.draw_polyline(_slice(pts, nose, half), rim_col, lw, true)
 			c.draw_polyline(_slice(pts, nose, -half), rim_col, lw, true)
 
-	# ── ripples ──
-	# Each is a disturbance on the surface around the point the round landed on:
-	# a bright bloom where it stopped, and a wave running away along the field in
-	# both directions. The wave is drawn on the membrane rather than as a ring
-	# centred on the impact, because half of such a ring is outside the field —
-	# that read as a hoop floating in space, which is why the old bubble drew a
-	# spoke instead.
+	# ── the flash ──
+	# Where the round landed and nowhere else. Each is a disturbance on the
+	# surface around that point: a bright blue bloom where it stopped, and a wave
+	# running away along the field in both directions. The wave is drawn on the
+	# membrane rather than as a ring centred on the impact, because half of such
+	# a ring is outside the field — that read as a hoop floating in space.
+	#
+	# With the field itself invisible this is the only thing a hit shield draws,
+	# so it is much bigger and brighter than it was when it had a glowing bubble
+	# to sit on: the bloom is the flash, and the run along the surface is what
+	# says which part of the hull is being raked.
+	#
+	# The size is measured from the hit it has to survive, not from taste. The
+	# first version of this — a bloom of `radius * 0.16` — was drawn, correct and
+	# invisible: on a fighter the field's radius is about twenty world units and
+	# the camera shows about one pixel per unit, so the whole flash was three
+	# pixels across on a ship thirty pixels wide, and the shot taken to prove it
+	# showed a hull with nothing on it. A flash that is the only feedback a
+	# mechanic has cannot be a detail on the hull; it is roughly the hull.
 	for k in rip_n:
 		var i: int = rip_idx[k]
 		var impact := pts[i]
 		var strength: float = rip_str[k]
 		var age: float = rip_age[k]
 		var fade := 1.0 - age
-		var bloom := radius * (0.10 + 0.20 * age)
+		# Grows as it fades, which is what makes it a splash rather than a lamp.
+		var bloom := radius * (0.45 + 0.60 * age)
 		c.draw_texture_rect(soft, Rect2(impact.x - bloom, impact.y - bloom, bloom * 2.0, bloom * 2.0),
-				false, Color(1.0, 0.96, 0.88, strength * 0.46))
-		c.draw_circle(impact, maxf(0.8, radius * 0.035 * fade), Color(1.0, 1.0, 0.98, strength * 0.80))
+				false, Color(HIT_BLUE.r, HIT_BLUE.g, HIT_BLUE.b, strength * 0.70))
+		c.draw_circle(impact, maxf(1.6, radius * (0.14 + 0.08 * age) * fade), Color(HIT_CORE.r, HIT_CORE.g,
+				HIT_CORE.b, strength * 0.95))
 		if broken:
 			continue
 		var span := 2 + int(round(11.0 * age))
-		var wave := Color(col.r, col.g, col.b, 1.0).lerp(Color(0.94, 0.99, 1.0), 0.65)
+		var wave := HIT_BLUE.lerp(HIT_CORE, 0.55)
 		for sgn in [1, -1]:
 			var run := _slice(pts, i, span * sgn)
-			c.draw_polyline(run, Color(wave.r, wave.g, wave.b, strength * 0.22), maxf(2.0, lw * 3.0), true)
-			c.draw_polyline(run, Color(wave.r, wave.g, wave.b, strength * 0.85), maxf(0.8, lw * 1.1), true)
+			c.draw_polyline(run, Color(wave.r, wave.g, wave.b, strength * 0.34), maxf(3.4, lw * 5.0), true)
+			c.draw_polyline(run, Color(wave.r, wave.g, wave.b, strength * 0.95), maxf(1.3, lw * 1.7), true)
 
 	# ── the emitter arcing ──
 	#
-	# What a failing shield does in the last third of its charge. The ramp has
-	# already said the field is nearly out; this says it is out *now*, and it is
-	# the one thing on a dying shield allowed to be bright. Three arcs, each on
-	# its own fast cycle and each drifting slowly around the hull, so at any
-	# instant some of the field is flashing somewhere and never in the same place
-	# twice. Every input is the snapshot's own clock — no wall time, no random
-	# source — so a screenshot of a given seed still lands on the same frame.
+	# What a failing shield does in the last third of its charge. This says the
+	# field is nearly out *now*, and the arcs are the one thing on a dying shield
+	# allowed to be bright. Three arcs, each on its own fast cycle and each
+	# drifting slowly around the hull, so at any instant something is flashing
+	# somewhere and never in the same place twice. Every input is the snapshot's
+	# own clock — no wall time, no random source — so a screenshot of a given
+	# seed still lands on the same frame.
+	#
+	# There used to be a fourth pass here: the whole outline, stuttering at the
+	# flicker's rate. It is gone, because it was the last thing that drew the
+	# entire field on a shield that is supposed to be invisible. The arcs alone
+	# say the same thing and they say it in one place at a time.
 	if not collapsing and not broken:
 		var danger := clampf((ARC_BAND - frac) / ARC_BAND, 0.0, 1.0)
 		if danger > 0.0:
@@ -498,11 +535,6 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 				var br := radius * (0.10 + 0.16 * a)
 				c.draw_texture_rect(soft, Rect2(at.x - br, at.y - br, br * 2.0, br * 2.0), false,
 						Color(flash.r, flash.g, flash.b, a * 0.55))
-			# The field's own light stutters with it, so the arcs read as coming
-			# out of the emitter rather than being painted on top of it.
-			var flicker := 0.12 * danger * maxf(0.0, sin(now * 41.0) * sin(now * 17.3 + 1.1))
-			if flicker > 0.0:
-				c.draw_polyline(closed, Color(0.45, 0.78, 1.0, flicker), lw * 2.4, true)
 
 	# ── the break ──
 	# The shield failing is the one moment a player must not miss, so it is the

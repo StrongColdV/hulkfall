@@ -146,7 +146,13 @@ typedef struct {
   // eight hundred. Zero flies straight.
   float dispersion;
   float blast;       // area-of-effect radius, 0 for a single hit
-  int pierce;        // hulls a round passes through before stopping
+  // Hulls a round passes through *in addition* to the one it hit, so a plain
+  // round is 0 and one that skewers a line is 1 or 2. The exception is the
+  // evolved superweapons, which set `pierces_hulls` and stop at nothing — see
+  // hf_weapon_pierce(). Nothing ordinary passes through a hull: a laser that
+  // ignores the ship in front of it makes every shot behind that ship a lie,
+  // and it was the railgun's four and the lance battery's twelve that did it.
+  int pierce;
   float homing;      // turn rate in radians per second
   float radius;      // collision radius
   hf_proj_kind kind;
@@ -155,7 +161,7 @@ typedef struct {
   int rgb[3];
   uint8_t mode;        // hf_fire_mode
   float mode_param;    // chain jumps, beam width, and so on
-  bool pierces_hulls;  // passes through everything on its line
+  bool pierces_hulls;  // a superweapon: passes through everything on its line
   uint8_t mount;       // hf_mount
   float arc;           // radians a turret can swing off the hull's axis
   uint8_t rarity;      // hf_rarity, for base weapons
@@ -168,6 +174,18 @@ typedef struct {
 } hf_weapon_def;
 
 #define HF_EVOLVE_NONE 0xFF
+
+// The allowance a superweapon's round is given instead of a count: it is meant
+// to pass through whatever is on its line, and a finite number is what keeps
+// "whatever" from being an unbounded loop if a level ever lines up a fleet end
+// to end. Sixty-four hulls on one line is more than any wave has ever spawned.
+#define HF_PIERCE_ALL 64
+
+// How much hull a round from this weapon passes through. One function rather
+// than the same ternary in the two places that build a projectile, because a
+// rule with two copies is a rule that drifts apart — which is how the drawn
+// hull row table and the generator's came to disagree.
+int hf_weapon_pierce(const hf_weapon_def *def);
 
 // The weapon this one becomes, or HF_WPN_COUNT when it does not evolve.
 uint8_t hf_weapon_evolution_of(uint8_t id);

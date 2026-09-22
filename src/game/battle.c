@@ -505,12 +505,26 @@ static float module_blast_radius(uint8_t kind) {
   }
 }
 
+// How wide a hit is when the thing that hit has no width of its own: a blast,
+// a chain jump, a shockwave front, a hull grinding against another hull. A round
+// passes its radius and a beam its half-width, because both of those are shapes
+// lying across the hull rather than points on it.
+#define HF_HIT_REACH 3.0f
+
 // The hit resolver, defined with the rest of the damage plumbing further down;
 // the shockwave front needs it the moment it passes over a hull.
 // `out` may be NULL; a caller that owns a projectile needs it, because a
 // ricochet has to come back to whoever is going to turn the round around.
+//
+// `reach` is how wide the thing that hit is. A traced beam passes its own
+// half-width, because a hull the beam is visibly lying across is a hull the beam
+// hit — a beam is a shape lying on the hull, and it was the one weapon whose
+// damage was narrower than its picture. Everything else passes HF_HIT_REACH and
+// keeps the reach it has always had, because every balance number in this
+// project was measured with that reach and widening it would quietly rebalance
+// the guns in a change about a laser.
 static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_player, float wx, float wy, float amount,
-                      float dirx, float diry, uint8_t pen, hf_hit_result *out);
+                      float dirx, float diry, uint8_t pen, float reach, hf_hit_result *out);
 
 // The bot's choice of what to shoot at.
 //
@@ -747,7 +761,8 @@ static void tick_shockwaves(hf_battle *b, SDL_Renderer *ren, float dt) {
       e->ship.vx += nx * shove;
       e->ship.vy += ny * shove;
       // A ring does not stop at armour: it goes through the hull as a whole.
-      apply_hit(b, ren, &e->ship, false, e->ship.x, e->ship.y, w->damage * falloff, nx, ny, HF_PEN_HEAVY, NULL);
+      apply_hit(b, ren, &e->ship, false, e->ship.x, e->ship.y, w->damage * falloff, nx, ny, HF_PEN_HEAVY,
+               HF_HIT_REACH, NULL);
     }
 
     // The player is not exempt.
@@ -758,7 +773,8 @@ static void tick_shockwaves(hf_battle *b, SDL_Renderer *ren, float dt) {
         const float nx = d > 1e-3f ? dx / d : 1.0f, ny = d > 1e-3f ? dy / d : 0.0f;
         b->player.vx += nx * w->push * falloff * 0.8f;
         b->player.vy += ny * w->push * falloff * 0.8f;
-        apply_hit(b, ren, &b->player, true, b->player.x, b->player.y, w->damage * falloff * 0.6f, nx, ny, HF_PEN_HEAVY, NULL);
+        apply_hit(b, ren, &b->player, true, b->player.x, b->player.y, w->damage * falloff * 0.6f, nx, ny, HF_PEN_HEAVY,
+               HF_HIT_REACH, NULL);
       }
     }
 
@@ -992,13 +1008,13 @@ static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) 
 // the result, and the caller that owns the projectile is the one that turns it
 // around.
 static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_player, float wx, float wy, float amount,
-                      float dirx, float diry, uint8_t pen, hf_hit_result *out) {
+                      float dirx, float diry, uint8_t pen, float reach, hf_hit_result *out) {
   if (out) {
     memset(out, 0, sizeof *out);
     out->primary_mod = -1;
   }
   if (ship->destroyed) return false;
-  if (!hf_ship_hit_test(ship, wx, wy, 3.0f)) return false;
+  if (!hf_ship_hit_test(ship, wx, wy, reach)) return false;
 
   // Hardened Subsystems shaves a flat fraction off everything the player
   // takes, after shields and armour have had their turn.
@@ -1150,7 +1166,8 @@ static void apply_blast(hf_battle *b, SDL_Renderer *ren, float x, float y, float
     const float dx = b->player.x - x, dy = b->player.y - y;
     if (dx * dx + dy * dy < radius * radius) {
       const float d = sqrtf(dx * dx + dy * dy) + 1e-3f;
-      apply_hit(b, ren, &b->player, true, b->player.x, b->player.y, damage, dx / d, dy / d, HF_PEN_HEAVY, NULL);
+      apply_hit(b, ren, &b->player, true, b->player.x, b->player.y, damage, dx / d, dy / d, HF_PEN_HEAVY, HF_HIT_REACH,
+              NULL);
     }
     return;
   }
@@ -1165,7 +1182,7 @@ static void apply_blast(hf_battle *b, SDL_Renderer *ren, float x, float y, float
     const float d = sqrtf(d2) + 1e-3f;
     // Falls off with distance, so a near miss is a near miss.
     apply_hit(b, ren, &e->ship, false, e->ship.x, e->ship.y, damage * (1.0f - 0.5f * d / radius), dx / d, dy / d,
-              HF_PEN_HEAVY, NULL);
+              HF_PEN_HEAVY, HF_HIT_REACH, NULL);
   }
 }
 
@@ -1184,6 +1201,17 @@ static void spawn_shotfx(hf_battle *b, uint8_t kind, float x0, float y0, float x
   f->width = width;
   f->kind = kind;
   f->color = color;
+}
+
+// Bench hook: HF_DBG_BEAM=1 prints every hull a traced beam's walk met and where
+// the walk stopped. It exists because a beam can be wrong in a way that leaves no
+// trace in the game — a beam that stops one hull too late looks exactly like a
+// beam that hit, and the only way to see the difference is to read the line.
+// Cached, because this is asked once per hit on the damage path.
+static bool dbg_beam_on(void) {
+  static int on = -1;
+  if (on < 0) on = getenv("HF_DBG_BEAM") ? 1 : 0;
+  return on == 1;
 }
 
 // A beam is traced rather than simulated: the damage lands on the tick it is
@@ -1206,11 +1234,20 @@ static void resolve_hitscan(hf_battle *b, SDL_Renderer *ren, hf_weapon *w, float
   int n_hit = 0;
   float end_x = mx + ux * reach, end_y = my + uy * reach;
 
-  // Walk the line, and stop at the first thing solid enough to block it. The
-  // beam pierces hulls but not the whole screen, so it needs a stopping point
-  // or it would cut everything in the level.
+  // Walk the line, and stop at the first thing solid enough to block it. Only
+  // the superweapons see through a hull — the cutting lance is the one laser in
+  // the game that does — and for everything else the beam ends on the ship it
+  // hit, both for the damage and for the light. A beam traced to its full range
+  // and drawn there while the hull it just cut sits halfway along it is a
+  // picture of a weapon that missed.
+  const bool through = def->pierces_hulls;
+  bool stopped = false;
   const float step = 14.0f;
-  for (float travelled = 0.0f; travelled <= reach; travelled += step) {
+  if (dbg_beam_on()) {
+    printf("  beam: %s muzzle (%.0f,%.0f) ang %.3f reach %.0f half %.1f through %d\n", def->name, mx, my, ang, reach,
+           half_width, (int)through);
+  }
+  for (float travelled = 0.0f; travelled <= reach && !stopped; travelled += step) {
     const float px = mx + ux * travelled;
     const float py = my + uy * travelled;
     const int n = hf_spatial_query(&b->hash, px, py, half_width + 90.0f, b->query_buf, b->query_cap);
@@ -1229,8 +1266,18 @@ static void resolve_hitscan(hf_battle *b, SDL_Renderer *ren, hf_weapon *w, float
       if (seen) continue;
       if (n_hit < 64) hit[n_hit++] = idx;
 
-      apply_hit(b, ren, &e->ship, false, px, py, damage, ux, uy, pen_for_weapon(w->id), NULL);
+      const bool landed =
+          apply_hit(b, ren, &e->ship, false, px, py, damage, ux, uy, pen_for_weapon(w->id), half_width, NULL);
+      if (dbg_beam_on()) {
+        printf("  beam: hit enemy %d at travel %.0f (%.0f,%.0f) landed %d\n", idx, travelled, px, py, (int)landed);
+      }
       if (def->blast > 0.0f) apply_blast(b, ren, px, py, def->blast, damage * 0.6f, false);
+      if (landed && !through) {
+        end_x = px;
+        end_y = py;
+        stopped = true;
+        break;
+      }
     }
   }
 
@@ -1261,7 +1308,7 @@ static void resolve_chain(hf_battle *b, SDL_Renderer *ren, hf_weapon *w, int fir
     float dx = to_x - from_x, dy = to_y - from_y;
     const float d = sqrtf(dx * dx + dy * dy) + 1e-3f;
     apply_hit(b, ren, &e->ship, false, to_x, to_y, damage * (1.0f - 0.12f * (float)jump), dx / d, dy / d,
-              HF_PEN_KINETIC, NULL);
+              HF_PEN_KINETIC, HF_HIT_REACH, NULL);
 
     spawn_shotfx(b, HF_SHOTFX_ARC, from_x, from_y, to_x, to_y, 0.16f, 2.0f,
                  hf_rgb(def->rgb[0], def->rgb[1], def->rgb[2]));
@@ -2090,7 +2137,8 @@ static void resolve_collisions(hf_battle *b, SDL_Renderer *ren) {
       // so it tests the player even if the player fired it.
       if (!p->from_player || wild) {
         hf_hit_result ph;
-        if (apply_hit(b, ren, &b->player, true, sx, sy, p->damage, dx, dy, pen_for_projectile(p->kind), &ph)) {
+        if (apply_hit(b, ren, &b->player, true, sx, sy, p->damage, dx, dy, pen_for_projectile(p->kind), HF_HIT_REACH,
+                      &ph)) {
           if (p->blast > 0.0f) apply_blast(b, ren, sx, sy, p->blast, p->damage, true);
           // A round a player fired coming back at them is a story; letting it
           // bounce a second time off their own hull is a joke at their expense.
@@ -2108,7 +2156,8 @@ static void resolve_collisions(hf_battle *b, SDL_Renderer *ren) {
         if (!hf_ship_hit_test(&e->ship, sx, sy, p->radius)) continue;
 
         hf_hit_result eh;
-        if (!apply_hit(b, ren, &e->ship, false, sx, sy, p->damage, dx, dy, pen_for_projectile(p->kind), &eh)) {
+        if (!apply_hit(b, ren, &e->ship, false, sx, sy, p->damage, dx, dy, pen_for_projectile(p->kind), HF_HIT_REACH,
+                       &eh)) {
           // Nothing here: keep sweeping past it.
           p->px = sx + dx * 12.0f;
           p->py = sy + dy * 12.0f;
@@ -2660,7 +2709,7 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
     e->contact_cd = ram_interval;
     const float d = sqrtf(dx * dx + dy * dy) + 1e-3f;
     apply_hit(b, ren, &b->player, true, b->player.x + dx / d * 6.0f, b->player.y + dy / d * 6.0f,
-              e->contact_dps * ram_interval, -dx / d, -dy / d, HF_PEN_HEAVY, NULL);
+              e->contact_dps * ram_interval, -dx / d, -dy / d, HF_PEN_HEAVY, HF_HIT_REACH, NULL);
   }
 
   // Strike craft, before the guns. A wing flies, picks its fight and shoots;
