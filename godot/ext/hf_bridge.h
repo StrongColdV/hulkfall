@@ -602,6 +602,9 @@ void hf_bridge_chest_confirm(hf_bridge *br, int choice);
 int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap);
 // Installs the waiting weapon in `slot`. Ignored when nothing is waiting.
 void hf_bridge_fit_place(hf_bridge *br, int slot);
+// Refuses whatever screen is up: the waiting weapon, the offered card, or a
+// chest reveal that has finished. The one answer that takes nothing.
+void hf_bridge_decline(hf_bridge *br);
 // The display name and the one-line designation of any weapon in the table, by
 // id, with no run involved: the picker names mounts the player may not own.
 int hf_bridge_weapon_name(int id, char *out, int cap);

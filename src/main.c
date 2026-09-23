@@ -1472,6 +1472,91 @@ static void test_modal_screens(hf_gfx *g) {
   hf_battle_free(&b, g->ren);
 }
 
+// Refusing a reward.
+//
+// "Give me the option to refuse": with six mounts full — which is where every
+// run ends up — a chest weapon, a weapon card and a mount picker all cost a gun,
+// and every answer on all three was yes. This drives the three refusals and
+// checks what each one costs, because a refusal that is free is a saving: the
+// level is spent, the weapon is thrown away, and the chest carries on.
+static void test_decline(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 47, "idle", NULL)) {
+    check(false, "decline: the battle starts");
+    return;
+  }
+  b.interactive = true;
+
+  // A full fit, and a weapon waiting for a mount that has nowhere to go.
+  b.n_weapons = HF_WEAPON_SLOTS;
+  for (int i = 0; i < HF_WEAPON_SLOTS; i++) hf_weapon_init(&b.weapons[i], HF_WPN_AUTOCANNON);
+  hf_weapon_init(&b.weapons[1], HF_WPN_RAILGUN);
+  b.pending_weapon = HF_WPN_PLASMA;
+  b.open_choosing = true;
+
+  hf_battle_decline(&b);
+  check(!b.open_choosing, "decline: refusing the picker closes it");
+  check(b.pending_weapon == HF_WPN_COUNT, "decline: and the waiting weapon is gone");
+  check(b.weapons[1].id == HF_WPN_RAILGUN, "decline: nothing already in the fit was replaced");
+  check(b.n_weapons == HF_WEAPON_SLOTS, "decline: and the fit is still full");
+
+  // A refusal is not a pause: the world goes on.
+  const uint64_t before = b.tick;
+  hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.tick > before, "decline: the run carries on afterwards");
+
+  // A card, refused. The level is spent rather than banked — a refusal that
+  // keeps the level is a saving, and a run could hoard them.
+  b.pending_levels = 1;
+  b.choosing = true;
+  b.cards[0] = (hf_card){HF_CARD_PASSIVE, HF_PAS_BULKHEAD, 1, 0};
+  const uint8_t bulkhead = b.passives[HF_PAS_BULKHEAD];
+  hf_battle_decline(&b);
+  check(!b.choosing, "decline: refusing the last card closes the screen");
+  check(b.pending_levels == 0, "decline: the level is spent, not banked");
+  check(b.passives[HF_PAS_BULKHEAD] == bulkhead, "decline: and nothing was taken from the card");
+
+  // Two levels owed: refusing one leaves the screen up for the other.
+  b.pending_levels = 2;
+  b.choosing = true;
+  b.cards[0] = (hf_card){HF_CARD_PASSIVE, HF_PAS_BULKHEAD, 1, 0};
+  hf_battle_decline(&b);
+  check(b.choosing && b.pending_levels == 1, "decline: a second banked level keeps the screen up");
+  hf_battle_decline(&b);
+  check(!b.choosing && b.pending_levels == 0, "decline: and the second refusal closes it");
+
+  // A chest that pays a weapon. Refusing the weapon refuses that item, not the
+  // chest: the reveal goes on and the item after it is still paid.
+  b.chests.items[0].alive = true;
+  b.chests.items[0].rolls = 2;
+  b.chests.live = 1;
+  hf_battle_open_chest(&b, 0);
+  b.open_loot.n = 2;
+  b.open_loot.evolved = false;
+  b.open_loot.items[0] = (hf_card){HF_CARD_WEAPON_NEW, HF_WPN_FLAK, 1, 0};
+  b.open_loot.items[1] = (hf_card){HF_CARD_PASSIVE, HF_PAS_BULKHEAD, 1, 0};
+  const uint8_t before_chest = b.passives[HF_PAS_BULKHEAD];
+
+  int guard = 0;
+  while (!b.open_choosing && !b.open_done && guard++ < 60 * HF_TICK_HZ) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.open_choosing, "decline: a weapon out of a chest asks for a mount");
+
+  hf_battle_decline(&b);
+  check(!b.open_choosing, "decline: refusing it closes the picker");
+  check(b.opening, "decline: and leaves the chest itself open");
+  check(b.n_weapons == HF_WEAPON_SLOTS, "decline: with nothing installed");
+
+  guard = 0;
+  while (!b.open_done && guard++ < 60 * HF_TICK_HZ) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.open_done, "decline: the reveal finishes without the weapon");
+  check(b.passives[HF_PAS_BULKHEAD] == before_chest + 1,
+        "decline: and the item after the refused one is still paid");
+  hf_battle_confirm_chest(&b, 0);
+  check(!b.opening, "decline: the chest screen closes");
+
+  hf_battle_free(&b, g->ren);
+}
+
 // A round stops on the hull it hits unless its weapon is one of the game's two
 // superweapons.
 //
@@ -4132,6 +4217,7 @@ static int run_selftest(void) {
   test_beam_stops(&g);
   test_install(&g);
   test_modal_screens(&g);
+  test_decline(&g);
   test_kill_and_wreckage(&g);
   test_battle_determinism(&g);
   test_wave_plan();

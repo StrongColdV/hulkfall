@@ -166,6 +166,7 @@ typedef enum {
   HF_M_WEAPON_DESC,
   HF_M_PLAYER_MOUNTS,
   HF_M_DEBUG_FIT,
+  HF_M_DECLINE,
   HF_M_INTERACTIVE,
   HF_M_UI_CAPS,
   HF_M_SOUND_COUNT,
@@ -248,6 +249,9 @@ static const hf_method_def METHODS[] = {
     // Development only: hands the player a weapon and leaves the picker up, so
     // the screen can be photographed at a chosen second. See hf_bridge_debug_fit.
     {"debug_fit", HF_M_DEBUG_FIT, HF_V_BOOL, 1, {HF_V_INT}, {"weapon_id"}},
+    // The refusal: it answers the card screen, the chest and the mount picker,
+    // and it is the only answer on those three screens that takes nothing.
+    {"decline", HF_M_DECLINE, HF_V_VOID, 0, {HF_V_VOID}, {NULL}},
     {"interactive", HF_M_INTERACTIVE, HF_V_BOOL, 0, {HF_V_VOID}, {NULL}},
     {"ui_caps", HF_M_UI_CAPS, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
     {"sound_count", HF_M_SOUND_COUNT, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
@@ -558,6 +562,11 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
     case HF_M_DEBUG_FIT:
       r->kind = HF_V_BOOL;
       r->i = (s->started && hf_bridge_debug_fit(&s->br, (int)a[0].i)) ? 1 : 0;
+      return;
+
+    case HF_M_DECLINE:
+      if (s->started) hf_bridge_decline(&s->br);
+      r->kind = HF_V_VOID;
       return;
 
     case HF_M_SOUND_COUNT:

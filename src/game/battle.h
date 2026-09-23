@@ -364,6 +364,12 @@ void hf_battle_confirm_chest(hf_battle *b, int choice);
 // answer to the picker, whether a chest item or a level-up card put it up.
 void hf_battle_place_weapon(hf_battle *b, int slot);
 
+// Refuses what is on screen: the waiting weapon, the offered card, or a chest
+// reveal that has finished. The other answer to the same three screens, and the
+// only one that costs nothing — which a full fit needs, because every other
+// answer replaces a gun.
+void hf_battle_decline(hf_battle *b);
+
 // True while the run is stopped for a chest, a card screen, a mount picker or an
 // ending.
 static inline bool hf_battle_paused(const hf_battle *b) {

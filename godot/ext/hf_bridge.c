@@ -809,6 +809,11 @@ void hf_bridge_fit_place(hf_bridge *br, int slot) {
   hf_battle_place_weapon(&br->battle, slot);
 }
 
+void hf_bridge_decline(hf_bridge *br) {
+  if (!br->running) return;
+  hf_battle_decline(&br->battle);
+}
+
 int hf_bridge_weapon_name(int id, char *out, int cap) {
   if (id < 0 || id >= HF_WPN_COUNT) return -1;
   return copy_out(HF_WEAPONS[id].name, out, cap);

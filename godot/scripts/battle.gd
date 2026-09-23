@@ -1240,6 +1240,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if mount >= 0:
 				sim.fit_place(mount)
 				get_viewport().set_input_as_handled()
+			elif event.keycode == KEY_0 or event.keycode == KEY_KP_0 or event.keycode == KEY_ESCAPE:
+				# The refusal, on the screen a full fit cannot leave any other
+				# way: every mount offered replaces a gun.
+				sim.decline()
+				get_viewport().set_input_as_handled()
 			return
 
 	if running and sim != null:
@@ -1253,6 +1258,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				pick = 2
 			if pick >= 0:
 				sim.card_choose(pick)
+				get_viewport().set_input_as_handled()
+			elif event.keycode == KEY_0 or event.keycode == KEY_KP_0 or event.keycode == KEY_ESCAPE:
+				sim.decline()
 				get_viewport().set_input_as_handled()
 
 	# The chest and the module picker, which had no key at all.
@@ -1299,6 +1307,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 			elif slot >= 0 or carry_on:
 				sim.chest_confirm(0)
+				get_viewport().set_input_as_handled()
+			elif event.keycode == KEY_0 or event.keycode == KEY_KP_0 or event.keycode == KEY_ESCAPE:
+				# Refusing the chest's own reward. While a weapon is waiting for
+				# a mount the picker above owns this key instead.
+				sim.decline()
 				get_viewport().set_input_as_handled()
 
 # Called by the main menu. Kept here rather than in the menu so that the menu

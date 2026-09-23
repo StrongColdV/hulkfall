@@ -138,6 +138,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	var k: int = event.keycode
+	# Zero refuses, on all three screens. With six mounts full every other answer
+	# costs a gun, and the screens had no way out but to give one up.
+	var refuse: bool = k == KEY_0 or k == KEY_KP_0 or k == KEY_ESCAPE
 	if fit_open():
 		# Six mounts, six keys. It used to be [1] [2] [3] [4] on the chest screen
 		# while the fit had six mounts, so two of them could not be chosen at all
@@ -145,11 +148,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		if k >= KEY_1 and k < KEY_1 + 6:
 			battle.sim.fit_place(k - KEY_1)
 			get_viewport().set_input_as_handled()
+		elif refuse:
+			battle.sim.decline()
+			get_viewport().set_input_as_handled()
 	elif card_open():
 		# Three cards, three keys. A run offers a card every few seconds, so a
 		# choice that needs aiming at costs more than it is worth.
 		if k >= KEY_1 and k < KEY_1 + 3:
 			battle.sim.card_choose(k - KEY_1)
+			get_viewport().set_input_as_handled()
+		elif refuse:
+			battle.sim.decline()
 			get_viewport().set_input_as_handled()
 	elif chest_open():
 		var choosing := chest_i[2] != 0
@@ -158,6 +167,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		elif not choosing and (k == KEY_SPACE or k == KEY_ENTER):
 			battle.sim.chest_confirm(0)
+			get_viewport().set_input_as_handled()
+		elif refuse:
+			battle.sim.decline()
 			get_viewport().set_input_as_handled()
 
 # ── geometry ─────────────────────────────────────────────────────────────────
@@ -222,7 +234,7 @@ func _draw_cards() -> void:
 	_backdrop(0.72)
 	var cx := size.x * 0.5
 	_text_centred(cx, 92, "LEVEL %d" % int(card_buf[2]), Color(1.0, 0.69, 0.25), 44)
-	_text_centred(cx, 124, "choose one", Color(0.66, 0.69, 0.75), 16)
+	_text_centred(cx, 124, "choose one — [0] refuses it", Color(0.66, 0.69, 0.75), 16)
 
 	for i in 3:
 		var r := _card_rect(i)
@@ -388,7 +400,7 @@ func _draw_install() -> void:
 		_draw_mount_card(i)
 
 	_text_centred(cx, GRID_Y + 2.0 * (MOUNT_H + MOUNT_GAP) + 34.0,
-			"[1]–[%d] or click a mount" % n_mounts, Color(0.55, 0.58, 0.64), 17)
+			"[1]–[%d] or click a mount — [0] refuses the weapon" % n_mounts, Color(0.55, 0.58, 0.64), 17)
 
 func _draw_hull_panel(r: Rect2) -> void:
 	draw_rect(r, Color(0.030, 0.034, 0.046, 0.85), true)

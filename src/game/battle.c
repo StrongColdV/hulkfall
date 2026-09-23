@@ -1550,6 +1550,46 @@ void hf_battle_place_weapon(hf_battle *b, int slot) {
   hf_snd_play(HF_SND_UI_CLICK);
 }
 
+// Refusing what was offered.
+//
+// With six mounts full — which is where every run ends up — a chest weapon, a
+// weapon card and a weapon evolution all cost a gun, and every answer on every
+// one of those screens took something. "Give me the option to refuse" was the
+// report, and it is exact: the card screen had three answers and all three were
+// yes.
+//
+// The refusal is honest about what it costs. A refused card spends the level it
+// was offered for — banking it would turn a refusal into a saving, and a run
+// could then hoard levels and spend them all at the end. A refused weapon is
+// thrown away.
+void hf_battle_decline(hf_battle *b) {
+  if (b->open_choosing) {
+    // The picker: throw the weapon away and install nothing. A chest reveal
+    // behind it carries on from where it stopped — the chest was not refused,
+    // that one item was — and its clock is left exactly where the picker froze
+    // it, so the next item still gets its own spin.
+    b->pending_weapon = HF_WPN_COUNT;
+    b->open_choosing = false;
+    hf_snd_play(HF_SND_UI_CLICK);
+    return;
+  }
+  if (b->choosing) {
+    b->pending_levels--;
+    if (b->pending_levels > 0) {
+      hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
+    } else {
+      b->choosing = false;
+    }
+    hf_snd_play(HF_SND_UI_CLICK);
+    return;
+  }
+  if (b->opening && b->open_done) {
+    // The reveal is over and the screen is only waiting to be closed.
+    b->opening = false;
+    hf_snd_play(HF_SND_UI_CLICK);
+  }
+}
+
 void hf_battle_confirm_chest(hf_battle *b, int choice) {
   if (!b->opening) return;
   if (b->open_choosing) {
