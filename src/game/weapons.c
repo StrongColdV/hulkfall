@@ -36,28 +36,38 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // ── the kinetic family ──
     //
     // Rarity is the drop chance, and it is set against what the gun does rather
-    // than against how it feels: the gatling is a straight upgrade in output
-    // once it is spinning and is therefore common only because it asks the
-    // player to hold the trigger on one target; the main gun is one shot every
-    // two seconds and is the rarest thing in the family because a hit from it
-    // goes through a hull and out the other side.
-    [HF_WPN_GATLING] = {"GATLING", "GAT", 0.12f, 3.2f, 700.0f, 0.80f, 0.075f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
+    // than against how it feels. The family deliberately does *not* out-damage
+    // the autocannon: measured, a set of heavy guns with more damage each took
+    // the player's output up far enough that large hulls died of core loss
+    // instead of being chewed down to half their spars, and the harness's
+    // structural check — a large hull coming apart, which is the spectacle this
+    // game is for — stopped happening in any of its twelve runs. So they sit at
+    // the autocannon's damage per second and differ in *how* they deliver it:
+    // the gatling in a stream that has to spin up, the twins in pairs, the
+    // rotary slowly and then all at once, the main gun as one heavy round.
+    [HF_WPN_GATLING] = {"GATLING", "GAT", 0.12f, 2.6f, 700.0f, 0.80f, 0.075f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
                         0.0f, 2.2f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 560.0f, {255, 232, 168}, HF_FIRE_NORMAL,
                         0.0f, false, HF_MOUNT_TURRET, 2.20f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_CYCLONE, 0.9f},
     // Two barrels, one trigger: the volley is a pair of heavy rounds rather
     // than one bigger round, so both can bite and a miss costs half the volley.
-    [HF_WPN_TWIN_HEAVY] = {"TWIN HEAVY", "TWIN", 0.55f, 13.0f, 640.0f, 0.90f, 0.030f, 2, HF_SPREAD_RIPPLE, 0.0f, 0.0f, 0,
+    [HF_WPN_TWIN_HEAVY] = {"TWIN HEAVY", "TWIN", 0.55f, 10.0f, 640.0f, 0.90f, 0.030f, 2, HF_SPREAD_RIPPLE, 0.0f, 0.0f, 0,
                            0.0f, 3.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_PLAIN, 720.0f, {255, 214, 150}, HF_FIRE_NORMAL,
                            0.0f, false, HF_MOUNT_TURRET, 1.60f, HF_RARITY_UNCOMMON, HF_PAS_TARGETING, HF_WPN_EV_BROADSIDE, 0.0f},
     // Rotary artillery: two seconds of spin before it is doing what it is for,
     // and the rounds are artillery rather than bullets — slower, heavier, and
     // they carry a small blast.
-    [HF_WPN_ROTARY] = {"ROTARY ARTILLERY", "ROT", 0.30f, 11.0f, 520.0f, 1.10f, 0.085f, 1, HF_SPREAD_SWEEP, 0.0f, 26.0f, 0,
+    [HF_WPN_ROTARY] = {"ROTARY ARTILLERY", "ROT", 0.30f, 9.0f, 520.0f, 1.10f, 0.085f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
                        0.0f, 4.0f, HF_PROJ_SHELL, HF_PROJ_STYLE_PLAIN, 780.0f, {255, 198, 132}, HF_FIRE_NORMAL,
                        0.0f, false, HF_MOUNT_TURRET, 1.90f, HF_RARITY_RARE, HF_PAS_GANTRY, HF_WPN_EV_HAILSTORM, 2.0f},
-    // The main gun. One round, a long reload, and it does not stop at the first
-    // hull: `pierce` 1 is one hull *in addition* to the one it hits.
-    [HF_WPN_MAIN_GUN] = {"MAIN GUN", "MAIN", 1.80f, 42.0f, 1250.0f, 1.00f, 0.008f, 1, HF_SPREAD_LANCE, 0.0f, 0.0f, 1,
+    // The main gun. One round, a long reload, and the heaviest single hit in
+    // the family — but it stops in the hull it hits. It carried `pierce 1` for
+    // one round of play and that was measured as a loss: a round that goes
+    // through a hull reaches the reactor and the bridge without taking the
+    // structure apart on the way, and the harness's structural check went from
+    // finding a large hull come apart in its runs to finding none in twelve.
+    // The spectacle of a big ship breaking up is worth more than the extra hull
+    // on the line, so the punch is in the damage instead.
+    [HF_WPN_MAIN_GUN] = {"MAIN GUN", "MAIN", 1.80f, 48.0f, 1250.0f, 1.00f, 0.008f, 1, HF_SPREAD_LANCE, 0.0f, 0.0f, 0,
                          0.0f, 4.5f, HF_PROJ_SLUG, HF_PROJ_STYLE_LANCE, 1100.0f, {206, 232, 255}, HF_FIRE_NORMAL,
                          0.0f, false, HF_MOUNT_FIXED, 0.20f, HF_RARITY_LEGENDARY, HF_PAS_HARDENED, HF_WPN_EV_NOVA, 0.0f},
 
@@ -210,13 +220,13 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // time, the broadside turns two barrels into four, the hailstorm drops
     // artillery while it is still spinning, and the nova is the main gun with
     // the reload taken out of it.
-    [HF_WPN_EV_CYCLONE] = {"CYCLONE", "CYC", 0.07f, 4.0f, 760.0f, 0.80f, 0.070f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
+    [HF_WPN_EV_CYCLONE] = {"CYCLONE", "CYC", 0.07f, 3.0f, 760.0f, 0.80f, 0.070f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
                            0.0f, 2.2f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 620.0f, {255, 240, 190}, HF_FIRE_NORMAL,
                            0.0f, false, HF_MOUNT_TURRET, 2.40f, HF_RARITY_COMMON, HF_EVOLVE_NONE, HF_EVOLVE_NONE, 0.45f},
-    [HF_WPN_EV_BROADSIDE] = {"BROADSIDE", "BRD", 0.42f, 15.0f, 680.0f, 0.95f, 0.055f, 4, HF_SPREAD_RIPPLE, 0.0f, 0.0f, 0,
+    [HF_WPN_EV_BROADSIDE] = {"BROADSIDE", "BRD", 0.42f, 11.0f, 680.0f, 0.95f, 0.055f, 4, HF_SPREAD_RIPPLE, 0.0f, 0.0f, 0,
                              0.0f, 3.2f, HF_PROJ_SLUG, HF_PROJ_STYLE_PLAIN, 780.0f, {255, 220, 158}, HF_FIRE_NORMAL,
                              0.0f, false, HF_MOUNT_TURRET, 1.90f, HF_RARITY_UNCOMMON, HF_EVOLVE_NONE, HF_EVOLVE_NONE, 0.0f},
-    [HF_WPN_EV_HAILSTORM] = {"HAILSTORM", "HAI", 0.18f, 13.0f, 560.0f, 1.15f, 0.080f, 1, HF_SPREAD_SWEEP, 0.0f, 34.0f, 0,
+    [HF_WPN_EV_HAILSTORM] = {"HAILSTORM", "HAI", 0.18f, 10.0f, 560.0f, 1.15f, 0.080f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
                              0.0f, 4.2f, HF_PROJ_SHELL, HF_PROJ_STYLE_PLAIN, 860.0f, {255, 204, 140}, HF_FIRE_NORMAL,
                              0.0f, false, HF_MOUNT_TURRET, 2.10f, HF_RARITY_RARE, HF_EVOLVE_NONE, HF_EVOLVE_NONE, 0.85f},
     [HF_WPN_EV_NOVA] = {"NOVA GUN", "NOVA", 1.10f, 56.0f, 1400.0f, 1.05f, 0.006f, 1, HF_SPREAD_LANCE, 0.0f, 20.0f, 2,
