@@ -232,6 +232,10 @@ typedef struct {
   uint8_t hp[HF_MOD_MAX];
   uint8_t alive[HF_MOD_MAX];
   int n_alive;
+  // The module count the last structural check was made at. Connectivity is the
+  // only thing that can change when a module dies, so the flood runs when that
+  // number moves and not once per tick per hull.
+  int structural_stamp;
 
   // Visible damage on the modules that are still there. Two bytes each:
   //

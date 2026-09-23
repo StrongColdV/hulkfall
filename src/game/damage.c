@@ -2161,6 +2161,55 @@ hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng
     }
   }
 
+  // ── structural failure, asked every tick and not only when a hit lands
+  //
+  // Two reports from the seat, and one rule behind both. A hull ground down to
+  // nothing went on flying as an empty grid, because the only path that re-asked
+  // whether anything was left alive was the fire one — deaths arrive from fire,
+  // from shrapnel, from an arc into the next module along and from somebody
+  // else's debris, and four of those never asked. And a hull cut in half went on
+  // flying as whichever half still held a core: the other half was already
+  // debris, so from the outside the ship had been broken in two and carried on.
+  //
+  // So: nothing alive is dead, and a hull whose remaining piece is a minority of
+  // itself is not a ship any more, it is a fragment. Small hulls die of it at
+  // once; a destroyer and up lights the same fuse it lights when its spine goes,
+  // because that is the same event seen from a different angle.
+  // Only while no fuse is burning. A hull that is already coming apart has its
+  // end written: killing it outright the moment its last module goes would take
+  // the break-up away from the player mid-countdown, which is the one part of
+  // this the whole destruction model exists to show.
+  if (!s->destroyed && s->fuse <= 0.0f) {
+    if (s->n_alive <= 0) {
+      s->destroyed = true;
+      s->breaking = (r.n_detonations > 0) ? HF_CATA_DETONATION : HF_CATA_BREAKUP;
+      r.core_lost = true;
+      s->dirty = true;
+    } else if (s->n_alive != s->structural_stamp) {
+      s->structural_stamp = s->n_alive;
+      uint8_t reachable[HF_MOD_MAX];
+      hf_ship_connected(s->design, s->alive, reachable);
+      int held = 0;
+      for (int i = 0; i < s->design->n_mods; i++) {
+        if (reachable[i]) held++;
+      }
+      // Three fifths. Above it the hull is a ship with a piece missing; below it
+      // the piece that is left is the smaller part of a ship that no longer
+      // exists. The line is drawn from the report — "you break them in half and
+      // they fly on" — and half is comfortably on the wrong side of it.
+      if (held * 5 < s->design->n_mods * 3) {
+        s->breaking = HF_CATA_BREAKUP;
+        if (s->design->size >= HF_SIZE_DESTROYER && s->fuse <= 0.0f) {
+          s->fuse = HF_BREAK_FUSE;
+        } else {
+          s->destroyed = true;
+          r.core_lost = true;
+        }
+        s->dirty = true;
+      }
+    }
+  }
+
   if (s->fuse > 0.0f) {
     s->fuse -= dt;
     // While the structure is going the hull burns hard and throws light from

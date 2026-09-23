@@ -4213,6 +4213,34 @@ static void test_drawn_breakup(hf_gfx *g) {
     char msg[200];
     snprintf(msg, sizeof msg, "%s: %d modules, %d alive in %d piece(s), largest %d (%d%%)", names[n], total, s.n_alive,
              pieces, largest, total > 0 ? 100 * largest / total : 0);
+    (void)msg;
+    // And the other half of the report: cut a ship in two without touching its
+    // bridge or its reactor, and it must not fly on as the half that kept them.
+    if (n == 0) {
+      hf_ship cut;
+      hf_ship_attach(&cut, &d, 0.0f, 0.0f, 0.0f);
+      cut.shield = 0.0f;
+      const int band = d.gh / 2;
+      for (int i = 0; i < d.n_mods; i++) {
+        const int gy = d.mods[i].gy;
+        if (gy < band - 1 || gy > band + 1) continue;
+        const hf_module *mm = &d.mods[i];
+        for (int t = 0; t < 200 && cut.alive[i]; t++) {
+          hf_rng hr;
+          hf_rng_seed(&hr, 3, 0x21);
+          hf_ship_damage(&cut, g->ren, cut.x + mm->wx, cut.y + mm->wy, 400.0f, 0.0f, 1.0f, &hr, HF_PEN_HEAVY);
+        }
+      }
+      for (int i = 0; i < 30; i++) {
+        hf_rng tr;
+        hf_rng_seed(&tr, 5, 0x22);
+        hf_ship_tick(&cut, g->ren, NULL, &tr, HF_TICK_DT);
+      }
+      snprintf(msg, sizeof msg, "%s: cut in two, %d of %d modules left in the piece holding the core", names[n],
+               cut.n_alive, total);
+      check(cut.destroyed, msg);
+      hf_ship_detach(&cut);
+    }
     check(s.destroyed, msg);
     snprintf(msg, sizeof msg, "%s: no piece is left holding most of the hull", names[n]);
     check(largest * 4 <= total, msg);
