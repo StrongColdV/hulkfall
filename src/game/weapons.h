@@ -323,6 +323,11 @@ uint16_t hf_weapon_all_mods(const hf_weapon *w);
 // within `arc` of either beam, and nothing fore or aft — a turret on the beam
 // firing down the ship's own length is firing into its own hull.
 bool hf_mount_in_arc(uint8_t mount, float off, float arc);
+
+// Whether a fit fights from its broadsides. Such a ship does not steer with the
+// pointer: it holds its course and the pointer is where the guns are laid, which
+// is the whole point of building a hull around barbettes.
+bool hf_fit_is_broadside(const hf_weapon *weapons, int n);
 // The bits a round from this gun should carry, for the collision layer.
 uint8_t hf_weapon_mod_mask(const hf_weapon *w);
 

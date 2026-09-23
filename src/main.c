@@ -4163,6 +4163,15 @@ static void test_broadside_arc(void) {
   check(hf_mount_in_arc(HF_MOUNT_BROADSIDE, PI * 0.5f - 0.6f, 0.6f),
         "broadside: the edge of the sector is included");
   check(!hf_mount_in_arc(HF_MOUNT_BROADSIDE, 0.0f, 0.0f), "broadside: an arc of nothing covers nothing");
+  // And the handling that follows from it: a fit of barbettes does not steer
+  // with the pointer, a fit of turrets does.
+  hf_weapon turret, barbette;
+  hf_weapon_init(&turret, HF_WPN_AUTOCANNON);
+  hf_weapon_init(&barbette, HF_WPN_TWIN_HEAVY);
+  check(!hf_fit_is_broadside(&turret, 1), "broadside: a fit of forward guns steers with the pointer");
+  check(hf_fit_is_broadside(&barbette, 1), "broadside: a fit of barbettes does not");
+  hf_weapon mixed[2] = {turret, barbette};
+  check(hf_fit_is_broadside(mixed, 2), "broadside: and one barbette aboard is enough to change the handling");
 }
 
 // The player flying a drawing.

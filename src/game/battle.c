@@ -2008,10 +2008,16 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   // player for control of their own guns: you would aim at something and the
   // hull would rotate away to face whatever the game preferred. With fixed
   // weapons that is not a quirk, it is an unplayable game.
+  // A fit built around barbettes does not steer with the pointer: the hull holds
+  // its course and the pointer is where the guns are laid, which is the whole
+  // point of a broadside. Read from the fit every tick rather than set once, so a
+  // heavy turret that arrives by a card changes the handling the moment it is
+  // installed.
+  const bool broadside = hf_fit_is_broadside(b->weapons, b->n_weapons);
   float want = p->rot;
-  if (b->aim_valid) {
+  if (b->aim_valid && !broadside) {
     want = atan2f(b->aim_x - p->x, -(b->aim_y - p->y));
-  } else if (sp2 > 100.0f) {
+  } else if (sp2 > 100.0f && !broadside) {
     want = atan2f(p->vx, -p->vy);
   }
   float d = want - p->rot;
