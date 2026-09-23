@@ -4231,11 +4231,22 @@ static void test_drawn_breakup(hf_gfx *g) {
           hf_ship_damage(&cut, g->ren, cut.x + mm->wx, cut.y + mm->wy, 400.0f, 0.0f, 1.0f, &hr, HF_PEN_HEAVY);
         }
       }
+      // The wreckage and the blast happen on the tick that kills, and the tick
+      // hands back one result at a time — so they are collected across the
+      // thirty, not read off the last one, which is a quiet tick after the end.
+      int saw_chunks = 0, saw_blasts = 0;
       for (int i = 0; i < 30; i++) {
         hf_rng tr;
         hf_rng_seed(&tr, 5, 0x22);
-        hf_ship_tick(&cut, g->ren, NULL, &tr, HF_TICK_DT);
+        const hf_hit_result step = hf_ship_tick(&cut, g->ren, NULL, &tr, HF_TICK_DT);
+        if (step.n_chunks > 0) saw_chunks += step.n_chunks;
+        if (step.n_detonations > 0) saw_blasts += step.n_detonations;
       }
+      // And it has to come apart rather than blink out: the report that followed
+      // this rule was "no fragments and tiny explosions", because a death decided
+      // here was skipping the shedding and the blast that the damage path gives.
+      check(saw_chunks > 0, "drawn breakup: a hull cut in two leaves wreckage");
+      check(saw_blasts > 0, "drawn breakup: and reports a blast where it died");
       snprintf(msg, sizeof msg, "%s: cut in two, %d of %d modules left in the piece holding the core", names[n],
                cut.n_alive, total);
       check(cut.destroyed, msg);

@@ -2202,6 +2202,25 @@ hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng
         if (s->design->size >= HF_SIZE_DESTROYER && s->fuse <= 0.0f) {
           s->fuse = HF_BREAK_FUSE;
         } else {
+          // The same ceremony the damage path gives a death. Killing the hull
+          // here without it is why the seat reported "no fragments and tiny
+          // explosions": the ship stopped existing instead of coming apart, and
+          // nothing told the battle where the blast was. A death is a death
+          // whichever rule decides it.
+          // A small flash, not a fireball. The hull did not go up, it came
+          // apart: the blast is reported so the fight sees where it died and the
+          // frame shows a short light there, but at a quarter of the radius a
+          // detonation gets — a full one would both look like the reactor going
+          // off and shove the wreckage across the field, which is the difference
+          // the "drifts rather than flies" check measures.
+          if (r.n_detonations < HF_MAX_DETONATIONS) {
+            hf_detonation *det = &r.detonations[r.n_detonations++];
+            det->x = s->x;
+            det->y = s->y;
+            det->r = s->design->length * 0.25f;
+          }
+          wreck_shed_structure(s, &r);
+          collect_chunks(s, &r, NULL);
           s->destroyed = true;
           r.core_lost = true;
         }
