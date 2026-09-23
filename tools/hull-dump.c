@@ -16,6 +16,7 @@
 // A sheet is written when more than one hull is dumped: every sprite is blitted
 // side by side onto one canvas, which is what makes a family of hulls
 // comparable at a glance instead of one file at a time.
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -54,6 +55,67 @@ static SDL_Surface *sprite_pixels(SDL_Renderer *ren, const hf_sprite *s) {
   SDL_Surface *out = SDL_ConvertSurface(shot, SDL_PIXELFORMAT_RGBA32);
   SDL_DestroySurface(shot);
   return out;
+}
+
+// The hull as the game will show it.
+//
+// The sprite C bakes is deliberately under-lit — it carries the form, the
+// occlusion and part of the direction — and the shader in Godot adds its own
+// sun, environment and specular on top of it (godot/shaders/hull.gdshader). A
+// dump of the raw sprite is therefore darker and flatter than anything the
+// player ever sees, and judging the artwork by it is judging the wrong picture:
+// the first pass of this painter was tuned against exactly that and came out
+// muddy. So the same arithmetic is applied here, from the same normal map, with
+// the shader's own numbers. Bloom and hit lights are not modelled; everything
+// else is.
+//
+// `--raw` writes the unlit sprite instead, which is what to look at when the
+// question is what the painter drew rather than what the player sees.
+static void lit_preview(SDL_Surface *sprite, SDL_Surface *normal) {
+  if (!sprite || !normal) return;
+  if (sprite->w != normal->w || sprite->h != normal->h) return;
+  const float lx = -0.55f, ly = -0.83f, lz = 0.62f;
+  const float ll = sqrtf(lx * lx + ly * ly + lz * lz);
+  const float sx = lx / ll, sy = ly / ll, sz = lz / ll;
+  const float hx = sx, hy = sy, hz = sz + 1.0f;
+  const float hl = sqrtf(hx * hx + hy * hy + hz * hz);
+  const float hnx = hx / hl, hny = hy / hl, hnz = hz / hl;
+  const float ambient = 0.40f, sun_energy = 0.78f, env_energy = 0.12f, spec_energy = 0.34f;
+  const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(sprite->format);
+  const SDL_PixelFormatDetails *nfmt = SDL_GetPixelFormatDetails(normal->format);
+  for (int y = 0; y < sprite->h; y++) {
+    uint32_t *row = (uint32_t *)((uint8_t *)sprite->pixels + (size_t)y * sprite->pitch);
+    const uint32_t *nrow = (const uint32_t *)((const uint8_t *)normal->pixels + (size_t)y * normal->pitch);
+    for (int x = 0; x < sprite->w; x++) {
+      uint8_t r = 0, g = 0, b = 0, a = 0, nr = 128, ng = 128, nb = 128;
+      SDL_GetRGBA(row[x], fmt, NULL, &r, &g, &b, &a);
+      if (a == 0) continue;
+      SDL_GetRGBA(nrow[x], nfmt, NULL, &nr, &ng, &nb, NULL);
+      float nx = ((float)nr / 255.0f) * 2.0f - 1.0f;
+      float ny = ((float)ng / 255.0f) * 2.0f - 1.0f;
+      float nz = ((float)nb / 255.0f) * 2.0f - 1.0f;
+      const float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+      if (nl < 0.001f) continue;
+      nx /= nl;
+      ny /= nl;
+      nz /= nl;
+      const float ndl = nx * sx + ny * sy + nz * sz;
+      float ndh = nx * hnx + ny * hny + nz * hnz;
+      if (ndh < 0.0f) ndh = 0.0f;
+      float spec = ndh * ndh;
+      for (int k = 0; k < 5; k++) spec *= spec; // ^32, near the shader's 42
+      // A flat env term: the sky the shader reflects moves with the surface, and
+      // what matters here is its average contribution.
+      const float gain = ambient + sun_energy * (ndl > 0.0f ? ndl : 0.0f) + env_energy * 0.40f;
+      float rr = (float)r * gain + spec * spec_energy * 255.0f;
+      float gg = (float)g * gain + spec * spec_energy * 255.0f;
+      float bb = (float)b * gain + spec * spec_energy * 255.0f;
+      if (rr > 255.0f) rr = 255.0f;
+      if (gg > 255.0f) gg = 255.0f;
+      if (bb > 255.0f) bb = 255.0f;
+      row[x] = SDL_MapRGBA(fmt, NULL, (uint8_t)rr, (uint8_t)gg, (uint8_t)bb, a);
+    }
+  }
 }
 
 typedef struct {
@@ -107,10 +169,11 @@ static void write_sheet(const char *path, dumped *items, int n) {
 
 int main(int argc, char **argv) {
   const char *prefix = argc > 1 ? argv[1] : ".tmp/hull";
-  bool named = false, drawn = false;
+  bool named = false, drawn = false, raw = false;
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "--named")) named = true;
     else if (!strcmp(argv[i], "--art")) drawn = true;
+    else if (!strcmp(argv[i], "--raw")) raw = true;
   }
 
   SDL_Surface *canvas = NULL;
@@ -132,6 +195,11 @@ int main(int argc, char **argv) {
       if (px) {
         snprintf(items[n].name, sizeof items[n].name, "%s", set.items[i].name);
         items[n].surf = px;
+        if (!raw) {
+          SDL_Surface *nrm = sprite_pixels(ren, d.normal);
+          lit_preview(px, nrm);
+          if (nrm) SDL_DestroySurface(nrm);
+        }
         printf("  %-28s %4dx%-4d %2dx%-2d grid\n", items[n].name, px->w, px->h, d.gw, d.gh);
         n++;
       }
@@ -146,6 +214,11 @@ int main(int argc, char **argv) {
       if (px) {
         snprintf(items[n].name, sizeof items[n].name, "%s", d.name ? d.name : "?");
         items[n].surf = px;
+        if (!raw) {
+          SDL_Surface *nrm = sprite_pixels(ren, d.normal);
+          lit_preview(px, nrm);
+          if (nrm) SDL_DestroySurface(nrm);
+        }
         printf("  %-28s %4dx%-4d %2dx%-2d grid\n", items[n].name, px->w, px->h, d.gw, d.gh);
         n++;
       }
@@ -163,6 +236,11 @@ int main(int argc, char **argv) {
           snprintf(items[n].name, sizeof items[n].name, "%s-%s", hf_faction_name((hf_faction)f),
                    hf_size_name((hf_size_class)s));
           items[n].surf = px;
+          if (!raw) {
+            SDL_Surface *nrm = sprite_pixels(ren, d.normal);
+            lit_preview(px, nrm);
+            if (nrm) SDL_DestroySurface(nrm);
+          }
           printf("  %-28s %4dx%-4d %2dx%-2d grid\n", items[n].name, px->w, px->h, d.gw, d.gh);
           n++;
         }

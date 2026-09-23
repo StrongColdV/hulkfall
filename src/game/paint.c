@@ -470,13 +470,16 @@ void hf_cv_resolve(const hf_canvas *c, int ss, uint8_t *out, int *out_w, int *ou
         if (e > 0.0f) edge = e > 0.7f ? 0.7f : e;
       }
 
-      // Deliberately under-lit. The Godot shader adds its own sun, specular and
-      // environment over the top of this — the C renderer shows the bake on its
-      // own — so the bake carries the *form* (occlusion, seams, the crown of the
-      // hull) and only part of the directional light, and the presentation
-      // finishes it. Baked at full lighting the two added up to a hull that
-      // looked like polished chrome.
-      const float lit = (0.30f + 0.58f * diff) * shade * shadow;
+      // Two renderers, one picture, and the numbers have to be chosen together.
+      // The C renderer shows this bake as it is; Godot multiplies it by roughly
+      // 0.86 on a flat plate and up to 1.2 on a facet facing the sun (see
+      // godot/shaders/hull.gdshader, and tools/hull-dump.c which applies the same
+      // arithmetic so the artwork can be judged without a window). Baked at full
+      // lighting the two summed to polished chrome; baked much below this the
+      // game's hulls went to the dark end of the range and the panel work
+      // disappeared. This is the middle: a deck around 0.42 of white, sunlit
+      // facets near 0.85, crevices dark.
+      const float lit = (0.46f + 0.92f * diff) * shade * shadow;
       const float *al = c->albedo + i * 3;
       const float *gl = c->glow + i * 3;
       // A warm key and a cool fill: metal outdoors is never lit by one

@@ -202,9 +202,23 @@ static void paint_plating(hp *p) {
       const int mid_j = (int)((r0 + r1) * 0.5f);
       const uint8_t under = cell_kind_at(p->d, p->d->gw / 2, mid_j);
       const bool heavy = under == HF_CELL_ARMOR_HEAVY;
-      const float t = tone_of(p, heavy ? 0.26f : 0.40f);
+      const float t = tone_of(p, heavy ? 0.26f : 0.44f);
       float col[3];
       shade3((lane_i & 1) ? p->col_plate : p->col_plate2, t * (heavy ? 1.10f : 1.0f), col);
+      // Hue as well as value, a different draw per panel. A deck of plates that
+      // differ only in brightness is a grey deck however well it is lit; the
+      // reference art reads as a mosaic because some plates are warmer than
+      // others — a replaced plate, a different alloy, rust coming through paint.
+      const float warm = hf_cv_range(&p->cv, -1.0f, 1.0f);
+      col[0] += 0.045f * warm;
+      col[1] += 0.018f * warm;
+      col[2] -= 0.035f * warm;
+      // One panel in eight is a plate off another ship: much darker, and the
+      // strongest tone break on the deck.
+      if (hf_cv_rand(&p->cv) < 0.125f) shade3(col, hf_cv_range(&p->cv, 0.58f, 0.76f), col);
+      if (col[0] < 0.02f) col[0] = 0.02f;
+      if (col[1] < 0.02f) col[1] = 0.02f;
+      if (col[2] < 0.02f) col[2] = 0.02f;
       hf_mat m = mat(p, col, hf_cv_range(&p->cv, heavy ? 0.7f : 0.35f, heavy ? 1.1f : 0.7f),
                      hf_cv_range(&p->cv, 0.45f, 0.8f), hf_cv_range(&p->cv, 0.18f, 0.42f), 0.0f, 0.30f);
       // The plate stops short of its lane on both sides: what shows through is
@@ -258,6 +272,35 @@ static void paint_plating(hp *p) {
       at(p, r, f, &x0, &y0);
       at(p, r + 1.0f, f, &x1, &y1);
       hf_cv_capsule(&p->cv, x0, y0, x1, y1, 0.26f * p->px, &seam);
+    }
+  }
+
+  // Repair patches: plates welded over the seams, which is where a hull that has
+  // been in a fight stops looking new. Each one stands slightly above the deck it
+  // covers, so its edges cast, and it carries a weld bead along one side.
+  {
+    const int n = 2 + (int)(hf_cv_rand(&p->cv) * 4.0f);
+    for (int i = 0; i < n; i++) {
+      const float r0 = hf_cv_range(&p->cv, 0.8f, (float)gh - 3.0f);
+      const float span = hf_cv_range(&p->cv, 1.2f, 3.4f);
+      const float f0 = hf_cv_range(&p->cv, -0.80f, 0.45f);
+      const float wide = hf_cv_range(&p->cv, 0.16f, 0.42f);
+      float col[3];
+      shade3(p->col_plate2, hf_cv_range(&p->cv, 0.72f, 1.05f), col);
+      const float warm = hf_cv_range(&p->cv, -1.0f, 1.0f);
+      col[0] += 0.05f * warm;
+      col[2] -= 0.04f * warm;
+      hf_mat m = mat(p, col, hf_cv_range(&p->cv, 0.9f, 1.5f), 0.7f, 0.25f, 0.0f, 0.45f);
+      band(p, p->hwb, p->hwbt, r0, r0 + span, f0, f0 + wide, &m);
+      float x0, y0, x1, y1;
+      at(p, r0 + 0.08f, f0, &x0, &y0);
+      at(p, r0 + 0.08f, f0 + wide, &x1, &y1);
+      hf_mat bead = mat(p, p->col_bone, 1.6f, 0.5f, 0.45f, 0.0f, 0.5f);
+      hf_cv_capsule(&p->cv, x0, y0, x1, y1, 0.42f * p->px, &bead);
+      hf_mat under = mat(p, p->col_dark, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+      under.opacity = 0.55f;
+      under.lift = -0.4f * p->ss;
+      hf_cv_capsule(&p->cv, x0, y0 + 0.5f * p->px, x1, y1 + 0.5f * p->px, 0.22f * p->px, &under);
     }
   }
 
@@ -342,7 +385,7 @@ static void paint_module(hp *p, const hf_module *m) {
     // on every structure cell, and since most of a hull's interior is structure,
     // the ship came out as a lattice of X's.
     float col[3];
-    shade3(p->col_plate2, 0.88f, col);
+    shade3(p->col_plate2, 1.0f, col);
     hf_mat face = mat(p, col, 0.15f, 0.7f, 0.22f, 0.0f, 0.3f);
     hf_cv_box(c, cx, cy, hw * 0.92f, hh * 0.92f, 0.0f, &face);
     hf_mat rib = mat(p, p->col_bone, 0.5f, 0.4f, 0.3f, 0.0f, 0.2f);
@@ -498,6 +541,121 @@ static void paint_greebles(hp *p) {
       break;
     }
     }
+  }
+}
+
+// Deck furniture: the things a hull carries that are *placed* rather than
+// scattered — walkways with their rails, containers in rows, conduit runs with
+// brackets, mooring cleats.
+//
+// The greeble pass below sprinkles equipment, and sprinkling is what it looks
+// like: a hull covered in unrelated little boxes. What the reference art has is
+// order — a walkway that runs the length of the ship with rails on it, boxes
+// stacked along it two deep, pipes following the same line. Order is also what
+// survives being drawn at a third of its size in a fight: a row of five boxes
+// still reads as a row of five boxes when each one is a single pixel.
+static void paint_furniture(hp *p) {
+  hf_canvas *c = &p->cv;
+  const int gh = p->gh;
+  const float inboard = 0.80f;
+
+  // Walkways down both flanks, just inside the belt, with rails and posts.
+  for (int side = -1; side <= 1; side += 2) {
+    const float f = (float)side * (inboard - 0.085f);
+    hf_mat walk = mat(p, p->col_plate2, 0.5f, 0.6f, 0.22f, 0.0f, 0.35f);
+    hf_mat rail = mat(p, p->col_bone, 1.5f, 0.4f, 0.45f, 0.0f, 0.1f);
+    const float r0 = 1.2f, r1 = (float)gh - 1.2f;
+    for (float r = r0; r < r1; r += 1.0f) {
+      float x0, y0, x1, y1;
+      at(p, r, f, &x0, &y0);
+      at(p, r + 1.0f > r1 ? r1 : r + 1.0f, f, &x1, &y1);
+      hf_cv_capsule(c, x0, y0, x1, y1, 0.75f * p->px, &walk);
+      const float off = (float)side * 0.055f * hw_at(p, p->hw, p->hwt, r);
+      hf_cv_capsule(c, x0 + off, y0, x1 + off, y1, 0.22f * p->px, &rail);
+      if (((int)r & 1) == 0) hf_cv_capsule(c, x0, y0, x0 + off, y0, 0.20f * p->px, &rail);
+    }
+  }
+
+  // Container rows amidships: two deep, along the walkway, in the faction's own
+  // accent, so a fleet's cargo reads as that fleet's.
+  float col[3];
+  shade3(p->col_trim, 0.55f, col);
+  for (int side = -1; side <= 1; side += 2) {
+    const float c0 = (float)gh * 0.26f, c1 = (float)gh * 0.66f;
+    for (float r = c0; r < c1; r += 1.0f) {
+      if (hf_cv_rand(c) < 0.45f) continue;
+      for (int k = 0; k < 2; k++) {
+        const float f = (float)side * (inboard - 0.20f - 0.085f * (float)k);
+        float x, y;
+        at(p, r + 0.5f, f, &x, &y);
+        float cc[3];
+        shade3(col, 0.85f + 0.22f * hf_cv_range(c, 0.0f, 3.0f), cc);
+        hf_mat m = mat(p, cc, hf_cv_range(c, 1.4f, 2.1f), 0.55f, 0.3f, 0.0f, 0.3f);
+        hf_cv_box(c, x, y, 0.9f * p->px, 1.6f * p->px, 0.35f * p->px, &m);
+      }
+    }
+  }
+
+  // Conduit runs: three long pipes at seeded fractions, with brackets — the
+  // detail that says a hull was plumbed rather than decorated.
+  for (int k = 0; k < 3; k++) {
+    const float f = hf_cv_range(c, -0.70f, 0.70f);
+    const float r0 = hf_cv_range(c, 0.6f, 2.0f);
+    const float r1 = (float)gh - hf_cv_range(c, 0.6f, 2.5f);
+    if (r1 - r0 < 3.0f) continue;
+    hf_mat pipe = mat(p, p->col_plate2, 1.7f, 0.5f, 0.5f, 0.0f, 0.15f);
+    float px0, py0, px1, py1;
+    at(p, r0, f, &px0, &py0);
+    at(p, r1, f, &px1, &py1);
+    hf_cv_capsule(c, px0, py0, px1, py1, 0.42f * p->px, &pipe);
+    hf_mat bracket = mat(p, p->col_bone, 1.9f, 0.35f, 0.4f, 0.0f, 0.1f);
+    for (float r = r0 + 1.0f; r < r1; r += 2.0f) {
+      float x, y;
+      at(p, r, f, &x, &y);
+      hf_cv_box(c, x, y, 0.85f * p->px, 0.28f * p->px, 0.0f, &bracket);
+    }
+  }
+
+  // Cleats along the belt: a row of dots, the cheapest detail on the ship and
+  // one of the few that survives a small draw.
+  hf_mat cleat = mat(p, p->col_bone, 1.9f, 0.35f, 0.5f, 0.0f, 0.15f);
+  for (float r = 1.5f; r < (float)gh - 1.0f; r += 1.0f) {
+    for (int side = -1; side <= 1; side += 2) {
+      float x, y;
+      at(p, r, (float)side * (inboard - 0.03f), &x, &y);
+      hf_cv_box(c, x, y, 0.5f * p->px, 0.5f * p->px, 0.15f * p->px, &cleat);
+    }
+  }
+}
+
+// The ship's own colours: a stripe down each flank and a chevron at the bow, in
+// the faction's accent.
+//
+// This is the pass that has to work when the hull is sixty pixels long. Panels,
+// rivets and greebles are what make a ship look built when it is close; at
+// fighting distance what a player recognises is where a ship's colours are and
+// which way its nose points. So the marking is large, flat and nearly unshaded,
+// and it goes on before the weathering, so it reads as paint on metal that has
+// been used rather than ink on a diagram.
+static void paint_insignia(hp *p) {
+  const int gh = p->gh;
+  const float inboard = 0.80f;
+  float col[3];
+  shade3(p->col_trim, 1.08f, col);
+  for (int side = -1; side <= 1; side += 2) {
+    hf_mat m = mat(p, col, 0.6f, 0.5f, 0.25f, 0.03f, 0.2f);
+    m.opacity = 0.92f;
+    band(p, p->hwb, p->hwbt, (float)gh * 0.30f, (float)gh * 0.62f, (float)side * (inboard - 0.30f),
+         (float)side * (inboard - 0.20f), &m);
+  }
+  // A chevron across the bow, pointing the way the ship does.
+  hf_mat m = mat(p, col, 0.7f, 0.5f, 0.3f, 0.05f, 0.15f);
+  m.opacity = 0.88f;
+  for (int side = -1; side <= 1; side += 2) {
+    float x0, y0, x1, y1;
+    at(p, 1.1f, (float)side * 0.72f, &x0, &y0);
+    at(p, 2.6f, 0.0f, &x1, &y1);
+    hf_cv_capsule(&p->cv, x0, y0, x1, y1, 0.55f * p->px, &m);
   }
 }
 
@@ -899,15 +1057,15 @@ static void palette_for(hp *p) {
   // light has to have somewhere to go, and the seams have to have something
   // darker than both to show.
   shade3(tint, 0.44f, p->col_hull);
-  p->col_plate[0] = tint[0] * 0.88f + 0.10f;
-  p->col_plate[1] = tint[1] * 0.88f + 0.10f;
-  p->col_plate[2] = tint[2] * 0.86f + 0.11f;
+  p->col_plate[0] = tint[0] * 1.02f + 0.14f;
+  p->col_plate[1] = tint[1] * 1.02f + 0.14f;
+  p->col_plate[2] = tint[2] * 1.00f + 0.15f;
   // Second-tier panels are cooler than the first: two greys a player reads as
   // two materials, where two tints of the same brown read as one.
-  p->col_plate2[0] = tint[0] * 0.58f + 0.035f;
-  p->col_plate2[1] = tint[1] * 0.58f + 0.045f;
-  p->col_plate2[2] = tint[2] * 0.60f + 0.070f;
-  shade3(tint, 0.20f, p->col_dark);
+  p->col_plate2[0] = tint[0] * 0.72f + 0.05f;
+  p->col_plate2[1] = tint[1] * 0.72f + 0.06f;
+  p->col_plate2[2] = tint[2] * 0.76f + 0.09f;
+  shade3(tint, 0.13f, p->col_dark);
   p->col_dark[0] = p->col_dark[0] * 0.85f + 0.012f;
   p->col_dark[1] = p->col_dark[1] * 0.85f + 0.014f;
   p->col_dark[2] = p->col_dark[2] * 0.85f + 0.020f;
@@ -1119,6 +1277,8 @@ bool hf_hull_paint(hf_ship_design *d, SDL_Renderer *ren) {
   HF_PASS('a', paint_archetype(&p));
   if (d->mark != HF_MARK_NONE) HF_PASS('k', paint_mark(&p));
   if (!p.flesh) HF_PASS('g', paint_greebles(&p));
+  if (!p.flesh) HF_PASS('u', paint_furniture(&p));
+  HF_PASS('i', paint_insignia(&p));
   HF_PASS('w', paint_wear(&p));
   HF_PASS('l', paint_lights(&p));
 #undef HF_PASS

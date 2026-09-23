@@ -51,7 +51,7 @@ uniform vec3 u_ambient : source_color = vec3(1.0, 1.0, 1.0);
 // from and the glint on a bevel. Ambient down, sun up: at the old 0.62/0.52 the
 // two sides of an edge were within a fifth of each other and a hull under a
 // moving light looked like polished chrome.
-uniform float u_ambient_energy : hint_range(0.0, 2.0) = 0.34;
+uniform float u_ambient_energy : hint_range(0.0, 2.0) = 0.40;
 
 // The colour the hull reflects when it is edge-on. This is the "reflection": a
 // cheap environment term, sampled by the reflected view vector, that makes
