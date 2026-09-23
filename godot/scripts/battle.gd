@@ -1756,13 +1756,18 @@ func sample_input() -> void:
 		thrust.y -= 1.0
 	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
 		thrust.y += 1.0
-	# A/D turn the hull and Q/E slide it sideways. WASD used to be a strafe pad
-	# with the nose following the pointer, which meant a ship could only be pointed
-	# at the cursor — and a broadside cruiser, whose guns are on its flanks, could
-	# not be fought at all.
+	# A/D slide the hull sideways, which is what they have always done here and
+	# what every ship but one expects. The same keys also send the turn axis, and
+	# the simulation listens to it **only** for a ship built around barbettes: a
+	# broadside fights where it is pointed, so for that one hull A/D turn it and
+	# the pointer is a gun aim. Everyone else keeps the twin-stick handling —
+	# strafe on A/D, nose follows the pointer — and Q/E strafe as a second pair
+	# of keys, because a hull that turns with A/D has nowhere else to slide.
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		thrust.x -= 1.0
 		turn -= 1.0
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		thrust.x += 1.0
 		turn += 1.0
 	if Input.is_key_pressed(KEY_Q):
 		thrust.x -= 1.0

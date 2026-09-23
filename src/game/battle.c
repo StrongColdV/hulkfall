@@ -2015,7 +2015,7 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   // where it is pointed and the cursor is a gun aim, not a course.
   const bool broadside = hf_fit_is_broadside(b->weapons, b->n_weapons);
   float want = p->rot;
-  if (b->in_turn > 0.01f || b->in_turn < -0.01f) {
+  if (broadside && (b->in_turn > 0.01f || b->in_turn < -0.01f)) {
     const float rate = HF_PLAYER_TURN * hf_ship_manoeuvre(p) * dt;
     want = p->rot + (b->in_turn > 0.0f ? rate : -rate);
   } else if (b->aim_valid && !broadside) {
