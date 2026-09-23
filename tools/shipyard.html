@@ -73,11 +73,12 @@
   <button id="zoomOut">−</button><span id="zoomVal" class="hint">100%</span><button id="zoomIn">+</button>
   <button id="zoomFit">вписать</button>
   <label class="hint"><input id="grid" type="checkbox"> сетка 16</label>
-  <label class="hint"><input id="snap" type="checkbox" checked> прилипать</label>
+  <label class="hint"><input id="snap" type="checkbox"> прилипать к 16 (для линий и фигур)</label>
   <label class="hint"><input id="mirror" type="checkbox" checked> зеркало</label>
   <label class="hint"><input id="showHull" type="checkbox" checked> корпус</label>
   <label class="hint"><input id="showMask" type="checkbox" checked> секции</label>
   <label class="hint"><input id="showCells" type="checkbox"> нарезка</label>
+  <span class="hint">курсор <b id="cursorPos">—</b></span>
 </div>
 
 <div id="main">
@@ -195,7 +196,7 @@ const maskCv = document.createElement("canvas");
 const maskCtx = maskCv.getContext("2d", { willReadFrequently: true });
 
 const state = {
-  tool: "brush", kind: "armor", brush: 11, filled: true, mirror: true, grid: false, snap: true,
+  tool: "brush", kind: "armor", brush: 11, filled: true, mirror: true, grid: true, snap: false,
   zoom: 1, hull: null, hullAlpha: null, marks: [], undo: [], redo: [], drag: null, cursor: null,
 };
 
@@ -257,7 +258,7 @@ function dab(c, x, y, r, erase, colour) {
 // which is what "the painting is crooked" was.
 function strokeTo(x0, y0, x1, y1, erase) {
   const dx = x1 - x0, dy = y1 - y0;
-  const step = Math.max(1, state.brush * 0.35);
+  const step = Math.max(0.75, state.brush * 0.2);
   const n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / step));
   for (let i = 0; i <= n; i++) {
     dab(maskCtx, x0 + dx * i / n, y0 + dy * i / n, state.brush / 2, erase, BY_KEY[state.kind][1]);
@@ -397,7 +398,13 @@ function pos(e) {
   const r = cv.getBoundingClientRect();
   let x = (e.clientX - r.left) * cv.width / r.width;
   let y = (e.clientY - r.top) * cv.height / r.height;
-  if (state.snap && state.tool !== "engine" && state.tool !== "gun") {
+  // Snapping is for the tools that draw straight edges — a line, a rectangle, an
+  // ellipse — and for nothing else. Applied to the brush it turned every
+  // freehand stroke into a sixteen-pixel staircase, which is what "it still
+  // draws crookedly" was; applied to the fill it samples a different pixel than
+  // the one that was clicked.
+  const straight = state.tool === "line" || state.tool === "rect" || state.tool === "ellipse";
+  if (state.snap && straight) {
     x = Math.round(x / 16) * 16;
     y = Math.round(y / 16) * 16;
   }
@@ -443,6 +450,7 @@ cv.addEventListener("pointerdown", e => {
 cv.addEventListener("pointermove", e => {
   const p = pos(e);
   state.cursor = p;
+  showCursor(p);
   if (panStart) {
     stage.scrollLeft = panStart.sl - (e.clientX - panStart.x);
     stage.scrollTop = panStart.st - (e.clientY - panStart.y);
@@ -521,6 +529,7 @@ document.getElementById("brush").oninput = e => {
 document.getElementById("filled").onchange = e => { state.filled = e.target.checked; };
 document.getElementById("mirror").onchange = e => { state.mirror = e.target.checked; draw(); };
 document.getElementById("grid").onchange = e => { state.grid = e.target.checked; draw(); };
+document.getElementById("grid").checked = state.grid;
 document.getElementById("snap").onchange = e => { state.snap = e.target.checked; };
 document.getElementById("showHull").onchange = draw;
 document.getElementById("showMask").onchange = draw;
@@ -625,6 +634,10 @@ function download(name, blob) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function note(text) { document.getElementById("note").textContent = text; }
+function showCursor(p) {
+  const el = document.getElementById("cursorPos");
+  if (el) el.textContent = p ? (p.x + "," + p.y) : "—";
+}
 function shipName() {
   return (document.getElementById("fName").value || "NEW_HULL").trim().replace(/\s+/g, "_").toUpperCase();
 }
