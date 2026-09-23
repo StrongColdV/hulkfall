@@ -31,7 +31,7 @@
 // Sprite resolution per grid cell, and the border left around the hull for the
 // contour and the nozzles. Public because anything that cuts a piece out of a
 // baked hull has to map its pixels back to the modules that own them.
-#define HF_PX_PER_CELL 8
+#define HF_PX_PER_CELL 16
 #define HF_SPRITE_MARGIN 10
 
 // Thickness of the dark contour traced around a hull's outer silhouette, in

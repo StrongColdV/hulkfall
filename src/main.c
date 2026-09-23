@@ -2175,6 +2175,51 @@ static void test_craft_durability(hf_gfx *g) {
 // chunk and look at where the kept pixels begin. On module membership alone that
 // edge is constant for a whole module row; with the tear it moves, and the
 // number of distinct edges is what says so.
+// How finely a hull is drawn.
+//
+// Item 2: "the ships are too pixelated". A sprite is baked at HF_PX_PER_CELL
+// pixels per module cell and the grid is what the hull's class says it is, so
+// the resolution of every ship in the game is that one constant times a grid
+// that is already decided. It was eight, which put a frigate's hull in about a
+// hundred and thirty pixels across and left the artwork visibly stepping at
+// anything past 1:1 on screen. A floor on the widest and tallest hull is the
+// cheapest guard there is against it being halved again quietly.
+static void test_hull_resolution(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
+    check(false, "art: a battle starts for the resolution check");
+    return;
+  }
+  int widest = 0, tallest = 0;
+  // And the number that actually decides how pixelated a hull looks: pixels of
+  // artwork per world unit. A ship drawn at zoom 1 covers about one screen pixel
+  // per world unit, so a sprite below 1.0 is being enlarged and one above it is
+  // being sampled down. The drawn hulls bring their own resolution from their
+  // artwork and are not this constant's to change, so they are excluded — and
+  // that is why the widest sprite is not the measurement.
+  float finest = 0.0f;
+  const char *finest_who = "?";
+  for (int i = 0; i < b.n_designs; i++) {
+    const hf_ship_design *d = &b.designs[i];
+    if (!d->sprite) continue;
+    if (d->sprite->w > widest) widest = d->sprite->w;
+    if (d->sprite->h > tallest) tallest = d->sprite->h;
+    const bool generated = fabsf(d->world_per_px * (float)HF_PX_PER_CELL - d->cell) < 0.01f;
+    if (!generated || d->world_per_px <= 0.0f) continue;
+    const float ppu = 1.0f / d->world_per_px;
+    if (ppu > finest) {
+      finest = ppu;
+      finest_who = d->name ? d->name : "?";
+    }
+  }
+  check(widest >= 260, "art: the widest hull sprite is at least 260 pixels across");
+  check(tallest >= 320, "art: and the tallest at least 320");
+  check(finest >= 2.0f, "art: a generated hull is drawn at two pixels per world unit or finer");
+  printf("      (widest hull sprite %d px, tallest %d px, %d px per module cell; finest %.2f px per world unit, %s)\n",
+         widest, tallest, HF_PX_PER_CELL, (double)finest, finest_who);
+  hf_battle_free(&b, g->ren);
+}
+
 static void test_torn_sections(hf_gfx *g) {
   hf_battle b;
   if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
@@ -4787,6 +4832,7 @@ static int run_selftest(void) {
   test_flak_aa(&g);
   test_craft_durability(&g);
   test_torn_sections(&g);
+  test_hull_resolution(&g);
   test_wave_plan();
   test_boss(&g);
   test_elites(&g);
