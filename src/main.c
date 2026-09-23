@@ -4146,6 +4146,25 @@ static void test_yard_seed(hf_gfx *g) {
   hf_hull_art_free(&src);
 }
 
+// The broadside arc.
+//
+// A barbette on the beam is the whole reason this cruiser exists, and the arc it
+// covers is not a forward turret's arc: it takes what is abeam and refuses what
+// is straight ahead, because a gun on the beam firing down the ship's own length
+// is firing into its own hull. Stated once, and asked of both kinds of mount.
+static void test_broadside_arc(void) {
+  const float PI = 3.14159265f;
+  check(hf_mount_in_arc(HF_MOUNT_TURRET, 0.0f, 1.0f) && !hf_mount_in_arc(HF_MOUNT_TURRET, PI * 0.5f, 1.0f),
+        "broadside: a forward turret does not shoot at its own beam");
+  check(hf_mount_in_arc(HF_MOUNT_BROADSIDE, PI * 0.5f, 0.6f) && hf_mount_in_arc(HF_MOUNT_BROADSIDE, -PI * 0.5f, 0.6f),
+        "broadside: a barbette covers both beams");
+  check(!hf_mount_in_arc(HF_MOUNT_BROADSIDE, 0.0f, 0.6f) && !hf_mount_in_arc(HF_MOUNT_BROADSIDE, PI, 0.6f),
+        "broadside: and cannot shoot down its own length, fore or aft");
+  check(hf_mount_in_arc(HF_MOUNT_BROADSIDE, PI * 0.5f - 0.6f, 0.6f),
+        "broadside: the edge of the sector is included");
+  check(!hf_mount_in_arc(HF_MOUNT_BROADSIDE, 0.0f, 0.0f), "broadside: an arc of nothing covers nothing");
+}
+
 // The player flying a drawing.
 //
 // The last step of the shipyard: a hull the author drew is chosen in the hangar
@@ -6715,6 +6734,7 @@ static int run_selftest(void) {
   test_yard_hull(&g);
   test_yard_seed(&g);
   test_yard_player(&g);
+  test_broadside_arc();
   test_orbits_circle(&g);
   test_system_degradation(&g);
   test_local_armor(&g);

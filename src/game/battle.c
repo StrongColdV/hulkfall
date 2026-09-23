@@ -2058,7 +2058,7 @@ static int choose_target(hf_battle *b, float dt) {
 // A turret is forgiving, not magic: it still has to be pointed roughly at the
 // fight, which is what stops a hull from firing backwards while running away
 // and makes the arc a stat worth reading on the card.
-static int nearest_enemy_in_arc(const hf_battle *b, float x, float y, float range, float arc) {
+static int nearest_enemy_in_arc(const hf_battle *b, float x, float y, float range, float arc, uint8_t mount) {
   hf_battle *m = (hf_battle *)b;
   const int n = hf_spatial_query(&b->hash, x, y, range, m->query_buf, m->query_cap);
 
@@ -2084,7 +2084,7 @@ static int nearest_enemy_in_arc(const hf_battle *b, float x, float y, float rang
     float off = atan2f(dy, dx) - nose;
     while (off > 3.14159265f) off -= 6.28318531f;
     while (off < -3.14159265f) off += 6.28318531f;
-    if (fabsf(off) > arc) continue;
+    if (!hf_mount_in_arc(mount, off, arc)) continue;
 
     best_d2 = d2;
     best = m->query_buf[i];
@@ -2227,7 +2227,7 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
         has_target = true;
       }
     } else {
-      const int in_arc = nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, def->arc);
+      const int in_arc = nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, def->arc, def->mount);
       if (in_arc >= 0) {
         const hf_ship *t = &b->enemies.items[in_arc].ship;
         has_target = true;
@@ -2281,7 +2281,8 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
         break;
       case HF_FIRE_CHAIN:
         // The chain starts at the body the gun is actually pointed at.
-        resolve_chain(b, ren, w, nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, def->arc), tx, ty);
+        resolve_chain(b, ren, w,
+                      nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, def->arc, def->mount), tx, ty);
         break;
       case HF_FIRE_DRONE:
         ensure_drones(b, w);

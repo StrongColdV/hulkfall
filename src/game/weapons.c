@@ -52,7 +52,7 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // than one bigger round, so both can bite and a miss costs half the volley.
     [HF_WPN_TWIN_HEAVY] = {"TWIN HEAVY", "TWIN", 0.55f, 10.0f, 640.0f, 0.90f, 0.030f, 2, HF_SPREAD_RIPPLE, 0.0f, 0.0f, 0,
                            0.0f, 3.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_PLAIN, 720.0f, {255, 214, 150}, HF_FIRE_NORMAL,
-                           0.0f, false, HF_MOUNT_TURRET, 1.60f, HF_RARITY_UNCOMMON, HF_PAS_TARGETING, HF_WPN_EV_BROADSIDE, 0.0f},
+                           0.0f, false, HF_MOUNT_BROADSIDE, 1.60f, HF_RARITY_UNCOMMON, HF_PAS_TARGETING, HF_WPN_EV_BROADSIDE, 0.0f},
     // Rotary artillery: two seconds of spin before it is doing what it is for,
     // and the rounds are artillery rather than bullets — slower, heavier, and
     // they carry a small blast.
@@ -306,6 +306,18 @@ const hf_wmod_def HF_WMODS[HF_WMOD_COUNT] = {
   {"SHRAPNEL", "throws fragments into the hull beside", {220, 205, 140}},
   {"ELECTRIC", "arcs into the next module along", {120, 215, 235}},
 };
+
+bool hf_mount_in_arc(uint8_t mount, float off, float arc) {
+  if (arc <= 0.0f) return false;
+  if (mount == HF_MOUNT_BROADSIDE) {
+    // Within `arc` of either beam. The first version of this took "anything
+    // abeam" to mean "anything but straight ahead", which made a barbette able
+    // to shoot out of its own stern as well — a sector that covers three
+    // quarters of the compass is not a broadside, it is a turret with an excuse.
+    return fabsf(fabsf(off) - 1.57079633f) <= arc;
+  }
+  return fabsf(off) <= arc;
+}
 
 uint16_t hf_weapon_all_mods(const hf_weapon *w) {
   if (!w) return 0;

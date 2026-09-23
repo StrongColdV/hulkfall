@@ -107,6 +107,10 @@ typedef enum {
   HF_MOUNT_FIXED = 0,
   HF_MOUNT_TURRET,
   HF_MOUNT_OMNI,
+  // A barbette on the beam, which is what a broadside cruiser is built around:
+  // the ship does not have to point at what it is shooting, and the arc is
+  // measured from the beam instead of from the nose.
+  HF_MOUNT_BROADSIDE,
   HF_MOUNT_COUNT,
 } hf_mount;
 
@@ -313,6 +317,12 @@ bool hf_weapon_add_mod(hf_weapon *w, uint8_t mod);
 // reads this to say which of the guns already carry the mod being fitted —
 // which is the whole question when the player is choosing between two of them.
 uint16_t hf_weapon_all_mods(const hf_weapon *w);
+
+// Whether a target `off` radians off the hull's nose is inside the arc of a
+// mount. A forward mount takes |off| <= arc; a broadside mount takes what is
+// within `arc` of either beam, and nothing fore or aft — a turret on the beam
+// firing down the ship's own length is firing into its own hull.
+bool hf_mount_in_arc(uint8_t mount, float off, float arc);
 // The bits a round from this gun should carry, for the collision layer.
 uint8_t hf_weapon_mod_mask(const hf_weapon *w);
 
