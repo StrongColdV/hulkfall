@@ -12,6 +12,10 @@
 
 #include <SDL3/SDL.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #define HF_SND_VOICES 32
 
 // One description of a sound. Everything is a sine sweeping between two
@@ -341,11 +345,25 @@ static bool find_asset_dir(char out[HF_ASSET_PATH_MAX]) {
     return dir_has_recordings(out);
   }
 
+  // Where the binary lives, per platform. /proc/self/exe is a Linux answer and
+  // the only one this ever had, which is why a Windows build did not get past
+  // this function: the game's own path is what the sounds are found from.
   char exe[3800]; // leaves room for the suffix inside HF_ASSET_PATH_MAX
-  const ssize_t got = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  ssize_t got = -1;
+#ifdef _WIN32
+  if (GetModuleFileNameA(NULL, exe, (DWORD)(sizeof exe - 1)) > 0) {
+    got = (ssize_t)strlen(exe);
+  }
+#else
+  got = readlink("/proc/self/exe", exe, sizeof exe - 1);
+#endif
   if (got > 0) {
     exe[got] = '\0';
+#ifdef _WIN32
+    char *slash = strrchr(exe, '\\');
+#else
     char *slash = strrchr(exe, '/');
+#endif
     if (slash) {
       *slash = '\0';
       // Beside the binary, one level up, and two: the build tree keeps the

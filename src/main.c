@@ -10,6 +10,15 @@
 // either breaks, every other result in this repo becomes unfalsifiable.
 #include <SDL3/SDL.h>
 
+#ifdef _WIN32
+// `setenv` does not exist on Windows and the self-test setup uses it in a
+// handful of places. Mapping the name to SDL's own wrapper keeps one spelling
+// across platforms instead of a platform check at every call site — and the
+// Windows build is the reason this is here at all: it stopped on four calls to
+// an undeclared function, in code that has nothing to do with the game.
+#define setenv(name, value, overwrite) SDL_setenv_unsafe((name), (value), (overwrite))
+#endif
+
 #include <math.h>
 
 #include <stddef.h>
