@@ -652,6 +652,12 @@ int hf_bridge_player_mounts(hf_bridge *br, float *out, int cap);
 // game shows.
 bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id);
 
+// Development only: shoots the bridge off the nearest live enemy with the
+// damage path the game itself uses, so the destruction — the fuse, the shedding,
+// the break-up — runs for real instead of being staged. A person testing the
+// damage model should not have to grind a capital down to see it come apart.
+bool hf_bridge_debug_break(hf_bridge *br);
+
 // Turns the run's own card and chest resolution off, so a window can answer
 // them. Idempotent.
 void hf_bridge_set_interactive(hf_bridge *br, bool on);

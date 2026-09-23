@@ -1246,6 +1246,13 @@ func _process(delta: float) -> void:
 # the carrier to spend what it earned. Without this the only way out of a
 # finished run is to close the game.
 func _unhandled_input(event: InputEvent) -> void:
+	# Development: K shoots the bridge off the nearest enemy with the real damage
+	# path, so the destruction can be looked at on demand. It is how the fuse, the
+	# shedding and the break-up get photographed at all.
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_K and running and sim:
+		if sim.debug_break():
+			get_viewport().set_input_as_handled()
+		return
 	if hangar == null or hangar.is_open():
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:

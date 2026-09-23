@@ -861,6 +861,39 @@ bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id) {
   return true;
 }
 
+bool hf_bridge_debug_break(hf_bridge *br) {
+  if (!br->running) return false;
+  hf_battle *b = &br->battle;
+  int best = -1;
+  float best_d2 = 1e18f;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &b->enemies.items[i];
+    if (!e->alive || e->ship.destroyed || !e->ship.design) continue;
+    const float dx = e->ship.x - b->player.x, dy = e->ship.y - b->player.y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      best = i;
+    }
+  }
+  if (best < 0) return false;
+  hf_enemy *e = &b->enemies.items[best];
+  const hf_ship_design *d = e->ship.design;
+  int hit = 0;
+  for (int i = 0; i < d->n_mods && !e->ship.destroyed && e->ship.fuse <= 0.0f; i++) {
+    if (d->mods[i].kind != HF_CELL_BRIDGE || !e->ship.alive[i]) continue;
+    const hf_module *m = &d->mods[i];
+    for (int t = 0; t < 200 && e->ship.alive[i]; t++) {
+      hf_rng rng;
+      hf_rng_seed(&rng, 3, 0x21);
+      hf_ship_damage(&e->ship, br->gfx.ren, e->ship.x + m->wx, e->ship.y + m->wy, 400.0f, 0.0f, 1.0f, &rng,
+                     HF_PEN_HEAVY);
+    }
+    hit++;
+  }
+  return hit > 0;
+}
+
 void hf_bridge_set_interactive(hf_bridge *br, bool on) {
   if (!br->running) return;
   br->battle.interactive = on;
