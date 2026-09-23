@@ -327,8 +327,9 @@ func _name_for(i: int) -> String:
 # is an occupied one, which is replaced. Both are said in words on the card, not
 # left to be discovered.
 
-const FIT_HEADER := 9
-const FIT_STRIDE := 9
+const L := preload("res://scripts/hf_layout.gd")
+const FIT_HEADER := L.HF_UI_FIT_HEADER
+const FIT_STRIDE := L.HF_UI_FIT_STRIDE
 # The card kind that says the picker is asking about an elemental mod rather than
 # a weapon (hf_card_kind: 0 new weapon, 1 weapon up, 2 passive, 3 elemental mod).
 const CARD_WEAPON_MOD := 3

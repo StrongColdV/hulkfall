@@ -327,5 +327,9 @@ const HF_DEBRIS_INT_STRIDE := 1
 # HF_LOOT
 const HF_LOOT_INT_STRIDE := 2
 
+# HF_UI_FIT
+const HF_UI_FIT_HEADER := 9
+const HF_UI_FIT_STRIDE := 9
+
 # derived
 const HF_TICK_DT := 1.0 / HF_TICK_HZ

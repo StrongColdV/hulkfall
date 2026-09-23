@@ -70,6 +70,10 @@ WANTED_PREFIXES = (
     "HF_SHOTFX_",
     "HF_DEBRIS_",
     "HF_LOOT_",
+    # The mount picker's record. Its stride grew by one field when a gun's mods
+    # had to reach the screen, and the script side was carrying its own copy of
+    # both numbers — the same arrangement that once misread a projectile.
+    "HF_UI_FIT_",
 )
 
 # HF_TICK_HZ is layout (the fixed simulation step) but HF_TICK_DT is written in
