@@ -601,7 +601,8 @@ func _ready() -> void:
 	running = true
 	# Interactive when someone is actually playing, or when a screenshot asked to
 	# be held on a modal screen. Never otherwise.
-	screens.bind(self, shot_path == "" or hold != "")
+	screens.bind(self, run_interactive())
+	_assert_run_modes()
 	hangar.bind(self)
 	# A screenshot run has no one to hear it, and building the bank would cost
 	# seconds per capture for nothing.
@@ -1188,10 +1189,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	if _key_debug:
-		var on_card := sim.card_state(_probe_i) > 0 and _probe_i[0] != 0
-		var on_chest := sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0
-		var on_fit := sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0
-		print("hulkfall: key %d card=%s chest=%s fit=%s focused=%s" % [event.keycode, on_card, on_chest, on_fit,
+		# The raw return value and the buffer contents, not just the boolean: a
+		# zero from the bridge and a zero *inside* the record mean different
+		# things — the first is the bridge refusing to answer, the second is the
+		# simulation saying there is no decision to make.
+		var cs_ret := sim.card_state(_probe_i)
+		print("hulkfall: key %d card_state=%d choosing=%d cards=%d lvl=%d owed=%d focused=%s" % [event.keycode,
+				cs_ret, _probe_i[0], _probe_i[1], _probe_i[2], _probe_i[3],
 				DisplayServer.window_is_focused()])
 	if outcome_reached() and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
 		hangar.open()
@@ -1315,9 +1319,37 @@ func restart_run() -> void:
 	if not sim.start_meta(seed_value + run_index, bot, 1600):
 		push_error("hulkfall: run failed to start: %s" % sim.last_error())
 		return
+	# Every run, not just the first: a run without this answers its own cards.
+	sim.set_interactive(run_interactive())
+	_assert_run_modes()
 	running = true
 	_freeze = false
 	_shot_grace = 3
+
+# Whether this process is being played or driven.
+#
+# One answer, and the run that was started without it answered its own level-up
+# cards. `set_interactive` lives in screens.bind(), and bind() is called once —
+# on the run that starts from the menu. A run started after a death goes through
+# `sim.start_meta` and never touched it, so from the second run onward the
+# simulation resolved its own cards from its seeded stream: the three cards were
+# drawn for one frame, the sim picked one for the player, and the screen stayed
+# on top of a live battle answering no keys at all. That is the "the choice of
+# three is broken" report, three times over — and it only ever happened after a
+# death, which is why nothing I tested from a fresh start could see it.
+func run_interactive() -> bool:
+	return shot_path == "" or hold != ""
+
+# Says so, loudly, if a run that should be waiting for a player is not.
+#
+# The failure this catches is silent by construction: the simulation answers its
+# own cards, so nothing errors, nothing stops, and the only symptom is a card
+# screen that does not answer — which reads as a broken choice, not as a flag
+# that was never set. verify.sh treats any `ERROR: hulkfall:` in a render log as
+# a failure, so this cannot come back quietly.
+func _assert_run_modes() -> void:
+	if run_interactive() and not sim.interactive():
+		push_error("hulkfall: this run is not interactive — it will answer its own cards")
 
 func outcome_reached() -> bool:
 	return running and floats.size() > HulkfallBattle.H_OUTCOME and int(floats[HulkfallBattle.H_OUTCOME]) != 0

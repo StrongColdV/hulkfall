@@ -48,6 +48,8 @@ var caps := PackedInt32Array()
 var hover := -1
 # The same, for the mount under the pointer on the install screen.
 var hover_mount := -1
+# Whether a modal was up last frame, so the frame it closes on is redrawn empty.
+var _was_active := false
 var shown_names := {}
 var shown_weapons := {}
 var _t := 0.0
@@ -88,8 +90,15 @@ func _process(delta: float) -> void:
 	if not battle.frozen():
 		_t += delta
 	var active := fit_open() or card_open() or chest_open()
-	if active:
+	# The `or _was_active` is the important half. A screen that goes away without
+	# a redraw stays on the glass — this Control's last drawing is what is shown
+	# until something replaces it — so a card screen whose state vanished was a
+	# card screen that stayed up for ever, over a battle that had moved on. That
+	# is what the player saw; the redraw on the way out is what clears it.
+	if active or _was_active:
 		queue_redraw()
+	_was_active = active
+	if active:
 		# The pointer drives the hover, so the card under it is the card a click
 		# would take.
 		hover = card_open() and _card_at(get_local_mouse_position()) or -1
@@ -180,17 +189,6 @@ func _draw() -> void:
 	elif chest_open():
 		_draw_chest()
 
-	# A modal screen is up and the window does not have the keyboard. Everything
-	# on these screens is answered with a number key, so a player whose focus is
-	# in a browser on the other half of the screen sees three cards, presses 1,
-	# and nothing happens — which is indistinguishable from a broken choice, and
-	# was reported as one. One line, in the corner, saying what to do about it.
-	if not DisplayServer.window_is_focused():
-		var msg := "this window does not have the keyboard — click it, then press 1, 2 or 3"
-		var w := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
-		draw_rect(Rect2(size.x * 0.5 - w * 0.5 - 18.0, size.y - 62.0, w + 36.0, 34.0),
-				Color(0.30, 0.06, 0.05, 0.85), true)
-		_text_centred(size.x * 0.5, size.y - 38.0, msg, Color(1.0, 0.86, 0.72), 18)
 
 func _backdrop(a: float) -> void:
 	# Dimming the battle rather than hiding it: the player should still be able
@@ -289,6 +287,13 @@ func _name_for(i: int) -> String:
 		if shown_names.size() > 64:
 			shown_names.clear()
 	return shown_names[key]
+
+# A "window does not have the keyboard" hint was here for one commit, and it is
+# gone because it lied. HF_DBG_KEYS showed keys arriving with
+# `DisplayServer.window_is_focused()` returning false — the same key, in the same
+# handler, on the same frame — so on this compositor that call is not a fact
+# about whether the game is receiving input, and a warning that fires when the
+# keyboard is working is worse than no warning.
 
 # ── the mount picker ─────────────────────────────────────────────────────────
 #

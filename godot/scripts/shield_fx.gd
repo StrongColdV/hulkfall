@@ -386,15 +386,6 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 	# not the collapse (blue). The function stays for the state sheet, which
 	# still charts the ramp.
 	var broken := state == BROKEN or state == RISING
-	# How much of the field is there at all. A half-strength shield is a
-	# half-drawn field; a reforming one grows back from the bow inwards, which
-	# is `cover` climbing from nothing.
-	var cover := frac
-	if state == BROKEN:
-		cover = 0.0
-	elif state == RISING:
-		cover = clampf(frac * 1.2, 0.0, 1.0)
-
 	# The collapse owns the frame while it lasts, so the steady-state drawing is
 	# scaled back under it rather than fighting it.
 	var collapsing := brk > 0.0
@@ -596,23 +587,18 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 			if d.length_squared() < 0.0001:
 				continue
 			c.draw_line(pos + d * 0.94, pos + d, Color(0.58, 0.68, 0.82, 0.40 * flicker), 1.4, true)
-	elif state == RISING:
-		# Coming back: a rim that runs inward from the hull's own outline to the
-		# emitter, so the field reads as being rebuilt rather than as merely
-		# faint. This is now the *whole* of the tell — with the field body gone
-		# there is nothing else on screen saying a shield is returning — so it
-		# carries a soft wide pass under the bright one. Blue, like the flash and
-		# the arcs: the shield's colour is the shield's, and the hull's own
-		# silhouette is not lit red for it.
-		var inner := _scaled(pts, pos, 0.25 + 0.65 * cover)
-		c.draw_polyline(_closed(inner), Color(0.45, 0.80, 1.0, 0.10 + 0.16 * cover),
-				maxf(2.2, lw * 2.6), true)
-		c.draw_polyline(_closed(inner), Color(0.68, 0.93, 1.0, 0.30 + 0.42 * cover),
-				maxf(0.9, lw * (0.7 + 0.8 * cover)), true)
-		for k in 6:
-			var i := (k * n) / 6
-			var d := (pts[i] - pos)
-			if d.length_squared() < 0.0001:
-				continue
-			c.draw_line(pos + d * (0.25 + 0.65 * cover), pos + d * (0.72 + 0.24 * cover),
-					Color(0.62, 0.90, 1.0, 0.18 + 0.32 * cover), 1.0)
+	# ── coming back: not drawn either ──
+	#
+	# A reforming shield used to draw a rim running inward from the hull's outline
+	# to the emitter — and at low charge that rim sits at a third of the hull's
+	# radius, which is *a blue spot in the middle of the ship*. The user's report:
+	# "on enemies with no shield a blue spot stays". That is this. The rim was
+	# designed for the bubble: with a visible field around the hull, an in-running
+	# line reads as the field rebuilding; without one it reads as a marking on the
+	# plating, and it appears on every enemy whose emitter is regenerating, which
+	# in a long fight is most of them.
+	#
+	# So both remaining states draw nothing at all. What is left of a shield is
+	# what a player actually needs from it: a blue flash where a round lands, blue
+	# arcs when the emitter is failing, and a small dim light going out when it
+	# collapses. Its charge is on the HUD bar, where it has always been.

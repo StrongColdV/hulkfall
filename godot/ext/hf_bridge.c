@@ -852,6 +852,8 @@ void hf_bridge_set_interactive(hf_bridge *br, bool on) {
   br->battle.interactive = on;
 }
 
+bool hf_bridge_interactive(hf_bridge *br) { return br->running && br->battle.interactive; }
+
 static float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 
 bool hf_bridge_debug_shield(hf_bridge *br, const float *pose, int n) {

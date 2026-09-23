@@ -616,6 +616,13 @@ bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id);
 // them. Idempotent.
 void hf_bridge_set_interactive(hf_bridge *br, bool on);
 
+// Whether the run is waiting for a person. Read back rather than assumed: the
+// flag is set once per run and there are two ways a run can start, and the one
+// that missed it answered its own level-up cards for the player — the screen
+// still appeared, the simulation resolved it a frame later, and what was left
+// on the glass was a card screen that answered nothing.
+bool hf_bridge_interactive(hf_bridge *br);
+
 // ── posing a shield, for screenshots ─────────────────────────────────────────
 //
 // The four bubble states are transient properties of a live fight, and waiting
