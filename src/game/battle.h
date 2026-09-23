@@ -17,6 +17,15 @@
 #ifndef HF_BATTLE_H
 #define HF_BATTLE_H
 
+// Seconds for a level to climb from an opening skirmish to its full wave. The
+// ceiling itself is per phase in waves.c; this is only how fast it is reached.
+#define HF_WAVE_RAMP_SECONDS 95.0f
+// What a level's first contacts are worth, as a share of the phase's own power.
+// Shared with the tests, which stage their targets the way the game spawns them
+// rather than at a power no player meets in the first minute.
+#define HF_WAVE_OPENING_POWER 0.35f
+
+
 #include "engine/core.h"
 #include "engine/gfx.h"
 #include "engine/spatial.h"

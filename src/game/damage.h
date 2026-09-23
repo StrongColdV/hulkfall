@@ -194,6 +194,24 @@ typedef struct {
   float vx, vy, ang_vel;
 
   float shield, shield_max;
+  // Armour, per module. It used to be one pool for the whole ship, which meant
+  // a hit on the stern cost the same armour as a hit on the bow and "armour"
+  // was really a second health bar with a different name: it halved every hit
+  // until it was gone, wherever the hit landed.
+  //
+  // Now each module carries its own plating, in proportion to what it is made
+  // of — heavy plate has the most, a sensor mast almost none — and a hit spends
+  // the plating it actually landed on. So a flank stripped of armour is a flank
+  // that is open, shooting the bow is a decision, and the heavy-plate ricochet
+  // that was already computed per module finally agrees with a pool that is
+  // per module too.
+  //
+  // `armor` and `armor_max` stay as the totals, because the HUD, the upgrade
+  // path and the bridge all read them: `armor` is the sum over the modules that
+  // are still there and `armor_max` is the ship's budget, so a plate shot off
+  // is armour the ship does not get back.
+  float armor_mod[HF_MOD_MAX];
+  float armor_mod_max[HF_MOD_MAX];
   float armor, armor_max;
 
   // Shield behaviour. `shield_delay` is seconds until regeneration resumes,
@@ -273,6 +291,14 @@ typedef struct {
   bool destroyed;
 } hf_ship;
 
+// The share of a hit that intact plating stops — the same half it always was.
+// It was raised to 0.62 while local armour was being brought in, to answer a
+// bot that died in the first half-minute; that turned out to be a bug (the
+// player's armour budget was being set without redistributing it over the
+// modules, so the bar read full while the hull was bare) and with the bug fixed
+// the honest number is the original one.
+#define HF_ARMOR_MITIGATION 0.50f
+
 // How much of its manoeuvring authority a hull still has, 0..1.
 //
 // A hull with no RCS modules returns 1, which is every generated hull: they have
@@ -293,6 +319,12 @@ void hf_ship_kill_module_for_test(hf_ship *s, SDL_Renderer *ren, int idx);
 // Test seam: sets a module alight, so a fire can be measured without first
 // arranging the hit that would have started it.
 void hf_ship_ignite_for_test(hf_ship *s, int idx, float strength);
+
+// Armour, recomputed from the modules: the sum over the living, and the share
+// each module gets from the ship's budget. Called by the damage paths; exposed
+// because the tests measure it.
+void hf_ship_refresh_armor(hf_ship *s);
+void hf_ship_distribute_armor(hf_ship *s);
 
 // How much of the hull is on fire, 0..1. For the HUD and for the tests.
 float hf_ship_fire_fraction(const hf_ship *s);

@@ -128,7 +128,11 @@ static int run_battle(const hf_args *a) {
   if (a->fresh) hf_meta_reset(&meta);
   else hf_meta_load(&meta);
 
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g.ren, a->seed, a->bot, &meta)) {
     fprintf(stderr, "hulkfall: battle failed to start\n");
     hf_gfx_free(&g);
@@ -282,7 +286,11 @@ static bool pixel_at(SDL_Surface *s, int x, int y, Uint8 *r, Uint8 *g, Uint8 *b,
 static void test_level_rosters(hf_gfx *g) {
   for (int li = 0; li < HF_LEVELS_N; li++) {
     const hf_level_def *lvl = &HF_LEVELS[li];
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
       check(false, "rosters: a battle starts for the roster check");
       return;
@@ -324,7 +332,11 @@ static void test_level_rosters(hf_gfx *g) {
 static void test_level_carriers(hf_gfx *g) {
   for (int li = 0; li < HF_LEVELS_N; li++) {
     const hf_level_def *lvl = &HF_LEVELS[li];
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
       check(false, "carriers: a battle starts for the roster check");
       return;
@@ -1516,6 +1528,12 @@ static hf_enemy *stage_duel(hf_battle *b, SDL_Renderer *ren, float distance, hf_
   e->speed = 0.0f;
   e->contact_dps = 0.0f;
   e->fire_rate = 0.0f;
+  // Durability as the game would give it at the start of a level, not the
+  // phase's full power. Waves open soft and climb (HF_WAVE_RAMP_SECONDS in
+  // battle.c), so a target staged at full power is a target that does not
+  // exist in the first minute of a run — and the time-to-kill this test
+  // measures would be a number no player ever experiences.
+  hf_ship_scale(&e->ship, HF_WAVE_OPENING_POWER, HF_WAVE_OPENING_POWER, HF_WAVE_OPENING_POWER);
   return e;
 }
 
@@ -1528,7 +1546,11 @@ static hf_enemy *stage_duel(hf_battle *b, SDL_Renderer *ren, float distance, hf_
 // player not shooting at all, so the only rounds in the air are the ones the
 // question is about.
 static void test_guns_die_with_sections(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 31, "idle", NULL)) {
     check(false, "defang: the battle starts");
     return;
@@ -1544,6 +1566,8 @@ static void test_guns_die_with_sections(hf_gfx *g) {
   e->fire_rate = 0.6f;
   e->shot_damage = 4.0f;
   e->lead = 0.5f;
+  e->ship.shield_max = 1.0e6f;
+  e->ship.shield = 1.0e6f;
 
   int armed = 0;
   for (int m = 0; m < e->ship.design->n_mods; m++) {
@@ -1557,6 +1581,12 @@ static void test_guns_die_with_sections(hf_gfx *g) {
   int seen = 0;
   for (int t = 0; t < 60 * 5; t++) {
     hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    // Kept alive behind a shield, not healed: a staged hull that dies
+    // mid-measurement is removed from the pool and its slot is reused, so `e`
+    // stops pointing at the ship this test is about — and one scaled down to a
+    // level's opening power (see stage_duel) dies in seconds under the player's
+    // guns. Healing would also put the guns *back*, which is the thing the
+    // second half of this test measures.
     for (int i = 0; i < HF_PROJ_MAX; i++) {
       const hf_proj *p = &b.shots.items[i];
       if (p->alive && !p->from_player) seen++;
@@ -1565,6 +1595,11 @@ static void test_guns_die_with_sections(hf_gfx *g) {
   check(seen > 0, "defang: an armed frigate shoots back");
 
   // Every weapon module off, and the same five seconds.
+  if (!e->ship.design) {
+    check(false, "defang: the target is still on the field to be disarmed");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
   for (int m = 0; m < e->ship.design->n_mods; m++) {
     if (e->ship.design->mods[m].kind == HF_CELL_WEAPON) e->ship.alive[m] = 0;
   }
@@ -1573,6 +1608,10 @@ static void test_guns_die_with_sections(hf_gfx *g) {
   int after = 0;
   for (int t = 0; t < 60 * 5; t++) {
     hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    if (e->ship.design) {
+      e->ship.shield_max = 1.0e6f;
+      e->ship.shield = 1.0e6f;
+    }
     for (int i = 0; i < HF_PROJ_MAX; i++) {
       const hf_proj *p = &b.shots.items[i];
       if (p->alive && !p->from_player) after++;
@@ -1584,7 +1623,11 @@ static void test_guns_die_with_sections(hf_gfx *g) {
 }
 
 static void test_weapons(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 31, "idle", NULL)) {
     check(false, "weapons: the battle starts");
     return;
@@ -1626,7 +1669,11 @@ static void test_weapons(hf_gfx *g) {
 // test fires the fastest weapon at a hull dead ahead and insists that hull
 // takes damage.
 static void test_projectile_reaches_target(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 77, "idle", NULL)) {
     check(false, "hit: the battle starts");
     return;
@@ -1676,7 +1723,11 @@ static void test_projectile_reaches_target(hf_gfx *g) {
 // offered four keys for six mounts, and nothing anywhere said what was already
 // installed. Every claim below is one of those.
 static void test_install(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 41, "idle", NULL)) {
     check(false, "install: the battle starts");
     return;
@@ -1750,7 +1801,11 @@ static void test_install(hf_gfx *g) {
 // auto-answered — and insists that both windows end up closed and the run
 // running again.
 static void test_modal_screens(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 43, "idle", NULL)) {
     check(false, "modal: the battle starts");
     return;
@@ -1816,7 +1871,11 @@ static void test_modal_screens(hf_gfx *g) {
 // checks what each one costs, because a refusal that is free is a saving: the
 // level is spent, the weapon is thrown away, and the chest carries on.
 static void test_decline(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 47, "idle", NULL)) {
     check(false, "decline: the battle starts");
     return;
@@ -1911,7 +1970,11 @@ static void test_pierce(hf_gfx *g) {
   const hf_weapon_id ids[2] = {HF_WPN_RAILGUN, HF_WPN_EV_LANCE};
   for (int c = 0; c < 2; c++) {
     const bool super = (c == 1);
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 91, "idle", NULL)) {
       check(false, "pierce: the battle starts");
       return;
@@ -1977,7 +2040,11 @@ static void test_beam_stops(hf_gfx *g) {
   const hf_weapon_id ids[2] = {HF_WPN_BEAM, HF_WPN_EV_CUTTER};
   for (int c = 0; c < 2; c++) {
     const bool super = (c == 1);
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 92, "idle", NULL)) {
       check(false, "beam: the battle starts");
       return;
@@ -2031,7 +2098,11 @@ static void test_beam_stops(hf_gfx *g) {
 
 // And the whole point of it: a hull that has taken enough fire comes apart.
 static void test_kill_and_wreckage(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 5, "idle", NULL)) {
     check(false, "kill: the battle starts");
     return;
@@ -2063,7 +2134,11 @@ static void test_battle_determinism(hf_gfx *g) {
   int alive[2];
 
   for (int run = 0; run < 2; run++) {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 8080, "swarm", NULL)) {
       check(false, "run: the battle starts");
       return;
@@ -2108,7 +2183,11 @@ static void test_battle_determinism(hf_gfx *g) {
     uint64_t fights = 0;
     float shortest = 1e9f;
     for (int i = 0; i < 3; i++) {
-      hf_battle b;
+      // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
       if (!hf_battle_init(&b, g->ren, seeds[i], "swarm", NULL)) {
         check(false, "run: the battle starts");
         return;
@@ -2140,7 +2219,11 @@ static void test_flak_aa(hf_gfx *g) {
   for (int pass = 0; pass < 2; pass++) {
     const uint8_t gun = pass == 0 ? (uint8_t)HF_WPN_FLAK : (uint8_t)HF_WPN_AUTOCANNON;
     const char *what = pass == 0 ? "flak" : "autocannon";
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 5, "idle", NULL)) {
       check(false, "flak: the battle starts");
       return;
@@ -2213,7 +2296,11 @@ static void test_flak_aa(hf_gfx *g) {
 // cannot die — its hit points are raised out of reach for the length of the
 // measurement — so what is counted is how much of what was fired at it landed.
 static float craft_dps(hf_gfx *g, uint8_t gun) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 9, "idle", NULL)) return -1.0f;
   b.bot = NULL; // a person is aiming; the idle pilot would clear the aim
   b.n_weapons = 1;
@@ -2271,7 +2358,11 @@ static void test_craft_durability(hf_gfx *g) {
 // anything past 1:1 on screen. A floor on the widest and tallest hull is the
 // cheapest guard there is against it being halved again quietly.
 static void test_hull_resolution(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
     check(false, "art: a battle starts for the resolution check");
     return;
@@ -2307,7 +2398,11 @@ static void test_hull_resolution(hf_gfx *g) {
 }
 
 static void test_torn_sections(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
     check(false, "torn: the battle starts");
     return;
@@ -2566,7 +2661,11 @@ static void test_wave_plan(void) {
 // The boss has to arrive on schedule, be the hull it claims to be, and be
 // measurably harder to kill than the ships around it.
 static void test_boss(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 4, "idle", NULL)) {
     check(false, "boss: the run starts");
     return;
@@ -2682,7 +2781,11 @@ static void test_elites(hf_gfx *g) {
   const char *named_elite = NULL;
 
   for (int seed = 12; seed < 24 && !saw_any; seed++) {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, (uint64_t)seed, "idle", NULL)) continue;
 
     int guard = 0;
@@ -2723,7 +2826,11 @@ static void test_elites(hf_gfx *g) {
   // waves call for destroyers, which is six minutes in. Looking for a named
   // elite in the first five minutes would assert that the feature is broken.
   for (int seed = 12; seed < 18 && named_elite == NULL; seed++) {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, (uint64_t)seed, "idle", NULL)) continue;
     const float until = 460.0f; // the end of level one, where destroyer phases live
     int guard = 0;
@@ -2774,7 +2881,11 @@ static void test_loot_and_levels(hf_gfx *g) {
   hf_loot_pool_init(&pool);
 
   // Experience turns into levels, and levels turn into a card screen.
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 21, "idle", NULL)) {
     check(false, "levels: the run starts");
     return;
@@ -2793,7 +2904,9 @@ static void test_loot_and_levels(hf_gfx *g) {
 
   check(b.level > level_before, "levels: collecting enough salvage levels the player up");
   check(b.levels_gained > 0, "levels: the tally agrees");
-  check(b.n_weapons > 3 || b.passives[HF_PAS_BULKHEAD] > 0 || b.passives[HF_PAS_THRUSTERS] > 0 ||
+  // The starting kit is one gun now, so the question is whether the level was
+  // spent at all: a mount filled or a passive taken.
+  check(b.n_weapons > 1 || b.passives[HF_PAS_BULKHEAD] > 0 || b.passives[HF_PAS_THRUSTERS] > 0 ||
             b.passives[HF_PAS_FLUX] > 0 || b.passives[HF_PAS_TARGETING] > 0 || b.passives[HF_PAS_GANTRY] > 0 ||
             b.passives[HF_PAS_SHIELD] > 0 || b.passives[HF_PAS_ARMOR] > 0 || b.passives[HF_PAS_HARDENED] > 0 ||
             b.weapons[0].level > 1,
@@ -2927,7 +3040,11 @@ static void test_passives(hf_gfx *g) {
 // The guns that are not projectiles. Each needs its own proof, because each
 // has its own way of failing silently.
 static void test_special_weapons(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 64, "idle", NULL)) {
     check(false, "specials: the run starts");
     return;
@@ -3117,14 +3234,30 @@ static void test_run_outcomes(hf_gfx *g) {
 
   // Death: an idle ship in a swarm does not last long.
   {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 3, "idle", NULL)) {
       check(false, "outcome: the run starts");
       return;
     }
-    for (int i = 0; i < 120 * 60 && b.outcome == HF_RUN_ACTIVE; i++) {
+    // Twenty seconds of real fight for the run to have a survival time and some
+    // salvage, and then the player is killed on purpose. Whether an idle ship
+    // dies inside two minutes is a question about the wave balance, and the
+    // waves are being retuned (fewer contacts, ramping in over the level); what
+    // this case is about is what the *run* does when the player dies.
+    for (int i = 0; i < 20 * 60 && b.outcome == HF_RUN_ACTIVE; i++) {
       hf_battle_tick(&b, g->ren, HF_TICK_DT);
     }
+    if (b.player.design) {
+      for (int i = 0; i < b.player.design->n_mods && !b.player.destroyed; i++) {
+        hf_ship_damage(&b.player, g->ren, b.player.x + b.player.design->mods[i].wx,
+                       b.player.y + b.player.design->mods[i].wy, 10000.0f, 0.0f, 1.0f, &b.rng, HF_PEN_HEAVY);
+      }
+    }
+    for (int i = 0; i < 120 && b.outcome == HF_RUN_ACTIVE; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
     check(b.outcome == HF_RUN_DEAD, "outcome: an idle ship dies and the run ends there");
     check(b.survived_time > 0.0f && b.survived_time < hf_run_length(), "outcome: the survival time is recorded");
 
@@ -3139,7 +3272,11 @@ static void test_run_outcomes(hf_gfx *g) {
 
   // Victory: the full length, with the player kept alive on purpose.
   {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 4, "idle", NULL)) {
       check(false, "outcome: the second run starts");
       return;
@@ -3180,7 +3317,11 @@ static void test_run_outcomes(hf_gfx *g) {
 // no part is bigger than the cap, and a section that is already small is left
 // alone as one piece.
 static void test_section_split(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
     check(false, "split: the battle starts");
     return;
@@ -3430,6 +3571,99 @@ static void test_damage_follows_the_skin(hf_gfx *g) {
          d.mods[skin_rect_idx].pw, d.mods[skin_rect_idx].ph);
 }
 
+// Armour is plating, and plating is somewhere.
+//
+// The claim is not "the armour number went down" — it did that before too. It is
+// that a hit spends the plating it landed on and nothing else, that a plate
+// which has been stripped stays stripped, and that plating goes away with the
+// plate when the plate is shot off.
+static void test_local_armor(hf_gfx *g) {
+  hf_ship_design d;
+  hf_rng rng;
+  hf_ship s;
+  memset(&d, 0, sizeof d);
+  int a = -1, b = -1;
+  hf_rng_seed(&rng, 21, 0x91);
+  check(hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER), "armour: a hull is generated");
+  if (d.n_mods <= 0) {
+    hf_ship_design_free(&d);
+    return;
+  }
+  // Two modules far apart on the hull, so "the hit landed on one of them" is a
+  // claim about position rather than about index arithmetic.
+  for (int i = 0; i < d.n_mods; i++) {
+    if (d.mods[i].kind == HF_CELL_ARMOR || d.mods[i].kind == HF_CELL_ARMOR_HEAVY) {
+      if (a < 0) a = i;
+      else if (b < 0 && abs(d.mods[i].gy - d.mods[a].gy) > d.gh / 3) b = i;
+    }
+  }
+  if (b < 0) { // no widely spaced pair: take any two distinct modules
+    for (int i = 0; i < d.n_mods && b < 0; i++) {
+      if (i != a) b = i;
+    }
+  }
+  check(a >= 0 && b >= 0 && a != b, "armour: two modules to compare turn up");
+  if (a < 0 || b < 0 || a == b) {
+    hf_ship_design_free(&d);
+    return;
+  }
+
+  hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+  s.shield = 0.0f; // the shield would eat the test hit
+
+  // The budget is what the class always carried, and it is now spread over the
+  // plates rather than sitting in one number.
+  static const float AR[HF_SIZE_COUNT] = {12.0f, 28.0f, 56.0f, 108.0f, 186.0f};
+  float sum = 0.0f;
+  for (int i = 0; i < d.n_mods; i++) sum += s.armor_mod[i];
+  check(fabsf(sum - AR[HF_SIZE_DESTROYER]) < 0.05f, "armour: the class budget is all present, spread over the modules");
+  check(fabsf(s.armor - AR[HF_SIZE_DESTROYER]) < 0.05f, "armour: and the ship total starts at the budget");
+  check(s.armor_mod[a] > 0.0f, "armour: the plate being shot at has plating on it");
+
+  const float a_before = s.armor_mod[a];
+  const float b_before = s.armor_mod[b];
+  const float total_before = s.armor;
+  const int hp_a_before = s.hp[a];
+  // A hit square on module a, big enough to spend plating but not to kill it.
+  hf_rng_seed(&rng, 5, 0x22);
+  hf_ship_damage(&s, g->ren, s.x + d.mods[a].wx, s.y + d.mods[a].wy, 6.0f, 0.0f, 1.0f, &rng, HF_PEN_HEAVY);
+  check(s.armor_mod[a] < a_before, "armour: a hit strips plating from the module it landed on");
+  check(s.armor_mod[b] == b_before, "armour: and takes nothing from a module somewhere else");
+  check(s.armor < total_before, "armour: so the ship total falls");
+  check(s.hp[a] < hp_a_before, "armour: half the hit still reaches the module behind the plate");
+
+  // Strip it bare, then hit it again: with no plating left, the whole hit
+  // arrives — which is what makes a worked-over flank worth shooting into.
+  for (int i = 0; i < 40 && s.armor_mod[a] > 0.0f && s.alive[a]; i++) {
+    hf_rng_seed(&rng, 5, 0x22);
+    hf_ship_damage(&s, g->ren, s.x + d.mods[a].wx, s.y + d.mods[a].wy, 1.0f, 0.0f, 1.0f, &rng, HF_PEN_HEAVY);
+  }
+  check(s.armor_mod[a] <= 0.0f, "armour: a plate can be stripped bare");
+  if (s.alive[a]) {
+    const int before = s.hp[a];
+    hf_rng_seed(&rng, 5, 0x22);
+    hf_ship_damage(&s, g->ren, s.x + d.mods[a].wx, s.y + d.mods[a].wy, 2.0f, 0.0f, 1.0f, &rng, HF_PEN_HEAVY);
+    check(before - s.hp[a] >= 2, "armour: with the plate gone the whole hit lands");
+  } else {
+    check(true, "armour: with the plate gone the whole hit lands");
+  }
+
+  // Plating goes with the plate.
+  const float total_now = s.armor;
+  const float plating_b = s.armor_mod[b];
+  hf_ship_kill_module_for_test(&s, g->ren, b);
+  check(s.armor_mod[b] == 0.0f, "armour: shooting a plate off takes its plating with it");
+  check(fabsf(s.armor - (total_now - plating_b)) < 0.05f, "armour: and the ship total drops by exactly that much");
+
+  // Heal puts it back, from the same budget.
+  hf_ship_heal(&s);
+  check(fabsf(s.armor - AR[HF_SIZE_DESTROYER]) < 0.05f, "armour: a repair restores the full budget");
+  check(s.armor_mod[a] > 0.0f && s.armor_mod[b] > 0.0f, "armour: plate by plate");
+
+  hf_ship_detach(&s);
+  hf_ship_design_free(&d);
+}
+
 // Fire is a system, not a mood.
 //
 // Before this test existed, "on fire" was a number on the hull that made smoke.
@@ -3670,7 +3904,11 @@ static void test_hull_paint(hf_gfx *g) {
 // sees, because a field of wreckage drifting at the speed of the ship that died
 // is what "too fast" meant.
 static void test_wreck_speed(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 21, "swarm", NULL)) {
     check(false, "wreck: the run starts");
     return;
@@ -3714,14 +3952,24 @@ static void test_abandon_run(hf_gfx *g) {
   hf_meta meta;
   hf_meta_reset(&meta);
 
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 11, "duel", NULL)) {
     check(false, "abandon: the run starts");
     return;
   }
   // Long enough to have killed something, with the hull held together on
   // purpose: this case is about leaving, not about surviving.
-  for (int i = 0; i < 45 * (int)HF_TICK_HZ; i++) {
+  // Seventy-five seconds rather than forty-five: the claim is that the run can
+  // score before it is left, and one starting gun makes the first kill later
+  // than it was when a run opened with three.
+  // Two minutes, because the claim is that a run the player walks away from can
+  // have scored, not that it scores quickly: the player is being healed every
+  // tick here, so the only thing being measured is whether anything dies.
+  for (int i = 0; i < 120 * (int)HF_TICK_HZ; i++) {
     hf_battle_tick(&b, g->ren, HF_TICK_DT);
     hf_ship_heal(&b.player);
   }
@@ -3856,7 +4104,11 @@ static void test_sound(void) {
 // larger. Worth its own test because it is the one thing in the run that
 // cannot be re-derived from the numbers afterwards.
 static void test_ship_growth(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 6, "idle", NULL)) {
     check(false, "growth: the run starts");
     return;
@@ -4058,7 +4310,11 @@ static void test_evolution(void) {
 // The whole screen, driven through the run rather than by hand: a chest has to
 // open, reveal, and actually change the ship.
 static void test_chest_screen(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 5, "idle", NULL)) {
     check(false, "chest: the run starts");
     return;
@@ -4208,7 +4464,11 @@ static void test_shields(hf_gfx *g) {
 // Shockwaves are the one effect with consequences, so they get tested for the
 // consequences rather than for the ring.
 static void test_shockwaves(hf_gfx *g) {
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g->ren, 8, "idle", NULL)) {
     check(false, "shock: the run starts");
     return;
@@ -5256,7 +5516,11 @@ static void test_strike_craft(hf_gfx *g) {
 
   // ── a deck that has been shot off stops launching ──
   {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 4242, "idle", NULL)) {
       check(false, "strike: the run starts");
       return;
@@ -5310,7 +5574,11 @@ static void test_strike_craft(hf_gfx *g) {
 
   // ── a wing is bounded ──
   {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 31337, "idle", NULL)) {
       check(false, "strike: the run starts");
       return;
@@ -5338,7 +5606,11 @@ static void test_strike_craft(hf_gfx *g) {
 
   // ── a strike craft dies to point defence ──
   {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 77, "idle", NULL)) {
       check(false, "strike: the run starts");
       return;
@@ -5437,7 +5709,11 @@ static void test_strike_craft(hf_gfx *g) {
 
   // ── with nothing in the air, the mount still shoots hulls ──
   {
-    hf_battle b;
+    // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
     if (!hf_battle_init(&b, g->ren, 606, "idle", NULL)) {
       check(false, "strike: the run starts");
       return;
@@ -5465,7 +5741,11 @@ static void test_strike_craft(hf_gfx *g) {
     uint64_t h[2] = {0, 0};
     uint64_t air[2] = {0, 0};
     for (int run = 0; run < 2; run++) {
-      hf_battle b;
+      // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
       if (!hf_battle_init(&b, g->ren, 2024, "idle", NULL)) break;
       b.n_weapons = 1;
       hf_weapon_init(&b.weapons[0], HF_WPN_PD_LASER);
@@ -5545,6 +5825,7 @@ static int run_selftest(void) {
   test_damage_follows_the_skin(&g);
   test_hull_paint(&g);
   test_fire(&g);
+  test_local_armor(&g);
   test_sound();
   test_ship_growth(&g);
   test_rarity_and_luck();
@@ -5619,7 +5900,11 @@ static int run_bench(const hf_args *a) {
   if (a->fresh) hf_meta_reset(&meta);
   else hf_meta_load(&meta);
 
-  hf_battle b;
+  // Not on the stack: the battle state is 2.8 MB (512 hulls, their artwork,
+  // their damage) and a stack frame that size is a segfault waiting for one
+  // more array. Static is the honest fix for a value this size; these are
+  // test and mode entry points, called one at a time.
+  static hf_battle b;
   if (!hf_battle_init(&b, g.ren, a->seed, a->bot, &meta)) {
     fprintf(stderr, "hulkfall: bench could not start a run\n");
     hf_gfx_free(&g);

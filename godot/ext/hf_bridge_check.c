@@ -33,7 +33,11 @@ static uint64_t fnv1a(const void *data, size_t n, uint64_t h) {
 // One fresh run of `ticks` ticks, leaving the hash of each tick's snapshot in
 // `out`. Returns the number of ticks hashed, or -1 if the run would not start.
 static int run_hashed(uint64_t seed, const char *bot, int ticks, uint64_t *out, float *f32, int32_t *i32) {
-  hf_bridge hb;
+  // Not on the stack. The bridge owns a whole battle: five hundred hulls, their
+  // artwork and their damage, several megabytes of it, and a frame that size in
+  // a harness that is called twice in a row is a segfault rather than a
+  // measurement. Static because these runs are sequential.
+  static hf_bridge hb;
   if (!hf_bridge_start(&hb, seed, bot, 800, 600)) return -1;
   for (int t = 0; t < ticks; t++) {
     hf_bridge_step(&hb, HF_TICK_DT);

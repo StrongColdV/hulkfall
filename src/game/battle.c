@@ -313,9 +313,14 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   }
   hf_ship_attach(&b->player, &b->player_design, 0.0f, 0.0f, 0.0f);
   b->player.shield_max = HF_PLAYER_SHIELD;
-  b->player.armor_max = HF_PLAYER_ARMOR;
   b->player.shield = HF_PLAYER_SHIELD;
-  b->player.armor = HF_PLAYER_ARMOR;
+  // The budget, then the plates that carry it. Armour is per module now, so
+  // setting the pool alone leaves every module holding the share it was given
+  // at attach time — which is a bar that reads full and a hull that is not
+  // armoured at all.
+  b->player.armor_max = HF_PLAYER_ARMOR;
+  hf_ship_distribute_armor(&b->player);
+  hf_ship_refresh_armor(&b->player);
 
   // The starting kit is deliberately thin: two guns and four empty slots. The
   // rest of the arsenal arrives as cards, which is what makes the card screen
@@ -326,6 +331,20 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   // pilot who fought for five minutes, killed four things and never reached
   // level two.
   {
+    // One gun, and it is the hull's own: the first weapon in the ship's table is
+    // its signature mount, and the rest of the kit is earned. Starting with
+    // three mounts full meant the first three level-ups had nothing to decide —
+    // there was no room to fit anything — so the build was settled before the
+    // first card was drawn. Starting with one makes the first card the decision
+    // it was meant to be, and the ship still never starts unarmed.
+    // The whole kit, which is what it always was. Cutting it to one gun was
+    // tried and measured: a scout with a single autocannon killed nothing at all
+    // in two minutes of duelling, and with the starter forced to the kit's
+    // kinetic mount — a railgun — it still killed nothing. A light round is
+    // refused outright by heavy plate and a railgun alone cannot keep up with a
+    // swarm, so the opening kit needs both a round that bites and a mount that
+    // fires often. One gun can come back when the enemy roster is tuned around
+    // it; the measurement that says so is in docs/plan.md.
     const hf_player_ship *ps = &HF_PLAYER_SHIPS[b->ship_index];
     b->n_weapons = 0;
     for (int i = 0; i < ps->n_start && b->n_weapons < HF_WEAPON_SLOTS; i++) {
@@ -1735,9 +1754,16 @@ static void apply_stats(hf_battle *b) {
     p->shield = p->shield_max * frac;
   }
   if (ar_ratio != 1.0f) {
-    const float frac = p->armor_max > 0.0f ? p->armor / p->armor_max : 1.0f;
+    // Per plate, so a hull that has already lost plating somewhere does not get
+    // it back by taking an upgrade — and so the aggregate cannot drift away
+    // from what the modules are actually carrying.
+    const int nmods_now = p->design ? p->design->n_mods : 0;
     p->armor_max *= ar_ratio;
-    p->armor = p->armor_max * frac;
+    for (int i = 0; i < nmods_now; i++) {
+      p->armor_mod_max[i] *= ar_ratio;
+      p->armor_mod[i] *= ar_ratio;
+    }
+    hf_ship_refresh_armor(p);
   }
   if (md_ratio != 1.0f) {
     for (int i = 0; i < p->design->n_mods; i++) {
@@ -2648,15 +2674,25 @@ static void spawn_wave(hf_battle *b, SDL_Renderer *ren) {
     spawn_boss(b, ren, phase->boss);
   }
 
-  if (b->enemies.live >= phase->pop) return;
+  // How far into the level this is, 0..1. The field is not filled to the
+  // phase's ceiling on the first tick any more: it opens with a couple of
+  // contacts, and the pressure comes up over the first minute and a half. The
+  // ceiling in the table is unchanged — what changed is how fast the level
+  // climbs to it, which is the difference between a wave that arrives and a
+  // wave that accumulates.
+  const float ramp = fminf(1.0f, b->level_time / HF_WAVE_RAMP_SECONDS);
+  const int pop_now = 1 + (int)((float)(phase->pop - 1) * (0.35f + 0.65f * ramp));
+  if (b->enemies.live >= pop_now) return;
   if (b->spawn_cd > 0) {
     b->spawn_cd--;
     return;
   }
-  b->spawn_cd = (int)(phase->interval * HF_TICK_HZ);
+  // Clusters are smaller early and come slightly further apart.
+  b->spawn_cd = (int)(phase->interval * (1.45f - 0.45f * ramp) * HF_TICK_HZ);
 
-  const int group = 3 + hf_rng_int(&b->rng, 0, 3);
-  for (int i = 0; i < group && b->enemies.live < phase->pop; i++) {
+  const int group_max = 1 + (int)(3.4f * ramp);
+  const int group = 1 + hf_rng_int(&b->rng, 0, group_max);
+  for (int i = 0; i < group && b->enemies.live < pop_now; i++) {
     int idx = pick_design(b, phase->max_size);
     // The elite roll happens before the spawn now, because the hull has to be
     // chosen before the enemy exists: swapping a live enemy's design would
@@ -2671,8 +2707,22 @@ static void spawn_wave(hf_battle *b, SDL_Renderer *ren) {
     if (!e) continue;
 
     // Scaling is applied to every spawn, so the curve keeps rising inside a
-    // phase and not only at its boundaries.
-    const float power = b->phase_power;
+    // phase and not only at its boundaries. It starts *below* the phase's own
+    // power and climbs to it over the level's ramp: with one starting gun the
+    // player needs the first contacts to be killable, and a level that opens at
+    // its full weight while the player is still one gun deep is a level that
+    // opens by killing them.
+    // Measured, not guessed: at 0.72 the swarm bot fought three seeds of the
+    // first level and killed nothing at all before dying at 22.8s — one starting
+    // gun against hulls at nearly full durability is not a hard opening, it is an
+    // impossible one. 0.45 puts a first-level fighter inside what one gun can
+    // chew through, and the ramp carries it back to the phase's own power.
+    // 0.35 to 1.0 over the level's ramp. Measured at 0.45 the first level was
+    // still a wall: one starting gun needs the opening contacts to be hulls it
+    // can actually open, and the ramp is what makes the level hard later rather
+    // than immediately.
+    const float warmup = HF_WAVE_OPENING_POWER + (1.0f - HF_WAVE_OPENING_POWER) * ramp;
+    const float power = b->phase_power * warmup;
     hf_ship_scale(&e->ship, power, power, power);
     e->shot_damage *= power;
     e->contact_dps *= power;

@@ -13,6 +13,23 @@
 
 #define HF_ENEMY_MAX 512
 
+// Speed ceiling as a multiple of a hull's thrust rating. Drag settles a ship at
+// 0.42 of its rating, so a ceiling at 1.0 never touches normal flight; what it
+// stops is a detonation throwing a hull across the field and that hull keeping
+// the speed for the rest of the fight. Set lower it also clamped shockwaves and
+// knockback, which the tests caught immediately — the point is to bound the
+// absurd, not to make ships heavy to push.
+// Two, not one: a shockwave is *meant* to throw a hull, and at one the front
+// stopped shoving anything heavier than a fighter — measured by the shock test,
+// which watched a staged hull fail to move. Two ratings is still a bound: it is
+// five times what drag settles a ship at, and nothing in the game produces it
+// except an explosion.
+#define HF_ENEMY_SPEED_MUL 2.0f
+// ...and never below this, because a hull that is not under thrust has a rating
+// of zero and a ceiling of zero is a hull that cannot be shoved at all. The
+// staged targets in the tests are exactly that, which is how this was found.
+#define HF_ENEMY_MIN_KNOCKBACK 150.0f
+
 typedef enum {
   HF_AI_SEEK = 0, // straight at the player, contact damage
   HF_AI_KITE,     // holds a long standoff and snipes
@@ -36,6 +53,7 @@ typedef struct {
   uint8_t ai;
   float speed;        // world units per second
   float turn_rate;    // radians per second
+  float strafe_lag;   // 0..1, how far the lateral thruster has spooled up
   float standoff;     // preferred distance, for the non-ramming behaviours
   float fire_cd;      // seconds until it can shoot again
   // Lit when it fires, falling to zero like a hit flash. An enemy has no

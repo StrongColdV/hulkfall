@@ -85,8 +85,10 @@ void hf_ship_heal(hf_ship *s) {
   }
   s->n_alive = d->n_mods;
   s->shield = s->shield_max;
-  s->armor = s->armor_max;
   s->destroyed = false;
+  // Fresh plating all round, distributed from the ship's budget.
+  hf_ship_distribute_armor(s);
+  hf_ship_refresh_armor(s);
   memset(s->fire, 0, sizeof s->fire);
   memset(s->cook, 0, sizeof s->cook);
   s->fire_carry = 0.0f;
@@ -117,9 +119,16 @@ void hf_ship_scale(hf_ship *s, float module_mul, float shield_mul, float armor_m
     s->hp[i] = (uint8_t)hp;
   }
   s->shield_max *= shield_mul;
-  s->armor_max *= armor_mul;
   s->shield = s->shield_max;
-  s->armor = s->armor_max;
+  // Armour scales per plate, so a hull that has already lost plating does not
+  // get it back by taking an upgrade: the fraction of each plate that is left
+  // is the fraction it keeps.
+  s->armor_max *= armor_mul;
+  for (int i = 0; i < d->n_mods; i++) {
+    s->armor_mod_max[i] *= armor_mul;
+    s->armor_mod[i] *= armor_mul;
+  }
+  hf_ship_refresh_armor(s);
 }
 
 void hf_ship_tick_shield(hf_ship *s, float dt, float regen_per_second) {
@@ -922,6 +931,67 @@ static int collect_chunks(hf_ship *s, hf_hit_result *r, const uint8_t *forced) {
 // than an exact grid lookup means a hit that lands just off the hull, or in a
 // hole that is already there, still finds something to break instead of
 // silently doing nothing.
+// How much plating a module of each kind carries, relative to the others. What
+// is inside decides: a heavy armour cell is a slab, a fuel tank is a thin skin
+// over something that burns, and a sensor mast is barely plated at all.
+static float armor_weight(uint8_t kind) {
+  switch (kind) {
+  case HF_CELL_ARMOR_HEAVY:
+    return 3.0f;
+  case HF_CELL_ARMOR:
+    return 2.0f;
+  case HF_CELL_SPAR:
+    return 1.3f;
+  case HF_CELL_BRIDGE:
+  case HF_CELL_REACTOR:
+    return 1.0f;
+  case HF_CELL_STRUCTURE:
+    return 0.9f;
+  case HF_CELL_WEAPON:
+    return 0.8f;
+  case HF_CELL_ENGINE:
+  case HF_CELL_HANGAR:
+    return 0.7f;
+  case HF_CELL_FUEL:
+  case HF_CELL_MAGAZINE:
+    return 0.5f;
+  case HF_CELL_SENSOR:
+    return 0.4f;
+  case HF_CELL_RCS:
+    return 0.3f;
+  default:
+    return 0.7f;
+  }
+}
+
+// Spreads the ship's armour budget over its modules and fills every plate. The
+// budget is what the durability table and the upgrade cards always set, so the
+// total a hull class carries is exactly what it carried before — what changed is
+// that it now has a *place*.
+void hf_ship_distribute_armor(hf_ship *s) {
+  const hf_ship_design *d = s->design;
+  if (!d) return;
+  float total_w = 0.0f;
+  for (int i = 0; i < d->n_mods; i++) total_w += armor_weight(d->mods[i].kind);
+  if (total_w <= 0.0f) return;
+  const float per_weight = s->armor_max / total_w;
+  for (int i = 0; i < d->n_mods; i++) {
+    const float m = per_weight * armor_weight(d->mods[i].kind);
+    s->armor_mod_max[i] = m;
+    s->armor_mod[i] = m;
+  }
+}
+
+void hf_ship_refresh_armor(hf_ship *s) {
+  const hf_ship_design *d = s->design;
+  if (!d) return;
+  float now = 0.0f;
+  for (int i = 0; i < d->n_mods; i++) {
+    if (s->alive[i]) now += s->armor_mod[i];
+  }
+  s->armor = now;
+}
+
 // A hull is alive while it has a core. Used by the fire path, which can kill a
 // module without anyone pulling a trigger.
 static bool any_core_alive(const hf_ship *s) {
@@ -1056,6 +1126,7 @@ static int detonate(hf_ship *s, hf_hit_result *r, int src, float radius, float p
         s->hp[j] = 0;
         s->alive[j] = 0;
         s->n_alive--;
+        s->armor_mod[j] = 0.0f;
         killed++;
         note_flake(s, r, j);
         if (m->kind == HF_CELL_MAGAZINE && !queued[j] && tail < (int)(sizeof queue / sizeof queue[0])) {
@@ -1202,6 +1273,7 @@ static void fire_tick(hf_ship *s, hf_hit_result *r, float dt) {
           const uint8_t kind = d->mods[hottest].kind;
           s->alive[hottest] = 0;
           s->n_alive--;
+          s->armor_mod[hottest] = 0.0f;
           s->fire[hottest] = 0;
           s->cook[hottest] = 0;
           s->n_fires--;
@@ -1252,6 +1324,7 @@ static void fire_tick(hf_ship *s, hf_hit_result *r, float dt) {
       s->n_fires--;
       s->alive[i] = 0;
       s->n_alive--;
+      s->armor_mod[i] = 0.0f;
       r->mods_destroyed++;
       note_flake(s, r, i);
       const float radius = (d->mods[i].kind == HF_CELL_REACTOR) ? HF_DETON_RADIUS * 1.3f : HF_DETON_RADIUS;
@@ -1503,11 +1576,6 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
       s->shield_delay = HF_SHIELD_REGEN_DELAY;
     }
   }
-  if (amount > 0.0f && s->armor > 0.0f) {
-    const float mitigated = fminf(s->armor, amount * 0.5f);
-    s->armor -= mitigated;
-    amount -= mitigated;
-  }
   r.any_damage = true;
   if (amount <= 0.0f) return r;
 
@@ -1516,6 +1584,26 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
 
   const int idx = nearest_alive_module(s, lx, ly, s->design->cell * 2.0f);
   if (idx < 0) return r;
+
+  // The plating that stops it is the plating it landed on. A plate that has
+  // been stripped stays stripped: there is no pool behind it to draw on, which
+  // is what makes a flank that has been worked over the flank worth shooting
+  // into. A round that arrives where there is no module at all — through a hole
+  // — spends nothing and meets nothing.
+  if (amount > 0.0f && s->armor_mod[idx] > 0.0f) {
+    // Intact plating stops more than it used to. Armour as one pool halved
+    // every hit from anywhere, so the ship-wide effect was a broad 50%; now
+    // that the plating is local, focused fire strips one plate and then
+    // arrives whole, which measured as a much larger jump in lethality than
+    // the model change looked like on paper — a bot that used to last the
+    // level was dying in the first half-minute. Whole plate stops 62%,
+    // stripped plate stops nothing, which is the shape the model was for.
+    const float mitigated = fminf(s->armor_mod[idx], amount * HF_ARMOR_MITIGATION);
+    s->armor_mod[idx] -= mitigated;
+    amount -= mitigated;
+    hf_ship_refresh_armor(s);
+    if (amount <= 0.0f) return r;
+  }
 
   // Where the hit landed, in world space, for whoever draws the burst.
   {
@@ -1711,7 +1799,14 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
     }
   }
 
-  if (r.mods_destroyed > 0) s->dirty = true;
+  if (r.mods_destroyed > 0) {
+    s->dirty = true;
+    // Plating goes with the plate it was on.
+    for (int i = 0; i < s->design->n_mods; i++) {
+      if (!s->alive[i]) s->armor_mod[i] = 0.0f;
+    }
+    hf_ship_refresh_armor(s);
+  }
   if (s->dirty) rebuild_artwork(s, ren);
 
   // Now that the dead are gone from the artwork, whatever is still alive but
@@ -1908,6 +2003,8 @@ void hf_ship_ignite_for_test(hf_ship *s, int idx, float strength) { ignite_modul
 void hf_ship_kill_module_for_test(hf_ship *s, SDL_Renderer *ren, int idx) {
   if (!s || !s->design || idx < 0 || idx >= s->design->n_mods || !s->alive[idx]) return;
   s->alive[idx] = 0;
+  s->armor_mod[idx] = 0.0f;
+  hf_ship_refresh_armor(s);
   s->n_alive--;
   s->dirty = true;
   rebuild_artwork(s, ren);

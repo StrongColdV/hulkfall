@@ -247,10 +247,17 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   // tangent rather than its nose.
   float ax = 0.0f, ay = 0.0f;
   if (strafe) {
+    // Lateral thrust spools up rather than appearing: an orbiter that switches
+    // from closing to sliding across used to reverse its velocity in one tick,
+    // which is what "no mass" looks like on screen. The lag is the thruster
+    // answering, and it is the same number for every hull because it is a
+    // property of the model rather than of the ship.
+    e->strafe_lag += ((1.0f) - e->strafe_lag) * fminf(1.0f, dt * 3.2f);
     const float wl = sqrtf(want_x * want_x + want_y * want_y) + 1e-4f;
-    ax = (want_x / wl) * e->speed;
-    ay = (want_y / wl) * e->speed;
+    ax = (want_x / wl) * e->speed * e->strafe_lag;
+    ay = (want_y / wl) * e->speed * e->strafe_lag;
   } else {
+    e->strafe_lag += (0.0f - e->strafe_lag) * fminf(1.0f, dt * 3.2f);
     const float align = cosf(d);
     const float thrust = align > 0.35f ? (align - 0.35f) / 0.65f : 0.0f;
     ax = sinf(s->rot) * e->speed * thrust;
@@ -261,6 +268,19 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   const float k = 1.0f / (1.0f + 2.4f * dt);
   s->vx = (s->vx + ax * dt) * k;
   s->vy = (s->vy + ay * dt) * k;
+  // A hull has a top speed of its own, and it is the ship's, not the blast's.
+  // Without this an enemy thrown by a detonation crossed the field at whatever
+  // speed the explosion gave it, which read as weightless and made knockback
+  // useless as a tactic.
+  {
+    const float vmax = fmaxf(e->speed * HF_ENEMY_SPEED_MUL, HF_ENEMY_MIN_KNOCKBACK);
+    const float v2 = s->vx * s->vx + s->vy * s->vy;
+    if (v2 > vmax * vmax) {
+      const float scale = vmax / sqrtf(v2);
+      s->vx *= scale;
+      s->vy *= scale;
+    }
+  }
   s->x += s->vx * dt;
   s->y += s->vy * dt;
 
