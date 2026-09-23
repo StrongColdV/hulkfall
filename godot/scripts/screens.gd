@@ -497,15 +497,70 @@ func _player_ship() -> Dictionary:
 		}
 	return {}
 
+# The reveal's clock, in the simulation's own units: an item locks at
+# SPIN + i * ITEM_TIME. See the reveal in battle.c — the two have to agree, and
+# they did not: the screen used 0.32 s a row against the simulation's 0.95.
+const CHEST_SPIN := 0.62
+const CHEST_ITEM := 0.95
+# How far a reel travels before it locks, in items, and how many are drawn at
+# once. The easing below ends exactly on REEL_STEPS, which is what makes the reel
+# stop on the item that was rolled rather than near it.
+const REEL_STEPS := 7
+const REEL_VISIBLE := 4
+const REEL_PITCH := 22.0
+
+# The mount that already carries this weapon, or -1. Asked of the fit record the
+# snapshot already provides, so the row cannot disagree with the ship.
+func _owned_mount(id: int) -> int:
+	if battle == null or battle.sim.fit_state(fit_buf) <= 0 or fit_buf[0] == 0:
+		return -1
+	for i in int(fit_buf[3]):
+		if fit_buf[FIT_HEADER + i * FIT_STRIDE + 0] == id:
+			return i
+	return -1
+
+# The reel a row shows before it locks: modules scrolling past, slowing down, and
+# stopping on the one that was rolled.
+#
+# A closed form of the row's own clock — no accumulator and no RNG — so the same
+# moment draws the same picture and a screenshot stays evidence. The item at the
+# centre is `distance` steps short of the one that will lock, so at the end of
+# the spin the centre slot *is* the rolled item.
+func _draw_reel(r: Rect2, row_t: float, kind: int, won_id: int, col: Color) -> void:
+	var k := clampf(row_t / CHEST_SPIN, 0.0, 1.0)
+	if k <= 0.0:
+		_text(r.position + Vector2(24, 30), "· · ·", Color(0.35, 0.37, 0.42), 20)
+		return
+	# Items still to travel, easing to zero: fast at first, slow at the lock.
+	var left: float = float(REEL_STEPS) * pow(1.0 - k, 3.0)
+	var whole: float = floor(left)
+	var frac: float = left - whole
+	var pool: int = ICONS.N_PASSIVES if kind == ICONS.CARD_PASSIVE else ICONS.N_WEAPONS
+	var centre := r.position + Vector2(30.0, r.size.y * 0.5)
+	for j in REEL_VISIBLE:
+		var at := centre + Vector2(0.0, (frac + float(j)) * REEL_PITCH)
+		if at.y > r.position.y + r.size.y - 6.0:
+			break
+		var id := (won_id - int(whole) - j + pool * 4) % pool
+		var fade := clampf(1.0 - float(j) * 0.26 - frac * 0.20, 0.0, 1.0) * k
+		ICONS.draw_module(self, at, ROW_ICON * 0.78, kind, id, Color(col.r, col.g, col.b, fade * 0.85), 0)
+
 func _draw_chest() -> void:
-	_backdrop(0.80)
 	var cx := size.x * 0.5
 	# The reveal is deliberately slow. The suspense is the reward; a chest that
 	# resolved instantly would be a shopping list.
+	#
+	# The clock is the simulation's own, and it was not: the screen revealed one
+	# row per 0.32 s while the simulation locked one item per 0.95 s, so the list
+	# ran four rows ahead of the decision. A row was on screen and already paid
+	# for before its own reel had started, which is the opposite of suspense.
 	var t := chest_f[0]
 	var flash := chest_f[1]
 	var n := int(chest_i[4])
-	var revealed: int = clampi(int(t / 0.32), 1, maxi(1, n))
+	var revealed := 0
+	for i in n:
+		if t >= float(i) * CHEST_ITEM + CHEST_SPIN:
+			revealed += 1
 	var done := chest_i[1] != 0
 	var choosing := chest_i[2] != 0
 
@@ -529,7 +584,9 @@ func _draw_chest() -> void:
 		draw_rect(Rect2(r.position, Vector2(5, r.size.y)), col if shown else Color(0.15, 0.16, 0.2), true)
 
 		if not shown:
-			_text(r.position + Vector2(24, 30), "· · ·", Color(0.35, 0.37, 0.42), 20)
+			# Not "· · ·" any more: the row is a reel of modules scrolling past,
+			# slowing down, and stopping on the one that was rolled.
+			_draw_reel(r, t - float(i) * CHEST_ITEM, chest_i[b + 0], chest_i[b + 1], col)
 			continue
 
 		# The same icon the card would show, at row size. A chest is a list of
@@ -544,7 +601,19 @@ func _draw_chest() -> void:
 		_text_left_fitted(r.position + Vector2(62, 32), nm, Color(0.93, 0.94, 0.97), 21, 340.0)
 		var rarity_label: String = RARITY_NAME[rarity]
 		var kind_label: String = CARD_KIND[kind]
-		_text(r.position + Vector2(430, 32), "%s  ·  %s" % [rarity_label, kind_label], col, 13)
+		# An upgrade is a merge into something the ship already carries, so the row
+		# says which mount it is going into and what it will be afterwards. The
+		# chest pays one level; the player should not have to work out from the
+		# name which of six mounts is about to get it.
+		var merged := -1
+		if kind == ICONS.CARD_WEAPON_UP:
+			merged = _owned_mount(chest_i[b + 1])
+		if merged >= 0:
+			var lvl := int(fit_buf[FIT_HEADER + merged * FIT_STRIDE + 2])
+			_text(r.position + Vector2(360, 32), "MERGES INTO [%d]   LV %d → %d"
+					% [merged + 1, lvl, chest_i[b + 2]], Color(1.0, 0.72, 0.28), 13)
+		else:
+			_text(r.position + Vector2(430, 32), "%s  ·  %s" % [rarity_label, kind_label], col, 13)
 		# A freshly locked-in row flares.
 		if i == revealed - 1 and not done:
 			draw_rect(r, Color(1.0, 1.0, 1.0, flash * 0.25), true)

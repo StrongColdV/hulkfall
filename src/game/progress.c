@@ -319,7 +319,29 @@ void hf_chest_roll(hf_chest_loot *out, hf_rng *rng, const hf_weapon *weapons, in
     const hf_rarity tier = roll_rarity(rng, luck);
     uint8_t wid = 0;
     if (pick_weapon_of_rarity(rng, tier, weapons, n_weapons, &wid)) {
-      out->items[out->n++] = (hf_card){HF_CARD_WEAPON_NEW, wid, 1, 0};
+      // A weapon the player already carries merges into it rather than arriving
+      // as a second copy of the same gun.
+      //
+      // `pick_weapon_of_rarity` prefers one the player does not own, but when the
+      // rolled tier has nothing fresh left it hands over one they do — and that
+      // arrived as a NEW weapon, which meant a duplicate on the fit and a mount
+      // picker asking where to put a gun the ship was already carrying. The user's
+      // words for the chest were "finish the scroll and the merging"; this is the
+      // merging: same weapon, one level more, and nothing to place.
+      int owned_slot = -1;
+      for (int k = 0; k < n_weapons; k++) {
+        if (weapons[k].id == wid) {
+          owned_slot = k;
+          break;
+        }
+      }
+      if (owned_slot >= 0) {
+        const int lvl = weapon_levels ? weapon_levels[owned_slot] : weapons[owned_slot].level;
+        const int next = lvl + 1 > HF_WEAPON_MAX_LEVEL ? HF_WEAPON_MAX_LEVEL : lvl + 1;
+        out->items[out->n++] = (hf_card){HF_CARD_WEAPON_UP, wid, (uint8_t)next, 0};
+      } else {
+        out->items[out->n++] = (hf_card){HF_CARD_WEAPON_NEW, wid, 1, 0};
+      }
       continue;
     }
     // Nothing of that tier left to give: pay in a passive instead. A chest

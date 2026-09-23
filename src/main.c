@@ -3228,6 +3228,51 @@ static void test_rarity_and_luck(void) {
          legendary_none, legendary_full);
 }
 
+// A chest pays a level, not a second copy of the same gun.
+//
+// A fit can only carry six weapons, so a chest that rolls a tier whose fresh
+// weapons are exhausted hands back one the player already has. That used to
+// arrive as a NEW weapon: a duplicate on the fit and a mount picker asking where
+// to put a gun the ship was already carrying. The user's words for the chest were
+// "finish the scroll and the merging".
+//
+// Measured with a fit that owns every base weapon, which is the case the roll
+// falls back on: every item a chest pays must be an upgrade at one level more,
+// and never a new weapon.
+static void test_chest_merge(void) {
+  hf_weapon owned[HF_WPN_BASE_COUNT];
+  for (int i = 0; i < HF_WPN_BASE_COUNT; i++) {
+    hf_weapon_init(&owned[i], (hf_weapon_id)i);
+    owned[i].level = 3;
+  }
+  uint8_t passives[HF_PAS_COUNT];
+  memset(passives, 0, sizeof passives);
+
+  hf_rng rng;
+  hf_rng_seed(&rng, 11, 0xba771e);
+  int upgrades = 0, news = 0, passives_paid = 0, wrong_level = 0;
+  for (int i = 0; i < 40; i++) {
+    hf_chest_loot loot;
+    hf_chest_roll(&loot, &rng, owned, HF_WPN_BASE_COUNT, NULL, passives, 1, 0.0f);
+    for (int k = 0; k < loot.n; k++) {
+      const hf_card *c = &loot.items[k];
+      if (c->kind == HF_CARD_WEAPON_UP) {
+        upgrades++;
+        if (c->level != 4) wrong_level++;
+      } else if (c->kind == HF_CARD_WEAPON_NEW) {
+        news++;
+      } else {
+        passives_paid++;
+      }
+    }
+  }
+  check(upgrades > 0, "chest: a weapon the fit already carries is paid as a level");
+  check(news == 0, "chest: and never as a second copy of it");
+  check(wrong_level == 0, "chest: at exactly one level more");
+  printf("      (40 chests against a full fit: %d upgrades, %d new weapons, %d passives)\n", upgrades, news,
+         passives_paid);
+}
+
 static void test_evolution(void) {
   uint8_t passives[HF_PAS_COUNT];
   memset(passives, 0, sizeof passives);
@@ -4755,6 +4800,7 @@ static int run_selftest(void) {
   test_sound();
   test_ship_growth(&g);
   test_rarity_and_luck();
+  test_chest_merge();
   test_evolution();
   test_chest_screen(&g);
   test_material(&g);

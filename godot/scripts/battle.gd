@@ -686,6 +686,12 @@ func _ready() -> void:
 				elif hold == "chest":
 					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
 						sim.card_choose(0)
+					elif sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+						# A chest that paid a fresh weapon leaves its picker up
+						# over the reveal, and the frame captured was the install
+						# screen rather than the chest: the same mistake the
+						# "cards" hold had, one screen further on.
+						sim.fit_place(0)
 					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
 						break
 				# The mount picker, reached the way a player reaches it: a card
@@ -728,8 +734,15 @@ func _ready() -> void:
 			# A chest reveal is deliberately slow, so a frame captured the
 			# instant it opens shows an empty screen. Let it finish before
 			# freezing: the reveal is the thing worth looking at.
+			#
+			# And keep answering the mount picker while it finishes. A chest of
+			# several items can pay a second fresh weapon halfway through, and an
+			# unanswered picker hides the chest behind the install screen — which
+			# is the frame that was captured, twice, before this.
 			if hold == "chest":
 				for i in 240:
+					if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+						sim.fit_place(0)
 					sim.step(HF_TICK_DT)
 			print("hulkfall: held on '%s' at %d ticks (%.1fs)" % [hold, ticks, ticks / HF_TICK_HZ])
 		else:
