@@ -194,6 +194,15 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
         {
           const float band = fmaxf(60.0f, e->standoff);
           float radial = (dist - e->standoff) / band;
+          // Clamped, but not symmetrically: being outside the ring is corrected
+          // harder than being inside it. An orbiter that drifts out of the fight
+          // is useless to the player and to itself, and the tangential term is
+          // what carries it out — the two are the same speed, so a hull that is
+          // far out and still turning ends up widening its circle rather than
+          // closing it. Measured: a frigate told to orbit swept a fine angle and
+          // finished nine hundred units away.
+          const float out_k = 2.2f, in_k = 1.0f;
+          radial = (radial > 0.0f ? radial * out_k : radial * in_k);
           radial = radial < -1.0f ? -1.0f : (radial > 1.0f ? 1.0f : radial);
           want_x = -ny + nx * radial;
           want_y = nx + ny * radial;
@@ -252,12 +261,17 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
     // which is what "no mass" looks like on screen. The lag is the thruster
     // answering, and it is the same number for every hull because it is a
     // property of the model rather than of the ship.
-    e->strafe_lag += ((1.0f) - e->strafe_lag) * fminf(1.0f, dt * 3.2f);
+    // Nimble hulls answer the stick, heavy ones lean into it: see
+    // hf_enemy_strafe_rate. A flat rate made every orbiter drift instead of
+    // circle, because its steering direction turns with the circle.
+    const float spool = s->design ? hf_enemy_strafe_rate(s->design->size) : 6.0f;
+    e->strafe_lag += ((1.0f) - e->strafe_lag) * fminf(1.0f, dt * spool);
     const float wl = sqrtf(want_x * want_x + want_y * want_y) + 1e-4f;
     ax = (want_x / wl) * e->speed * e->strafe_lag;
     ay = (want_y / wl) * e->speed * e->strafe_lag;
   } else {
-    e->strafe_lag += (0.0f - e->strafe_lag) * fminf(1.0f, dt * 3.2f);
+    const float spool_off = s->design ? hf_enemy_strafe_rate(s->design->size) : 6.0f;
+    e->strafe_lag += (0.0f - e->strafe_lag) * fminf(1.0f, dt * spool_off * 0.6f);
     const float align = cosf(d);
     const float thrust = align > 0.35f ? (align - 0.35f) / 0.65f : 0.0f;
     ax = sinf(s->rot) * e->speed * thrust;

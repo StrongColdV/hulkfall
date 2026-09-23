@@ -30,6 +30,30 @@
 // staged targets in the tests are exactly that, which is how this was found.
 #define HF_ENEMY_MIN_KNOCKBACK 150.0f
 
+// How fast a hull's lateral thrusters answer, per second.
+//
+// This is the number that decides whether an orbiter circles or drifts. It was
+// a flat 3.2 for every hull, and that was a regression the player felt: an
+// orbiter's steering direction turns with the circle, so a thrust that takes a
+// third of a second to answer never reaches full authority at all, and the
+// "circling attacker" of the design became something that hung in front of the
+// player and slid. Light hulls now answer almost at once and capitals answer
+// slowly, which is the mass difference the inertia was for in the first place.
+static inline float hf_enemy_strafe_rate(hf_size_class size) {
+  switch (size) {
+  case HF_SIZE_FIGHTER:
+    return 14.0f;
+  case HF_SIZE_FRIGATE:
+    return 10.0f;
+  case HF_SIZE_DESTROYER:
+    return 7.0f;
+  case HF_SIZE_CRUISER:
+    return 4.5f;
+  default:
+    return 3.2f;
+  }
+}
+
 typedef enum {
   HF_AI_SEEK = 0, // straight at the player, contact damage
   HF_AI_KITE,     // holds a long standoff and snipes

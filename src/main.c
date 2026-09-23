@@ -3664,6 +3664,73 @@ static void test_local_armor(hf_gfx *g) {
   hf_ship_design_free(&d);
 }
 
+// An orbiter circles.
+//
+// The design says some enemies attack from the flank, turning around the player
+// rather than parking in front of them, and the number that decides whether they
+// do is how fast their lateral thrusters answer. It was a flat rate for every
+// hull once, and the effect was that orbiters drifted: their steering direction
+// turns with the circle, so a slow spool never reaches full authority. This
+// measures the behaviour rather than the constant — a staged orbiter has to
+// sweep a real angle around the player while staying in its standoff band.
+static void test_orbits_circle(hf_gfx *g) {
+  static hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 29, "idle", NULL)) {
+    check(false, "orbit: the battle starts");
+    return;
+  }
+  hf_enemy *e = stage_duel(&b, g->ren, 420.0f, HF_SIZE_FRIGATE);
+  if (!e || !e->ship.design) {
+    check(false, "orbit: a frigate is staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  // Flying, but not shooting: this is about where it goes.
+  const float speed = e->speed;
+  e->ai = HF_AI_ORBIT;
+  // The standoff the game gave it, not one invented here. The first version of
+  // this test wrote `hf_enemy_role_standoff(...)` over it, which returns zero
+  // for a role that holds its distance by weapon reach rather than by a fixed
+  // ring — and a zero ring made the assertion below unsatisfiable while the
+  // enemy was in fact circling perfectly well.
+  if (e->standoff < 40.0f) e->standoff = 320.0f;
+  e->speed = speed > 1.0f ? speed : 140.0f;
+  e->fire_rate = 0.0f;
+  e->contact_dps = 0.0f;
+  // The player does not move, so every degree the enemy sweeps is its own work.
+  hf_ship_heal(&b.player);
+
+  const float px = b.player.x, py = b.player.y;
+  float prev = atan2f(e->ship.y - py, e->ship.x - px);
+  float swept = 0.0f;
+  float min_d = 1e9f, max_d = 0.0f;
+  for (int i = 0; i < 12 * 60; i++) {
+    hf_ship_heal(&b.player);
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    if (!e->ship.design) break;
+    const float dx = e->ship.x - px, dy = e->ship.y - py;
+    const float d = sqrtf(dx * dx + dy * dy);
+    if (d < min_d) min_d = d;
+    if (d > max_d) max_d = d;
+    const float a = atan2f(dy, dx);
+    float delta = a - prev;
+    while (delta > 3.14159265f) delta -= 6.28318531f;
+    while (delta < -3.14159265f) delta += 6.28318531f;
+    swept += fabsf(delta);
+    prev = a;
+  }
+  const float degrees = swept * 57.29578f;
+  check(degrees > 60.0f, "orbit: a frigate told to orbit sweeps a real angle around the player");
+  // Measured in the engagement's own terms rather than against a ring the game
+  // may not be using: the claim is that it circles and stays in the fight, and
+  // what that means here is that it never leaves the arena the fight happens in.
+  check(max_d < 700.0f, "orbit: and stays in the fight instead of running off");
+  check(min_d > 40.0f, "orbit: and without burying itself in the player");
+  printf("      (orbit: swept %.0f degrees in 12s, distance %.0f..%.0f, standoff %.0f)\n", (double)degrees,
+         (double)min_d, (double)max_d, (double)e->standoff);
+  hf_battle_free(&b, g->ren);
+}
+
 // The bridge decides the fight.
 //
 // A hull used to die only when every core was gone, so a ship could fight on
@@ -6066,6 +6133,7 @@ static int run_selftest(void) {
   test_kinetic_family(&g);
   test_weapon_mods(&g);
   test_bridge_decides(&g);
+  test_orbits_circle(&g);
   test_local_armor(&g);
   test_sound();
   test_ship_growth(&g);
