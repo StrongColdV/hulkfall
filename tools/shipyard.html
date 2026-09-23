@@ -30,8 +30,10 @@
   #top { display:flex; gap:6px; flex-wrap:wrap; padding:7px 9px; background:var(--panel);
          border-bottom:1px solid var(--line); align-items:center; }
   #main { flex:1; display:flex; min-height:0; }
-  #stage { flex:1; overflow:auto; padding:14px; background:
+  #stage { flex:1; overflow:auto; padding:14px; display:flex; align-items:flex-start;
+           justify-content:center; background:
            repeating-conic-gradient(#181b24 0% 25%, #14161e 0% 50%) 50% / 24px 24px; }
+  #stage canvas { margin:auto; }
   #side { width:340px; background:var(--panel); border-left:1px solid var(--line); padding:10px; overflow:auto; }
   canvas { image-rendering:pixelated; box-shadow:0 0 0 1px #000; touch-action:none; }
   h3 { margin:14px 0 6px; font-size:12px; color:var(--hot); text-transform:uppercase; letter-spacing:.08em; }
@@ -82,7 +84,7 @@
 </div>
 
 <div id="main">
-  <div id="stage"><canvas id="cv" width="420" height="560"></canvas></div>
+  <div id="stage"><canvas id="cv" width="640" height="760"></canvas></div>
 
   <div id="side">
     <h3>Инструмент</h3>
@@ -354,6 +356,16 @@ function draw() {
     ctx.drawImage(maskCv, 0, 0);
     ctx.globalAlpha = 1;
   }
+  if (!state.hull) {
+    ctx.save();
+    ctx.fillStyle = "#6f7482";
+    ctx.font = "15px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("загрузи корпус PNG (кнопка слева сверху)", cv.width / 2, cv.height / 2 - 10);
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.fillText("или открой сохранённый проект — .hfyard", cv.width / 2, cv.height / 2 + 14);
+    ctx.restore();
+  }
   if (state.grid) {
     ctx.save();
     ctx.strokeStyle = "rgba(255,180,84,0.20)";
@@ -419,12 +431,15 @@ function setZoom(z) {
 function fit() {
   const pad = 28;
   setZoom(Math.min((stage.clientWidth - pad) / cv.width, (stage.clientHeight - pad) / cv.height));
+  draw();
 }
+window.addEventListener("resize", fit);
 
 let panStart = null;
 cv.addEventListener("contextmenu", e => e.preventDefault());
 cv.addEventListener("pointerdown", e => {
   if (e.button === 1) { panStart = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop }; return; }
+  if (!state.hull) { note("сначала загрузи корпус PNG — холст примет его размер"); return; }
   const p = pos(e);
   if (state.tool === "engine" || state.tool === "gun") {
     const n = state.marks.filter(m => m.type === state.tool).length + 1;
@@ -586,6 +601,7 @@ document.getElementById("hull").onchange = e => {
     note("корпус " + img.width + "×" + img.height + " загружен — размечай секции");
     autosave();
   };
+  img.onerror = () => note("не смог прочитать этот файл как PNG — попробуй другой");
   img.src = URL.createObjectURL(f);
 };
 
