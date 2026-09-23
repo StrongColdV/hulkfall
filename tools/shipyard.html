@@ -83,6 +83,7 @@
   <label class="hint"><input id="showCells" type="checkbox"> нарезка</label>
   <span class="hint">курсор <b id="cursorPos">—</b></span>
   <span class="hint">холст <b id="canvasSize">—</b></span>
+  <span class="hint">размечено <b id="paintCount">0</b> px</span>
 </div>
 
 <div id="main">
@@ -354,7 +355,7 @@ function draw() {
   ctx.fillRect(0, 0, cv.width, cv.height);
   if (state.hull && document.getElementById("showHull").checked) ctx.drawImage(state.hull, 0, 0);
   if (document.getElementById("showMask").checked) {
-    ctx.globalAlpha = 0.58;
+    ctx.globalAlpha = state.hull ? 0.58 : 0.9;
     ctx.drawImage(maskCv, 0, 0);
     ctx.globalAlpha = 1;
   }
@@ -445,10 +446,15 @@ function setZoom(z) {
 }
 function fit() {
   const pad = 28;
-  setZoom(Math.min((stage.clientWidth - pad) / cv.width, (stage.clientHeight - pad) / cv.height));
+  const w = Math.max(80, stage.clientWidth - pad), h = Math.max(80, stage.clientHeight - pad);
+  // A floor of a quarter, so a layout that has not settled yet cannot leave the
+  // author painting on a canvas thirty pixels wide.
+  setZoom(Math.max(0.25, Math.min(w / cv.width, h / cv.height)));
   draw();
 }
 window.addEventListener("resize", fit);
+window.addEventListener("load", () => { fit(); showCursor(state.cursor); });
+if (window.ResizeObserver) new ResizeObserver(() => fit()).observe(stage);
 
 let panStart = null;
 cv.addEventListener("contextmenu", e => e.preventDefault());
@@ -522,6 +528,7 @@ window.addEventListener("pointerup", () => {
     commitShape(state.drag.x0, state.drag.y0, state.drag.x1, state.drag.y1, state.drag.erase);
   }
   state.drag = null;
+  countPainted();
   autosave();
   draw();
 });
@@ -666,6 +673,15 @@ function download(name, blob) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function note(text) { document.getElementById("note").textContent = text; }
+function countPainted() {
+  const el = document.getElementById("paintCount");
+  if (!el) return;
+  if (!maskCv.width) { el.textContent = "0"; return; }
+  const d = maskCtx.getImageData(0, 0, maskCv.width, maskCv.height).data;
+  let n = 0;
+  for (let i = 3; i < d.length; i += 4) if (d[i] > 8) n++;
+  el.textContent = n;
+}
 function showCursor(p) {
   const el = document.getElementById("cursorPos");
   if (el) el.textContent = p ? (p.x + "," + p.y) : "—";
@@ -857,6 +873,7 @@ function autoOutline() {
     }
   }
   draw();
+  countPainted();
   note("контур обведён бронёй по клеткам — внутренность залей каркасом");
   autosave();
 }
@@ -878,6 +895,7 @@ function autoFill() {
     }
   }
   draw();
+  countPainted();
   note("внутренность залита каркасом — перекрывай реактором, мостиком и ангаром");
   autosave();
 }
