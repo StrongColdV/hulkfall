@@ -858,7 +858,17 @@ window.addEventListener("keydown", e => {
   if (e.ctrlKey || e.metaKey) {
     if (k === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
     else if (k === "y") { e.preventDefault(); redo(); }
-    else if (k === "s") { e.preventDefault(); saveProject(); }
+    else if (k === "s") {
+      e.preventDefault();
+      saveProject();
+      // Chromium claims Ctrl+S for "save page" before the page sees it, and what
+      // lands in Загрузки is then the editor itself — a file called
+      // «верфь.html» that looks like a saved project and is not one. The note
+      // says which name to look for, because the difference is invisible in a
+      // download list.
+      note("проект ушёл в загрузки как «" + shipName() + ".hfyard» — если там оказался файл «верфь.html», " +
+           "это браузер сохранил страницу: нажми кнопку «сохранить проект»");
+    }
     return;
   }
   const map = { b:"brush", l:"line", r:"rect", e:"ellipse", f:"fill", x:"erase", p:"pick" };
