@@ -463,6 +463,36 @@ int main(int argc, char **argv) {
   int overlap_ticks = 0;
   int overlap_worst = 0;
 
+  // How fast the wreckage is flying, sampled every tenth of a second.
+  //
+  // The report was "остовы врагов слишком быстро летают": a section inherits the
+  // whole of its parent's velocity at the moment it comes loose, and an enemy
+  // under thrust is doing two hundred units a second when that happens, so the
+  // pieces left a kill at the speed of the ship that died and kept it for
+  // seconds. A number here is the only way to say whether that is fixed: the
+  // pictures look plausible either way.
+  double wreck_speed_sum = 0.0;
+  long wreck_speed_n = 0;
+  float wreck_speed_max = 0.0f;
+  // The largest single body of wreckage in the field, in modules. A section is
+  // cut into pieces before it launches (hf_debris_spawn_section), so this is the
+  // live check on "на тебя летит половина корабля": it must never climb above
+  // HF_SECTION_MAX_MODS.
+  int wreck_mods_max = 0;
+
+  // What an explosion is made of, counted over the whole run: how many particles
+  // of each kind were alive and how big they were. "Убери большие круглые искры,
+  // сделай больше небольших" is a statement about a size distribution, and a
+  // picture cannot be counted — this can.
+  long fx_n[HF_FX_KIND_COUNT];
+  double fx_size_sum[HF_FX_KIND_COUNT];
+  float fx_size_max[HF_FX_KIND_COUNT];
+  for (int k = 0; k < HF_FX_KIND_COUNT; k++) {
+    fx_n[k] = 0;
+    fx_size_sum[k] = 0.0;
+    fx_size_max[k] = 0.0f;
+  }
+
   for (int t = 0; t < ticks; t++) {
     hf_bridge_step(&br, HF_TICK_DT);
     last_floats = hf_bridge_snapshot(&br, f32, HF_SNAP_FLOAT_CAP, i32, HF_SNAP_INT_CAP);
@@ -471,6 +501,26 @@ int main(int argc, char **argv) {
     shots = (int)f32[HF_SH_N_SHOTS];
     fx = (int)f32[HF_SH_N_FX];
     debris = (int)f32[HF_SH_N_DEBRIS];
+
+    // Every sixth tick, so the sample is every tenth of a second of the run.
+    if (t % 6 == 0) {
+      for (int i = 0; i < HF_FX_MAX; i++) {
+        const hf_fx *pp = &br.battle.fx.items[i];
+        if (pp->life <= 0.0f || pp->kind >= HF_FX_KIND_COUNT) continue;
+        fx_n[pp->kind]++;
+        fx_size_sum[pp->kind] += (double)pp->size;
+        if (pp->size > fx_size_max[pp->kind]) fx_size_max[pp->kind] = pp->size;
+      }
+      for (int i = 0; i < HF_DEBRIS_MAX; i++) {
+        const hf_debris *db = &br.battle.debris.items[i];
+        if (!db->alive) continue;
+        const float sp = sqrtf(db->vx * db->vx + db->vy * db->vy);
+        if (db->n_mods > wreck_mods_max) wreck_mods_max = db->n_mods;
+        wreck_speed_sum += (double)sp;
+        wreck_speed_n++;
+        if (sp > wreck_speed_max) wreck_speed_max = sp;
+      }
+    }
 
     // ── and whether any two of them are inside each other ──
     //
@@ -629,6 +679,21 @@ int main(int argc, char **argv) {
   printf("  shedding      %llu bodies over %.0fs, %llu sections detached\n",
          (unsigned long long)br.battle.debris.spawned, (double)seconds,
          (unsigned long long)br.battle.chunks_detached);
+  {
+    static const char *names[HF_FX_KIND_COUNT] = {"SPARK", "SMOKE", "EMBER", "FLASH", "BLOOD", "ICHOR", "FLARE"};
+    char line[256];
+    int at = 0;
+    for (int k = 0; k < HF_FX_KIND_COUNT; k++) {
+      if (fx_n[k] == 0) continue;
+      at += snprintf(line + at, sizeof line - (size_t)at, "%s%s %ld mean %.1f max %.1f", at ? " | " : "",
+                     names[k], fx_n[k], fx_size_sum[k] / (double)fx_n[k], (double)fx_size_max[k]);
+      if ((size_t)at >= sizeof line - 48) break;
+    }
+    printf("  particles     %s\n", line);
+  }
+  printf("  wreck         mean %.0f u/s over %ld samples, fastest %.0f u/s, largest body %d modules\n",
+         wreck_speed_n > 0 ? wreck_speed_sum / (double)wreck_speed_n : 0.0, wreck_speed_n,
+         (double)wreck_speed_max, wreck_mods_max);
   // Modules knocked off a hull that is still flying, which is a different event
   // from a section coming loose and the one a player actually watches happen.
   // Zero here means the plates are not flying at all, whatever the code says.

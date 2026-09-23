@@ -124,6 +124,22 @@ static func phase_of(pos: Vector2, aim: float) -> float:
 # big it is drawn), and only the last one moves.
 const ROUND_DRAW := L.HF_PROJ_DRAW
 
+# And the second scale, for the rounds that are lumps of metal.
+#
+# The kinetic styles are shrunk again — "сделай кинетические боеприпасы меньше" —
+# and the energy ones stay where the measurement above put them: what is drawn
+# for plasma, ion, a mine or a drone gun is the light the round is made of, and
+# what is drawn for a bullet, a needle and a railgun slug is the round. Both
+# numbers come from the generated layout, so only the classification lives here;
+# its C twin is hf_proj_draw_scale in src/game/projectile.h, next to the styles
+# themselves, and the two lists are the same three styles.
+static func round_draw(style: int) -> float:
+	match style:
+		HulkfallBattle.PS_PLAIN, HulkfallBattle.PS_NEEDLE, HulkfallBattle.PS_LANCE:
+			return L.HF_PROJ_DRAW_KINETIC
+		_:
+			return ROUND_DRAW
+
 # One round. `style` is what the weapon declared itself to be; `kind` is how the
 # collision layer treats it. Style wins, because an ion bolt, a plasma bolt and a
 # point-defence needle are all "a bullet" to the collision code and nothing alike
@@ -134,7 +150,7 @@ const ROUND_DRAW := L.HF_PROJ_DRAW
 static func shot(c: CanvasItem, soft: Texture2D, style: int, kind: int, pos: Vector2, prev: Vector2, u: Vector2,
 		sp: float, radius: float, spin: float, col: Color) -> void:
 	var side := u.orthogonal()
-	radius *= ROUND_DRAW
+	radius *= round_draw(style)
 	match style:
 		HulkfallBattle.PS_BLOOM:
 			# Plasma: a ball of light that swells as it flies, not a streak. The

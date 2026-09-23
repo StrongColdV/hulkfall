@@ -31,6 +31,10 @@ typedef enum {
   HF_FX_BLOOD,     // heavy, dark, wet — what comes out of a living ship
   HF_FX_ICHOR,     // the glowing kind, for the parts that were still alive
   HF_FX_FLARE,     // the lens star of an explosion: light the camera invented
+  // Not a kind: the number of them. A harness that tallies particles by kind
+  // needs the bound, and a literal 7 in the harness is a bound that stops being
+  // true the next time a kind is added.
+  HF_FX_KIND_COUNT,
 } hf_fx_kind;
 
 typedef struct {

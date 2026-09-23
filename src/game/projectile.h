@@ -28,6 +28,22 @@
 // copies of a number drift.
 #define HF_PROJ_DRAW 0.45f
 
+// And the same number again for the rounds that are lumps of metal.
+//
+// The note above fixed the glow around *every* round; the report that followed
+// was narrower than that — "сделай кинетические боеприпасы меньше" — so the
+// kinetic styles are shrunk a second time and the energy ones are left where the
+// measurement put them. The difference is not cosmetic: an autocannon round, a
+// railgun slug and a point-defence needle are the three things a fight is mostly
+// made of, and at 0.45 they still read as glowing pills rather than as tracers,
+// which is what hid the hulls they were crossing.
+//
+// Kinetic here means "the round is a solid": the plain bullet and shell family,
+// the needle, and the lance/railgun streak. Plasma, ion, mines and the drone gun
+// keep the base scale, because what is drawn for those is the light the round is
+// made of rather than the round.
+#define HF_PROJ_DRAW_KINETIC 0.30f
+
 typedef enum {
   HF_PROJ_BULLET = 0, // straight and fast: an autocannon round
   HF_PROJ_SLUG,       // drawn as a streak and passes through hulls
@@ -55,6 +71,21 @@ typedef enum {
   HF_PROJ_STYLE_COUNT
 } hf_proj_style;
 
+// Which of the two scales above this round is drawn at. Here rather than in each
+// renderer: "is this round a lump of metal or a piece of light" is a question
+// about the style, and the style is declared in this file — a renderer that
+// answered it for itself would be answering it differently within a week.
+static inline float hf_proj_draw_scale(int style) {
+  switch (style) {
+    case HF_PROJ_STYLE_PLAIN:
+    case HF_PROJ_STYLE_NEEDLE:
+    case HF_PROJ_STYLE_LANCE:
+      return HF_PROJ_DRAW_KINETIC;
+    default:
+      return HF_PROJ_DRAW;
+  }
+}
+
 typedef struct {
   bool alive;
   float x, y;
@@ -65,6 +96,11 @@ typedef struct {
   float px, py;
   float vx, vy;
   float life;
+  // What `life` was at the muzzle. Carried so the renderer can fade a round out
+  // over the last part of its flight instead of letting it vanish between one
+  // frame and the next — see the note on HF_SP_LIFE in the bridge layout. It is
+  // not used by anything in the simulation.
+  float life_max;
   float damage;
   float radius;   // collision radius against a hull
   float blast;    // area-of-effect radius; 0 means a single point hit

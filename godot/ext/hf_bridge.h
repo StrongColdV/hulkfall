@@ -191,6 +191,9 @@ enum {
   HF_SP_B,
   HF_SP_A,
   HF_SP_RADIUS,
+  // How much of its flight this round has left, 1 at the muzzle and 0 at the
+  // end of its life. A fraction rather than seconds, because the renderers fade
+  // a round in and out and only the fraction says how far through it is.
   HF_SP_LIFE,
   HF_SP_KIND,
   // The round's visual roll. Not decoration: three of the styles animate off it
@@ -512,6 +515,16 @@ void hf_bridge_meta_save(hf_bridge *br);
 // has been banked already: hf_battle_bank_run is idempotent, so asking on every
 // frame of the summary screen pays exactly once.
 int hf_bridge_bank_run(hf_bridge *br);
+
+// Ends a run the player walked away from -- the window was closed mid-fight, or
+// they chose QUIT from the menu rather than flying into the summary -- and banks
+// what it earned, on the same path a death takes.
+//
+// Without it, leaving was the only losing move: a run that is still in progress
+// has no outcome, hf_bridge_bank_run refuses it, and everything the run had
+// earned died with the window. Returns the salvage paid, or 0 if there was no
+// run to end.
+int hf_bridge_abandon_run(hf_bridge *br);
 
 // The hull a run should start with, so the hangar's choice reaches the battle.
 int hf_bridge_meta_selected_ship(hf_bridge *br);

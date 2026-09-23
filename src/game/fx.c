@@ -183,7 +183,7 @@ void hf_fx_mini_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius
       f->vx = cosf(a) * s;
       f->vy = sinf(a) * s;
       f->life_max = f->life = hf_rng_range(rng, 0.18f, 0.42f);
-      f->size = radius * 0.22f;
+      f->size = radius * 0.15f;
       f->growth = -0.5f;
       f->drag = 2.4f;
       f->kind = (uint8_t)(flesh ? HF_FX_BLOOD : HF_FX_EMBER);
@@ -207,7 +207,7 @@ void hf_fx_mini_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius
     f->vx = cosf(a) * s;
     f->vy = sinf(a) * s;
     f->life_max = f->life = hf_rng_range(rng, 0.22f, 0.62f);
-    f->size = hf_rng_range(rng, 1.0f, 2.6f);
+    f->size = hf_rng_range(rng, 0.8f, 1.9f);
     f->growth = -0.4f;
     f->drag = 2.2f;
     if (flesh) {
@@ -245,7 +245,7 @@ void hf_fx_ring(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int 
     // Small, and grown from the blast's radius rather than set to a fraction
     // of it: a fraction makes a capital's front a ring of cannonballs, and the
     // front is supposed to be lit debris, not boulders.
-    f->size = (1.5f + radius * 0.07f) * hf_rng_range(rng, 0.7f, 1.3f);
+    f->size = (1.1f + radius * 0.045f) * hf_rng_range(rng, 0.7f, 1.3f);
     f->growth = hot ? -0.7f : 1.4f;
     f->drag = hot ? 1.9f : 1.1f;
     f->kind = (uint8_t)(hot ? HF_FX_EMBER : HF_FX_SMOKE);
@@ -320,8 +320,12 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
     f->y = y;
     f->vx = f->vy = 0.0f;
     f->life_max = f->life = core_life;
-    f->size = r * 0.52f;
-    f->growth = r * 0.58f;
+    // A little bigger than it was, and that is the whole of "саму вспышку
+    // взрыва немного увеличь": the round sparks below got smaller at the same
+    // time, so the flash is now the biggest single thing in a blast and the
+    // grain around it is finer than it was.
+    f->size = r * 0.60f;
+    f->growth = r * 0.66f;
     f->drag = 0.0f;
     f->kind = HF_FX_FLASH;
     f->color = hf_rgba(255, 244, 214, 245);
@@ -405,7 +409,10 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
       f->y = y + sinf(a) * d;
       f->vx = f->vy = 0.0f;
       f->life_max = f->life = fire_life * hf_rng_range(rng, 1.35f, 1.60f);
-      f->size = r * 0.44f;
+      // Smaller than it was. At r * 0.44 this was the largest round shape in
+      // the game after the flash itself, and a round shape that outlives
+      // everything else is a balloon rather than an explosion.
+      f->size = r * 0.34f;
       f->growth = r * hf_rng_range(rng, 0.14f, 0.24f);
       f->drag = 0.0f;
       f->kind = HF_FX_FLASH;
@@ -424,11 +431,14 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   //    over — once from the ring and once from the embers that follow the same
   //    radius. An explosion has no edge you could draw with a compass.
   //
-  //    So it is a spray now. The count is unchanged, because the cost is in the
-  //    particles and not in their arrangement, and the speed still grows with
-  //    the blast, so a capital's front still reaches further than a shell's.
+  //    So it is a spray now, and there are more of them than there were and
+  //    each is smaller: the report that followed the yellow circles was "убери
+  //    большие круглые искры, сделай больше небольших", and a spray of the same
+  //    twenty dots at two and a half pixels each is still twenty dots. The speed
+  //    still grows with the blast, so a capital's front still reaches further
+  //    than a shell's.
   {
-    const int n = 5 + (int)(r * 0.10f);
+    const int n = 8 + (int)(r * 0.16f);
     for (int i = 0; i < n; i++) {
       hf_fx *f = claim(p);
       const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
@@ -442,7 +452,7 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
       f->vx = cosf(a) * speed;
       f->vy = sinf(a) * speed;
       f->life_max = f->life = hf_rng_range(rng, 0.22f, 0.55f);
-      f->size = hf_rng_range(rng, 1.2f, 2.6f);
+      f->size = hf_rng_range(rng, 0.9f, 1.9f);
       f->growth = -0.5f;
       f->drag = 2.2f;
       f->kind = HF_FX_SPARK;
@@ -451,8 +461,9 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   }
 
   // 4. Fragments: fast, streaking, gone in a third of a second. These carry
-  //    the violence outward.
-  for (int i = 0; i < strength * 3; i++) {
+  //    the violence outward, and there are more of them than there were because
+  //    they are what the eye reads as violence — the light itself is the flash.
+  for (int i = 0; i < strength * 4; i++) {
     hf_fx *f = claim(p);
     const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
     const float s = r * hf_rng_range(rng, 3.4f, 7.5f);
@@ -461,7 +472,7 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
     f->vx = cosf(a) * s;
     f->vy = sinf(a) * s;
     f->life_max = f->life = hf_rng_range(rng, 0.14f, 0.42f);
-    f->size = hf_rng_range(rng, 1.0f, 2.2f);
+    f->size = hf_rng_range(rng, 0.8f, 1.7f);
     f->growth = -0.5f;
     f->drag = 2.8f;
     f->kind = HF_FX_SPARK;
@@ -470,7 +481,12 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
 
   // 5. Embers: hot, slower, and they hang about, which is what makes the site
   //    of an explosion look hot rather than merely bright.
-  for (int i = 0; i < strength * 4; i++) {
+  //
+  //    Where the "big round sparks" were. An ember is drawn as a dot, so its
+  //    size is its diameter, and 3.4 was a seven-pixel ball of light thrown
+  //    twenty times per point of strength: a heap of cannonballs around every
+  //    blast. The same light is now spent on more and smaller dots.
+  for (int i = 0; i < strength * 7; i++) {
     hf_fx *f = claim(p);
     const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
     const float s = r * hf_rng_range(rng, 1.4f, 4.6f);
@@ -479,7 +495,7 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
     f->vx = cosf(a) * s;
     f->vy = sinf(a) * s;
     f->life_max = f->life = hf_rng_range(rng, 0.3f, 1.1f);
-    f->size = hf_rng_range(rng, 1.4f, 3.4f);
+    f->size = hf_rng_range(rng, 0.8f, 2.0f);
     f->growth = -0.6f;
     f->drag = 1.5f;
     f->kind = HF_FX_EMBER;

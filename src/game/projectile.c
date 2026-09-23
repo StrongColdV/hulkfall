@@ -52,6 +52,7 @@ hf_proj *hf_proj_spawn(hf_proj_pool *p, const hf_proj *proto) {
 
   *slot = *proto;
   slot->alive = true;
+  slot->life_max = proto->life > 0.0f ? proto->life : 1.0f;
   // Start the tick's segment at the muzzle, so a round fired this tick still
   // sweeps from where it was born.
   slot->px = proto->x;

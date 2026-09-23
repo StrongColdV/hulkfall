@@ -244,7 +244,9 @@ static void fire(hf_sandbox *s, SDL_Renderer *ren, hf_ship *sh) {
     const hf_chunk *ch = &hit.chunks[c];
     const float cx = sh->x + ch->local_x * cosf(sh->rot) - ch->local_y * sinf(sh->rot);
     const float cy = sh->y + ch->local_x * sinf(sh->rot) + ch->local_y * cosf(sh->rot);
-    if (hf_debris_spawn_chunk(&s->debris, ren, &s->fx, sh, ch, dirx, diry, &s->rng)) {
+    // Through the section spawner so the sandbox shows the same wreckage the
+    // game does: a section big enough to be half a ship comes apart first.
+    if (hf_debris_spawn_section(&s->debris, ren, &s->fx, sh, ch, dirx, diry, &s->rng) > 0) {
       s->chunks_detached++;
       const float size = (float)ch->n_mods;
       hf_fx_sparks(&s->fx, &s->rng, cx, cy, (cx - sh->x), (cy - sh->y), 12, 130.0f, hf_rgba(255, 200, 140, 240));
@@ -352,7 +354,7 @@ void hf_sandbox_tick(hf_sandbox *s, SDL_Renderer *ren, float dt) {
     hf_hit_result br = hf_ship_tick(sh, ren, &s->fx, &s->rng, dt);
     if (br.n_chunks > 0) {
       for (int c = 0; c < br.n_chunks; c++) {
-        if (hf_debris_spawn_chunk(&s->debris, ren, &s->fx, sh, &br.chunks[c], 0.0f, 0.0f, &s->rng)) {
+        if (hf_debris_spawn_section(&s->debris, ren, &s->fx, sh, &br.chunks[c], 0.0f, 0.0f, &s->rng) > 0) {
           s->chunks_detached++;
         }
       }

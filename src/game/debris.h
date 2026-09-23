@@ -23,6 +23,25 @@
 // memory never grows.
 #define HF_DEBRIS_MAX 384
 
+// How much of the parent's velocity a piece takes with it when it comes loose.
+//
+// Not all of it, and this is the second half of "остовы врагов слишком быстро
+// летают": a section inherits its parent's motion at the instant of the break,
+// and an enemy under thrust is doing two hundred units a second by then, so a
+// kill left its pieces travelling at the speed of the ship that died and holding
+// it. A third is enough that a piece still goes the way its ship was going — the
+// direction is the part that reads as momentum — without the wreckage outrunning
+// the fight it came from.
+#define HF_DEBRIS_INHERIT 0.35f
+
+// The fastest a piece of wreckage is ever thrown, in world units per second.
+//
+// A cap and not a scale: an explosion still throws a piece further than a shell
+// does, because the push below the cap is untouched. What it stops is the tail —
+// a capital going up next to a heap of plating used to send one plank across the
+// screen at nine hundred units a second. See apply_push in debris.c.
+#define HF_DEBRIS_MAX_SPEED 420.0f
+
 typedef struct {
   bool alive;
   float x, y, rot;
@@ -61,6 +80,38 @@ int hf_debris_chunk_distance(const hf_ship_design *d, const uint8_t *in_chunk, i
 // the impact direction, which adds a push on top of the radial kick.
 bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
                            const hf_chunk *c, float dirx, float diry, hf_rng *rng);
+
+// The same, for a section big enough to be half a ship.
+//
+// "Не странно, когда на тебя летит половина корабля?" — no, it is strange, and
+// this is the answer. A limb that loses its path to the core comes off as one
+// connected component, and for a frigate broken in two that component is half
+// the hull: one rigid body, half the artwork of a warship, flying at the player
+// with the parent's momentum. Nothing about it reads as wreckage — it reads as a
+// ship that has decided to ram.
+//
+// So a large section is cut into parts before it becomes a body. Physically that
+// is what a hull does: the frames give way at different places along the break,
+// and a ship that loses its spine comes away in slabs rather than in one piece.
+// Mechanically each part is its own chunk — its own module list, its own
+// centroid, its own box — cut from the same artwork by the same torn-edge rule,
+// so the break *between* the parts is ragged like every other break in the game.
+//
+// Returns how many bodies were launched, 0 if none could be.
+// Up to ten, because half a capital's flank is forty-odd modules and four
+// pieces of ten is not the answer to "half a ship is flying at me" — but a cap
+// all the same, because the pool, the sprite table and the frame all have
+// limits and a section that shattered into sixty pieces would find them.
+#define HF_SECTION_PARTS 10      // the most pieces one section comes apart into
+#define HF_SECTION_MAX_MODS 4    // and the most modules one body may carry
+int hf_debris_spawn_section(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
+                            const hf_chunk *c, float dirx, float diry, hf_rng *rng);
+
+// Splits a chunk into at most `max_out` parts along its longer grid axis, each
+// carrying at most HF_SECTION_MAX_MODS modules, and returns how many it wrote.
+// A chunk that is already small comes back as one part, unchanged. Exposed so a
+// test can assert the sizes rather than the picture.
+int hf_debris_split_section(const hf_ship_design *d, const hf_chunk *c, hf_chunk *out, int max_out);
 
 // Throws the modules a hit knocked off a hull that is still a hull.
 //

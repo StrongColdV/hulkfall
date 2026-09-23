@@ -161,10 +161,18 @@ func gather_lights() -> int:
 		# A gun going off is the brightest thing on the field, and the radius it
 		# throws is a few times the bore rather than a fixed size, so a capital
 		# ship's broadside lights more of the fight than a fighter's pea-shooter.
-		cand.append([age * cal * 3.0,
+		#
+		# Both the energy and the reach went up, which is the "улучши свет" half
+		# of the request: at eleven bores and fifty-five units, a gun lit its own
+		# barrel and very little else, so a broadside that fills the screen with
+		# light left every hull around it unlit. Fourteen bores and seventy units
+		# is the same light with a longer throw — measured on a staged broadside,
+		# it is the difference between the flash being a decal on the ship that
+		# fired it and the ship next to it being lit by it.
+		cand.append([age * cal * 4.0,
 				Vector2(f[b + HulkfallBattle.SM_X], f[b + HulkfallBattle.SM_Y]),
 				Vector3(f[b + HulkfallBattle.SM_R], f[b + HulkfallBattle.SM_G], f[b + HulkfallBattle.SM_B]),
-				cal * 11.0 + 55.0])
+				cal * 14.0 + 70.0])
 
 	var n_fx := int(f[HulkfallBattle.H_N_FX])
 	var fx_at := _fx_at(f)
@@ -330,7 +338,7 @@ func _draw_behind() -> void:
 				# made, one axis over — a puff drawn `length * 0.15` off the
 				# centreline is inside a hull whose half-width is more than that,
 				# so a ship sliding sideways showed nothing at all.
-				var rsize := maxf(half_w * 0.18, length * 0.020) * (0.45 + 0.85 * lean)
+				var rsize := maxf(half_w * 0.15, length * 0.017) * (0.45 + 0.85 * lean)
 				# `puff_at`, not `at`: the main plume above declares `at` in the
 				# same function, and GDScript refuses the second declaration —
 				# with a parse error, which means the *whole* layer script fails
@@ -342,10 +350,20 @@ func _draw_behind() -> void:
 				# thrust is pushing from.
 				var aim := rot + signf(side) * PI * 0.5
 				draw_set_transform(puff_at, aim, Vector2(1.0, 0.35 + 0.9 * lean))
+				# Warm, like the main plume, and it used to be cold.
+				#
+				# `Color(0.72, 0.86, 1.0)` over `Color(0.94, 0.97, 1.0)` is ice
+				# blue, drawn as two soft discs the width of a fist on the flank
+				# of the hull. On a strafing enemy — and every orbiting enemy now
+				# strafes, permanently — both are lit for the whole fight, and the
+				# report was exactly that: "голубые пятна у врагов у корпуса,
+				# убери, это, видимо, ошибка". It read as an error because a
+				# drive plume that is not the colour of the drive plume in the
+				# same frame is one. Same two layers, same shape, exhaust colours.
 				draw_texture_rect(soft, Rect2(-rsize, -rsize, rsize * 2.0, rsize * 2.0), false,
-						Color(0.72, 0.86, 1.0, (0.14 + 0.34 * lean) * (1.0 - 0.35 * float(k))))
+						Color(1.0, 0.46, 0.15, (0.12 + 0.28 * lean) * (1.0 - 0.35 * float(k))))
 				draw_texture_rect(soft, Rect2(-rsize * 0.45, -rsize * 0.45, rsize * 0.9, rsize * 0.9), false,
-						Color(0.94, 0.97, 1.0, (0.20 + 0.36 * lean) * (1.0 - 0.35 * float(k))))
+						Color(1.0, 0.80, 0.52, (0.16 + 0.30 * lean) * (1.0 - 0.35 * float(k))))
 				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 # ── wreckage ─────────────────────────────────────────────────────────────────
@@ -498,10 +516,18 @@ func _draw_front() -> void:
 						maxf(1.0, size * 0.5), true)
 			HulkfallBattle.FX_EMBER:
 				# A glowing dot that lingers and drifts.
-				var r := maxf(1.0, size) * 3.0
+				#
+				# Drawn at `size * 1.6` and not the `size * 3.0` this had. An
+				# ember is the smallest thing an explosion is made of — the C
+				# renderer has always drawn it as a blob of exactly `size` — and
+				# at three times that, every blast wore a cloud of soft discs the
+				# size of a fighter. That is what "убери большие круглые искры"
+				# was describing, and it was a divergence between the two
+				# renderers rather than a choice.
+				var r := maxf(1.0, size) * 1.6
 				draw_texture_rect(soft, Rect2(pos.x - r, pos.y - r, r * 2.0, r * 2.0), false,
 						Color(col.r, col.g, col.b, life * 0.85))
-				draw_circle(pos, r * 0.27, Color(col.r, col.g, col.b, life))
+				draw_circle(pos, r * 0.35, Color(col.r, col.g, col.b, life))
 			HulkfallBattle.FX_FLASH:
 				# A single hot puff, the core of an explosion. `size` has already
 				# grown in the simulation — hf_fx_tick adds growth * dt every tick —
@@ -533,9 +559,14 @@ func _draw_front() -> void:
 				# --no-wash, because a term like this can only be tuned by
 				# comparing two frames of the same seed and tick.
 				if wash:
-					var spread := s * 2.0
+					# A little wider and a little stronger than it was: 2.0 radii
+					# at 7 per cent was tuned against a white-out, and with the
+					# round sparks now smaller the frame can afford the light.
+					# This is the term that decides whether an explosion is an
+					# event in the sky or a bright shape laid on top of it.
+					var spread := s * 2.3
 					draw_texture_rect(soft, Rect2(pos.x - spread, pos.y - spread, spread * 2.0, spread * 2.0),
-							false, Color(col.r, col.g, col.b, life * 0.07))
+							false, Color(col.r, col.g, col.b, life * 0.085))
 				draw_texture_rect(soft, Rect2(pos.x - s, pos.y - s, s * 2.0, s * 2.0), false,
 						Color(col.r, col.g, col.b, life * 0.9))
 				# A white core sitting inside the coloured body. Without it the
@@ -566,11 +597,14 @@ func _draw_front() -> void:
 				# flat grey ring around every explosion. A star flare is the two
 				# streaks and nothing else.
 			HulkfallBattle.FX_ICHOR:
-				# The glowing kind, for the parts that were still alive.
-				var r2 := maxf(1.2, size * 0.9) * 4.0
+				# The glowing kind, for the parts that were still alive. Same
+				# correction as the ember above, and for the same reason: 3.6
+				# times the size was a soft ball, and the C renderer draws it at
+				# 1.3.
+				var r2 := maxf(1.2, size) * 1.6
 				draw_texture_rect(soft, Rect2(pos.x - r2, pos.y - r2, r2 * 2.0, r2 * 2.0), false,
 						Color(col.r, col.g, col.b, life * 0.8))
-				draw_circle(pos, r2 * 0.25, Color(col.r, col.g, col.b, life))
+				draw_circle(pos, r2 * 0.35, Color(col.r, col.g, col.b, life))
 
 	# Beams and arcs: traced for a single instant, gone in a fraction of a
 	# second, and the brightest thing on screen while they last.
@@ -746,6 +780,23 @@ func _draw_shots(f: PackedFloat32Array, i: PackedInt32Array) -> void:
 		# for the friend-or-foe cue with the only thing a round says about itself.
 		if not from_player:
 			col = fx.hostile(col)
+
+		# In quickly out of the barrel, out slowly over the last of its flight.
+		#
+		# "Сделай плавное затухание стрельбы врагов": a round used to be drawn at
+		# full brightness on the tick it was born and to disappear between two
+		# frames when its life ran out, which is the one moment a stream of
+		# incoming fire is most obviously not a stream of anything. The fraction
+		# of its flight it has left comes from the simulation, so a slow shell and
+		# a fast needle each fade over their own last fifth of the way rather than
+		# over a fixed number of seconds. The birth fade is short and starts at a
+		# third: a round that is invisible for the first tenth of its flight is a
+		# gun that appears not to have fired.
+		var flight := f[b + HulkfallBattle.SP_LIFE]
+		col.a = minf(clampf(flight / 0.22, 0.0, 1.0),
+				minf(1.0, 0.35 + 0.65 * clampf((1.0 - flight) / 0.06, 0.0, 1.0)))
+		if col.a <= 0.01:
+			continue
 
 		var pos := Vector2(f[b + HulkfallBattle.SP_X], f[b + HulkfallBattle.SP_Y])
 		var prev := Vector2(f[b + HulkfallBattle.SP_PX], f[b + HulkfallBattle.SP_PY])

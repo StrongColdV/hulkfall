@@ -2,6 +2,7 @@
 #include "debris.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -81,25 +82,61 @@ int hf_debris_chunk_distance(const hf_ship_design *d, const uint8_t *in_chunk, i
   return max + 1;
 }
 
+// Whether a pixel of the piece's own body is kept: everything it owns, except
+// where the tear took a bite out of the edge.
+static bool tear_own_pixel(const hf_ship_design *d, const uint8_t *in_chunk, int px, int py) {
+  const bool interior = hf_debris_chunk_distance(d, in_chunk, px, py, 0) == 0 &&
+                        hf_debris_chunk_distance(d, in_chunk, px + 1, py, 0) == 0 &&
+                        hf_debris_chunk_distance(d, in_chunk, px - 1, py, 0) == 0 &&
+                        hf_debris_chunk_distance(d, in_chunk, px, py + 1, 0) == 0 &&
+                        hf_debris_chunk_distance(d, in_chunk, px, py - 1, 0) == 0;
+  if (interior) return true;
+  return tear_hash(px, py, 0x51u) % 100u < 74u;
+}
+
+// Whether a pixel one step outside the piece is kept. It may only be kept where
+// the pixel it hangs off was kept itself.
+//
+// This is the fix for "после разрушения секции остаются пиксели, оторванные от
+// корпуса". Every fringe pixel used to be decided on its own roll, so the tear
+// could — and regularly did — keep a pixel one or two steps out whose support had
+// just been dropped, and the piece trailed flakes of hull through empty space.
+// A tear flakes *outward from what is there*, so the chain is checked instead of
+// assumed.
+static bool tear_near_pixel(const hf_ship_design *d, const uint8_t *in_chunk, int px, int py) {
+  if (tear_hash(px, py, 0x51u) % 100u >= 52u) return false;
+  static const int dx[4] = {1, -1, 0, 0};
+  static const int dy[4] = {0, 0, 1, -1};
+  for (int k = 0; k < 4; k++) {
+    const int nx = px + dx[k], ny = py + dy[k];
+    if (hf_debris_chunk_distance(d, in_chunk, nx, ny, 0) != 0) continue;
+    if (tear_own_pixel(d, in_chunk, nx, ny)) return true;
+  }
+  return false;
+}
+
 // Whether a pixel belongs to the piece. `px, py` are sprite coordinates.
 bool hf_debris_chunk_keeps_pixel(const hf_ship_design *d, const uint8_t *in_chunk, int px, int py) {
   const int dist = hf_debris_chunk_distance(d, in_chunk, px, py, 2);
   if (dist > 2) return false;
-  // Rolled once per two-pixel block, so the tear has flakes in it rather than
-  // static.
-  const uint32_t roll = tear_hash(px, py, 0x51u) % 100u;
-  if (dist == 0) {
-    // Its own pixels, except where the tear took a bite out of the edge.
-    const bool interior = hf_debris_chunk_distance(d, in_chunk, px, py, 0) == 0 &&
-                          hf_debris_chunk_distance(d, in_chunk, px + 1, py, 0) == 0 &&
-                          hf_debris_chunk_distance(d, in_chunk, px - 1, py, 0) == 0 &&
-                          hf_debris_chunk_distance(d, in_chunk, px, py + 1, 0) == 0 &&
-                          hf_debris_chunk_distance(d, in_chunk, px, py - 1, 0) == 0;
-    if (interior) return true;
-    return roll < 74u;
+  if (dist == 0) return tear_own_pixel(d, in_chunk, px, py);
+  if (dist == 1) return tear_near_pixel(d, in_chunk, px, py);
+  // Two steps out: the tip of a flake, and only where a kept pixel holds it.
+  // Orthogonally, not diagonally — a pixel that touches its support at a corner
+  // is a speck beside the piece rather than part of it.
+  if (tear_hash(px, py, 0x51u) % 100u >= 22u) return false;
+  static const int dx[4] = {1, -1, 0, 0};
+  static const int dy[4] = {0, 0, 1, -1};
+  for (int k = 0; k < 4; k++) {
+    const int nx = px + dx[k], ny = py + dy[k];
+    const int nd = hf_debris_chunk_distance(d, in_chunk, nx, ny, 1);
+    if (nd == 0) {
+      if (tear_own_pixel(d, in_chunk, nx, ny)) return true;
+    } else if (nd == 1 && tear_near_pixel(d, in_chunk, nx, ny)) {
+      return true;
+    }
   }
-  if (dist == 1) return roll < 52u;
-  return roll < 22u;
+  return false;
 }
 
 // Copies the chunk's own pixels out of a surface of the parent's artwork.
@@ -250,13 +287,29 @@ static bool spawn_body(hf_debris_pool *p, hf_fx_pool *fx, const hf_ship *parent,
   // Away from the hull, plus the parent's own motion, plus a shove along the
   // shot that did it. A heavy piece leaves slower than a light one, which is
   // what makes a big section read as massive.
+  //
+  // And it does not keep all of the parent's speed. It used to keep every unit
+  // of it: a section off an enemy that was running at two hundred units a second
+  // left at two hundred units a second and carried on at that speed for seconds,
+  // which is the report "остовы врагов слишком быстро летают" — wreckage that
+  // outruns the fight it came from. Coming apart costs a piece most of the
+  // motion it had, because the break is what it is: the hull is no longer
+  // pushing it. See HF_DEBRIS_INHERIT.
   const float len = sqrtf(ox * ox + oy * oy) + 1e-3f;
   const float mass = 0.55f + 0.45f * (float)c->n_mods / 12.0f;
   const float mass_k = 1.0f / (mass > 2.6f ? 2.6f : mass);
   const float kick = hf_rng_range(rng, 26.0f, 62.0f) * mass_k;
 
-  b->vx = parent->vx + (ox / len) * kick + dirx * 26.0f * mass_k;
-  b->vy = parent->vy + (oy / len) * kick + diry * 26.0f * mass_k;
+  // And the heavier the piece, the less of it the piece keeps. A plate is
+  // carried along by the hull it was riveted to; a slab the size of a frigate's
+  // stern stays where it was cut, because nothing is pushing it any more. This
+  // is the second half of the answer to "на тебя летит половина корабля": the
+  // first half is that a section this size is no longer one body at all (see
+  // hf_debris_spawn_section), and this is what stops the pieces it does make
+  // from travelling like the ship they came off.
+  const float inherit = HF_DEBRIS_INHERIT * (1.0f - 0.55f * fminf(1.0f, (float)c->n_mods / 12.0f));
+  b->vx = parent->vx * inherit + (ox / len) * kick + dirx * 26.0f * mass_k;
+  b->vy = parent->vy * inherit + (oy / len) * kick + diry * 26.0f * mass_k;
   b->ang_vel = parent->ang_vel + hf_rng_spread(rng, 1.5f) * mass_k;
 
   b->burn = parent->burn > 0.5f ? parent->burn : 0.0f;
@@ -272,6 +325,135 @@ bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx,
   if (!parent->design || c->n_mods <= 0) return false;
   hf_sprite *sp = cut_chunk_sprite(ren, parent, c);
   return spawn_body(p, fx, parent, c, sp, dirx, diry, rng);
+}
+
+// Splits a section along its longer grid axis.
+//
+// The parts are cut on the module grid rather than on the artwork, because the
+// module grid is what the chunk is: a part takes whole modules, and the pixels
+// between two parts are torn by the same rule that tears the section from the
+// hull, so a slab's edge looks like every other broken edge in the game.
+//
+// Equal *counts* along the axis, not equal spans: a section whose modules bunch
+// at one end would come apart into one big part and one sliver if the span were
+// halved, and a sliver is a fleck, not a piece of hull.
+int hf_debris_split_section(const hf_ship_design *d, const hf_chunk *c, hf_chunk *out, int max_out) {
+  if (!d || !c || !out || max_out < 1) return 0;
+  if (c->n_mods <= HF_SECTION_MAX_MODS || max_out == 1) {
+    out[0] = *c;
+    return 1;
+  }
+
+  // The axis to cut along: the one the section is longest in, in grid cells.
+  int minx = 1 << 20, maxx = -(1 << 20), miny = 1 << 20, maxy = -(1 << 20);
+  for (int i = 0; i < c->n_mods; i++) {
+    const hf_module *m = &d->mods[c->mods[i]];
+    if (m->gx < minx) minx = m->gx;
+    if (m->gx > maxx) maxx = m->gx;
+    if (m->gy < miny) miny = m->gy;
+    if (m->gy > maxy) maxy = m->gy;
+  }
+  const bool along_x = (maxx - minx) >= (maxy - miny);
+
+  int parts = (c->n_mods + HF_SECTION_MAX_MODS - 1) / HF_SECTION_MAX_MODS;
+  if (parts > max_out) parts = max_out;
+  if (parts < 2) parts = 2;
+
+  // Order the modules along the cut axis, then hand out equal counts.
+  uint8_t order[HF_MOD_MAX];
+  const int n = c->n_mods < HF_MOD_MAX ? c->n_mods : HF_MOD_MAX;
+  for (int i = 0; i < n; i++) order[i] = c->mods[i];
+  for (int i = 1; i < n; i++) {
+    const uint8_t key = order[i];
+    const int kv = along_x ? d->mods[key].gx : d->mods[key].gy;
+    int j = i - 1;
+    while (j >= 0 && (along_x ? d->mods[order[j]].gx : d->mods[order[j]].gy) > kv) {
+      order[j + 1] = order[j];
+      j--;
+    }
+    order[j + 1] = key;
+  }
+
+  int wrote = 0;
+  for (int k = 0; k < parts; k++) {
+    // Ceiling division, so the first parts take the extra modules rather than
+    // the last one carrying a remainder nobody looks at.
+    const int lo = (k * n + parts - 1) / parts;
+    const int hi = ((k + 1) * n + parts - 1) / parts;
+    if (hi <= lo) continue;
+
+    hf_chunk *o = &out[wrote];
+    memset(o, 0, sizeof *o);
+    int pminx = 1 << 20, pminy = 1 << 20, pmaxx = -(1 << 20), pmaxy = -(1 << 20);
+    float sx = 0.0f, sy = 0.0f;
+    for (int i = lo; i < hi; i++) {
+      const uint8_t idx = order[i];
+      const hf_module *m = &d->mods[idx];
+      o->mods[o->n_mods++] = idx;
+      o->hp += c->hp; // the section's own hit points, carried by each part
+      sx += m->wx;
+      sy += m->wy;
+      if (m->px < pminx) pminx = m->px;
+      if (m->py < pminy) pminy = m->py;
+      if (m->px + m->pw > pmaxx) pmaxx = m->px + m->pw;
+      if (m->py + m->ph > pmaxy) pmaxy = m->py + m->ph;
+    }
+    if (o->n_mods == 0) continue;
+    o->local_x = sx / (float)o->n_mods;
+    o->local_y = sy / (float)o->n_mods;
+
+    // The same three-pixel margin the section itself gets, so a part keeps the
+    // contour pixels that trace its own edge.
+    const int margin = 3;
+    o->px = pminx - margin < 0 ? 0 : pminx - margin;
+    o->py = pminy - margin < 0 ? 0 : pminy - margin;
+    int x1 = pmaxx + margin, y1 = pmaxy + margin;
+    if (x1 > d->sprite_w) x1 = d->sprite_w;
+    if (y1 > d->sprite_h) y1 = d->sprite_h;
+    o->pw = x1 - o->px;
+    o->ph = y1 - o->py;
+    wrote++;
+  }
+  if (wrote == 0) {
+    out[0] = *c;
+    return 1;
+  }
+  return wrote;
+}
+
+int hf_debris_spawn_section(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
+                            const hf_chunk *c, float dirx, float diry, hf_rng *rng) {
+  const hf_ship_design *d = parent ? parent->design : NULL;
+  if (!d || !c || c->n_mods <= 0) return 0;
+
+  hf_chunk parts[HF_SECTION_PARTS];
+  const int n = hf_debris_split_section(d, c, parts, HF_SECTION_PARTS);
+  if (n <= 1) return hf_debris_spawn_chunk(p, ren, fx, parent, c, dirx, diry, rng) ? 1 : 0;
+
+  // One readback for the whole section, not one per part.
+  //
+  // The readback is the expensive half of cutting a piece — it is a copy of the
+  // entire hull sprite — and cutting a section into ten parts the obvious way
+  // would read the whole artwork ten times in one tick, on the tick a capital
+  // comes apart. The flake path already reads once and cuts many; this is the
+  // same trick one size up.
+  SDL_Surface *argb = read_sprite_argb(ren, hf_ship_sprite(parent), NULL);
+  int made = 0;
+  for (int k = 0; k < n; k++) {
+    hf_sprite *sp = argb ? cut_sprite_from_argb(ren, d, &parts[k], argb, 0, 0) : NULL;
+    if (!sp) {
+      // No artwork to cut from: one body, made the ordinary way, rather than
+      // nothing at all. Losing a section entirely is a worse answer than
+      // showing it whole.
+      if (made == 0 && argb == NULL) {
+        if (hf_debris_spawn_chunk(p, ren, fx, parent, c, dirx, diry, rng)) made++;
+      }
+      continue;
+    }
+    if (spawn_body(p, fx, parent, &parts[k], sp, dirx, diry, rng)) made++;
+  }
+  if (argb) SDL_DestroySurface(argb);
+  return made;
 }
 
 int hf_debris_spawn_flakes(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
@@ -348,9 +530,31 @@ void hf_debris_tick(hf_debris_pool *p, hf_fx_pool *fx, float dt, hf_rng *rng) {
       continue;
     }
 
-    const float k = 1.0f / (1.0f + 0.45f * dt);
+    // Slower to come to rest than a spark, and slower than it used to be.
+    //
+    // Wreckage is heavy but it is not under thrust, and 0.45 let a piece that
+    // left a running enemy keep most of two hundred units a second for the whole
+    // of its life. At 0.9 the same piece has lost a third of its speed in the
+    // first second and reads as a hulk tumbling to a stop rather than as one
+    // being flung.
+    const float k = 1.0f / (1.0f + 0.9f * dt);
     b->vx *= k;
     b->vy *= k;
+    // The cap is applied here rather than where the pushes happen, because a
+    // push is not the only thing that can move a body: two overlapping pieces
+    // shove each other apart in hf_debris_collide, and that path used to be able
+    // to leave something doing five hundred units a second with nothing in the
+    // blast that explained it. One place, once a tick, is the invariant — see
+    // HF_DEBRIS_MAX_SPEED.
+    {
+      const float sp2 = b->vx * b->vx + b->vy * b->vy;
+      if (sp2 > HF_DEBRIS_MAX_SPEED * HF_DEBRIS_MAX_SPEED) {
+        const float s = HF_DEBRIS_MAX_SPEED / sqrtf(sp2);
+        b->vx *= s;
+        b->vy *= s;
+      }
+    }
+
     b->x += b->vx * dt;
     b->y += b->vy * dt;
     b->rot += b->ang_vel * dt;
@@ -389,6 +593,23 @@ void hf_debris_tick(hf_debris_pool *p, hf_fx_pool *fx, float dt, hf_rng *rng) {
   // After everything has moved, not before: a body that is pushed out of its
   // neighbour and then integrated would be pushed out of where it no longer is.
   hf_debris_collide(p, dt);
+
+  // And the speed cap has the last word, because a collision is a push too.
+  // Measured with the clamp only in the loop above, the fastest body in a run
+  // was 422 against a cap of 420: two pieces squeezed apart between two ticks
+  // can leave one of them above the ceiling for exactly one tick, which is one
+  // frame of a piece of hull crossing the screen — the thing the cap exists to
+  // stop. A second pass costs 384 comparisons and cannot be argued with.
+  for (int i = 0; i < HF_DEBRIS_MAX; i++) {
+    hf_debris *b = &p->items[i];
+    if (!b->alive) continue;
+    const float sp2 = b->vx * b->vx + b->vy * b->vy;
+    if (sp2 > HF_DEBRIS_MAX_SPEED * HF_DEBRIS_MAX_SPEED) {
+      const float s = HF_DEBRIS_MAX_SPEED / sqrtf(sp2);
+      b->vx *= s;
+      b->vy *= s;
+    }
+  }
 }
 
 // ── the physics that makes a wreck a wreck ───────────────────────────────────

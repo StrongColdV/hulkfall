@@ -419,7 +419,12 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
     wf(&w, p->vy);
     wcol(&w, p->color);
     wf(&w, p->radius);
-    wf(&w, p->life);
+    // The fraction of its flight this round has left, not the seconds. The
+    // renderers fade a round in as it leaves the barrel and out as it expires —
+    // "плавное затухание стрельбы" — and a fade needs to know how far through
+    // its life a round is, which seconds alone cannot say: an autocannon's
+    // round lives a third as long as a lance's.
+    wf(&w, p->life_max > 0.0f ? p->life / p->life_max : 0.0f);
     wf(&w, (float)p->kind);
     wf(&w, p->spin);
     wi(&w, (int32_t)p->from_player);
@@ -1222,6 +1227,19 @@ int hf_bridge_bank_run(hf_bridge *br) {
             (unsigned long long)earned);
   }
   return (int)earned;
+}
+
+// Ends a run the player left rather than one the ship lost, then banks it.
+//
+// Both halves matter and in this order: hf_battle_abandon_run gives the run the
+// outcome the bank needs, and hf_bridge_bank_run then pays it and writes the
+// record through the same path a death takes -- including the "banked %llu
+// salvage but the record would not write" warning, which a leaving player needs
+// to see just as much as a dying one.
+int hf_bridge_abandon_run(hf_bridge *br) {
+  if (!br->running) return 0;
+  hf_battle_abandon_run(&br->battle);
+  return hf_bridge_bank_run(br);
 }
 
 int hf_bridge_meta_selected_ship(hf_bridge *br) {

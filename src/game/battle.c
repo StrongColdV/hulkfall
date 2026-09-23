@@ -866,7 +866,12 @@ static void spill_chunks(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, const h
     // second it comes apart, shed only smoke. That is the one destruction in the
     // game the player is certainly looking at.
     if (worth_a_body) {
-      if (hf_debris_spawn_chunk(&b->debris, ren, &b->fx, ship, ch, dirx, diry, &b->fx_rng)) {
+      // Through the section spawner and not the chunk spawner: a limb large
+      // enough to be half a ship is cut into slabs first, so what leaves a kill
+      // is wreckage rather than a piece of warship under way. See
+      // hf_debris_spawn_section.
+      const int made = hf_debris_spawn_section(&b->debris, ren, &b->fx, ship, ch, dirx, diry, &b->fx_rng);
+      if (made > 0) {
         b->chunks_detached++;
         hf_snd_play_at(HF_SND_SECTION_TORN, cx, cy, b->player.x, b->player.y);
       }
@@ -1819,6 +1824,26 @@ uint64_t hf_battle_bank_run(hf_battle *b, hf_meta *meta) {
   if (b->persist_meta) hf_meta_save(meta);
   b->outcome_banked = true;
   return earned;
+}
+
+// The other way a run ends: the player leaves.
+//
+// This is deliberately the same ending a death produces, field for field that
+// the rest of the simulation reads, because everything downstream of an outcome
+// is already correct for it -- spawning stops, the wing is recalled, the clock
+// stops at the moment the run ended, and hf_battle_bank_run pays the kills,
+// levels and time the run had actually earned. Not a new outcome value: the
+// record has wins and losses, and a run walked away from is a loss.
+//
+// Not the shake or the flash, though. Those are the ship coming apart, and
+// nobody is there to see it.
+void hf_battle_abandon_run(hf_battle *b) {
+  if (!b || b->outcome != HF_RUN_ACTIVE) return;
+  b->outcome = HF_RUN_DEAD;
+  b->outcome_at = b->run_time;
+  b->n_drones = 0;
+  hf_strike_pool_init(&b->strikes);
+  b->spawn_enabled = false;
 }
 
 // ── the tick ─────────────────────────────────────────────────────────────────

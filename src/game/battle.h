@@ -330,6 +330,15 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
 // once: the second call does nothing, which matters because the summary screen
 // is drawn for many frames.
 uint64_t hf_battle_bank_run(hf_battle *b, hf_meta *meta);
+
+// Ends a run because the player walked away from it rather than because the
+// ship was destroyed. A run still in progress has no outcome, so it cannot be
+// banked -- and until this existed, a run lost to a closed window (a desktop
+// binding, a click on the X) paid nothing, while being shot down paid for the
+// kills so far. Leaving is an ending too, and the ordinary bank path pays for
+// it. Does nothing to a run that has already ended.
+void hf_battle_abandon_run(hf_battle *b);
+
 void hf_battle_free(hf_battle *b, SDL_Renderer *ren);
 
 // Fills the projectile pool with one round of every (style, kind) pair the

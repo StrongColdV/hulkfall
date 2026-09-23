@@ -491,11 +491,23 @@ static func draw_bubble(c: CanvasItem, soft: Texture2D, pos: Vector2, membrane: 
 		var age: float = rip_age[k]
 		var fade := 1.0 - age
 		# Grows as it fades, which is what makes it a splash rather than a lamp.
-		var bloom := radius * (0.45 + 0.60 * age)
+		#
+		# And it is the C renderer's size, which it never was. C has drawn this
+		# flash at `r * (0.20 + 0.30 * age)` all along — see draw_shield_events in
+		# render.c — and this file had drifted to `0.45 + 0.60 * age`, two and a
+		# half times the radius: most of the hull it landed on, a soft blue disc
+		# centred on a membrane point that sits a few pixels clear of the plating,
+		# with the field itself invisible by design. Nothing in that frame said
+		# "shield". It looked like a blue blob floating beside a hull, and the
+		# report was exactly that — "голубые пятна у врагов у корпуса, убери, это,
+		# видимо, ошибка". A hit is a flash on the plating, so it is one again: a
+		# third of the area it had, brighter, with the wave along the membrane —
+		# always the honest half of this — left to say where the round stopped.
+		var bloom := radius * (0.20 + 0.30 * age)
 		c.draw_texture_rect(soft, Rect2(impact.x - bloom, impact.y - bloom, bloom * 2.0, bloom * 2.0),
-				false, Color(HIT_BLUE.r, HIT_BLUE.g, HIT_BLUE.b, strength * 0.70))
-		c.draw_circle(impact, maxf(1.6, radius * (0.14 + 0.08 * age) * fade), Color(HIT_CORE.r, HIT_CORE.g,
-				HIT_CORE.b, strength * 0.95))
+				false, Color(HIT_BLUE.r, HIT_BLUE.g, HIT_BLUE.b, strength * 0.85))
+		c.draw_circle(impact, maxf(1.4, radius * (0.08 + 0.06 * age) * fade), Color(HIT_CORE.r, HIT_CORE.g,
+				HIT_CORE.b, strength))
 		if broken:
 			continue
 		var span := 2 + int(round(11.0 * age))

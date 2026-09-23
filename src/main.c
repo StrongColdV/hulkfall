@@ -2304,6 +2304,35 @@ static void test_torn_sections(hf_gfx *g) {
   check(fringe > 0, "torn: and it carries a fringe of what it tore away");
   check(dropped > 0, "torn: while losing pixels along its own edge");
 
+  // Nothing kept may be left hanging in space.
+  //
+  // This is the second report about the same tear: "после разрушения секции
+  // остаются пиксели, оторванные от корпуса". A fringe pixel was decided on its
+  // own roll, so one could be kept next to a support that had just been dropped,
+  // and the piece trailed single pixels through the dark. Counted over the whole
+  // sprite this time rather than over one module's window: a flake can be left
+  // anywhere the piece has an edge, and the report was about what the player sees
+  // rather than about the module the test happens to stand on.
+  int loose = 0, kept_total = 0;
+  for (int y = 0; y < d->sprite->h; y++) {
+    for (int x = 0; x < d->sprite->w; x++) {
+      if (!hf_debris_chunk_keeps_pixel(d, in_chunk, x, y)) continue;
+      kept_total++;
+      // A kept pixel is loose when none of the four pixels it touches was kept.
+      // Diagonal contact does not count: two pixels meeting at a corner are two
+      // specks, not a silhouette.
+      bool held = false;
+      const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+      for (int k = 0; k < 4 && !held; k++) {
+        held = hf_debris_chunk_keeps_pixel(d, in_chunk, x + dx[k], y + dy[k]);
+      }
+      if (!held) loose++;
+    }
+  }
+  check(kept_total > 100, "torn: the piece has pixels to check");
+  check(loose == 0, "torn: and not one of them is left detached from the rest");
+  printf("      (torn flake: %d pixels kept, %d of them detached)\n", kept_total, loose);
+
   // No RNG and no state: the same pixel tears the same way, which is the
   // determinism contract this whole model is under.
   bool same = true;
@@ -3054,6 +3083,243 @@ static void test_run_outcomes(hf_gfx *g) {
   check(hf_meta_load(&reread) && reread.runs == 2 && reread.wins == 1,
         "outcome: both runs survive a round trip to disk");
   remove("/tmp/hulkfall-selftest-meta.dat");
+}
+
+// Half a ship is not a flying body.
+//
+// "Не странно, когда на тебя летит половина корабля?" — it is, and the fix is
+// that a section larger than HF_SECTION_MAX_MODS is cut into parts before it
+// becomes wreckage. What a test can check is not how that looks but that the
+// arithmetic is honest: every module of the section ends up in exactly one part,
+// no part is bigger than the cap, and a section that is already small is left
+// alone as one piece.
+static void test_section_split(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
+    check(false, "split: the battle starts");
+    return;
+  }
+  const hf_ship_design *d = NULL;
+  for (int i = 0; i < b.n_designs; i++) {
+    if (b.designs[i].n_mods > 16) {
+      d = &b.designs[i];
+      break;
+    }
+  }
+  if (!d) {
+    check(false, "split: a hull with modules to cut exists");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+
+  // The worst case is a section that is most of the ship: the connected
+  // component a frigate broken in two leaves behind. Taken as a whole hull's
+  // worth of modules, which is more than any single break produces.
+  hf_chunk whole;
+  memset(&whole, 0, sizeof whole);
+  int take = d->n_mods < 14 ? d->n_mods : 14;
+  int minx = 1 << 20, miny = 1 << 20, maxx = -(1 << 20), maxy = -(1 << 20);
+  float sx = 0.0f, sy = 0.0f;
+  for (int i = 0; i < take; i++) {
+    whole.mods[whole.n_mods++] = (uint8_t)i;
+    const hf_module *m = &d->mods[i];
+    sx += m->wx;
+    sy += m->wy;
+    if (m->px < minx) minx = m->px;
+    if (m->py < miny) miny = m->py;
+    if (m->px + m->pw > maxx) maxx = m->px + m->pw;
+    if (m->py + m->ph > maxy) maxy = m->py + m->ph;
+  }
+  whole.local_x = sx / (float)whole.n_mods;
+  whole.local_y = sy / (float)whole.n_mods;
+  whole.px = minx;
+  whole.py = miny;
+  whole.pw = maxx - minx;
+  whole.ph = maxy - miny;
+  whole.hp = 40;
+
+  hf_chunk parts[HF_SECTION_PARTS];
+  const int n = hf_debris_split_section(d, &whole, parts, HF_SECTION_PARTS);
+  check(n >= 2, "split: a section this size comes apart into more than one piece");
+
+  int worst = 0, total = 0;
+  bool in_range = true, boxed = true;
+  int seen[HF_MOD_MAX];
+  memset(seen, 0, sizeof seen);
+  for (int k = 0; k < n; k++) {
+    if (parts[k].n_mods > worst) worst = parts[k].n_mods;
+    total += parts[k].n_mods;
+    if (parts[k].pw <= 0 || parts[k].ph <= 0) boxed = false;
+    if (parts[k].px < 0 || parts[k].py < 0 || parts[k].px + parts[k].pw > d->sprite_w ||
+        parts[k].py + parts[k].ph > d->sprite_h) {
+      boxed = false;
+    }
+    for (int i = 0; i < parts[k].n_mods; i++) {
+      const int idx = parts[k].mods[i];
+      if (idx < 0 || idx >= whole.n_mods) in_range = false;
+      else if (seen[idx]) in_range = false;
+      else seen[idx] = 1;
+    }
+  }
+  // The cap, or — for a section so large that even ten parts cannot hold it —
+  // the share that ten parts can. Half a capital's flank is the largest thing
+  // that can come off, and the honest statement of the invariant is this one.
+  const int share = (whole.n_mods + HF_SECTION_PARTS - 1) / HF_SECTION_PARTS;
+  const int allowed = HF_SECTION_MAX_MODS > share ? HF_SECTION_MAX_MODS : share;
+  check(worst <= allowed, "split: and no piece carries more modules than the cap allows");
+  check(total == whole.n_mods, "split: every module of the section lands in a piece");
+  check(in_range, "split: exactly once, and never outside the section it came from");
+  check(boxed, "split: and every piece has a box of its own inside the sprite");
+
+  // A small section is left alone: the split is for half-ships, not for
+  // everything that comes off a hull.
+  hf_chunk small;
+  memset(&small, 0, sizeof small);
+  for (int i = 0; i < HF_SECTION_MAX_MODS && i < d->n_mods; i++) small.mods[small.n_mods++] = (uint8_t)i;
+  small.pw = 8;
+  small.ph = 8;
+  hf_chunk one[HF_SECTION_PARTS];
+  const int n_small = hf_debris_split_section(d, &small, one, HF_SECTION_PARTS);
+  check(n_small == 1 && one[0].n_mods == small.n_mods, "split: a small section is left in one piece");
+
+  // And the extreme: everything a hull has, as one section. A capital torn in
+  // half is this case, and the split has to hold the cap on it too.
+  {
+    hf_chunk all;
+    memset(&all, 0, sizeof all);
+    minx = miny = 1 << 20;
+    maxx = maxy = -(1 << 20);
+    sx = sy = 0.0f;
+    for (int i = 0; i < d->n_mods; i++) {
+      all.mods[all.n_mods++] = (uint8_t)i;
+      const hf_module *m = &d->mods[i];
+      sx += m->wx;
+      sy += m->wy;
+      if (m->px < minx) minx = m->px;
+      if (m->py < miny) miny = m->py;
+      if (m->px + m->pw > maxx) maxx = m->px + m->pw;
+      if (m->py + m->ph > maxy) maxy = m->py + m->ph;
+    }
+    all.local_x = sx / (float)all.n_mods;
+    all.local_y = sy / (float)all.n_mods;
+    all.px = minx;
+    all.py = miny;
+    all.pw = maxx - minx;
+    all.ph = maxy - miny;
+
+    const int n_all = hf_debris_split_section(d, &all, parts, HF_SECTION_PARTS);
+    int worst_all = 0, total_all = 0;
+    for (int k = 0; k < n_all; k++) {
+      if (parts[k].n_mods > worst_all) worst_all = parts[k].n_mods;
+      total_all += parts[k].n_mods;
+    }
+    const int share_all = (all.n_mods + HF_SECTION_PARTS - 1) / HF_SECTION_PARTS;
+    const int allowed_all = HF_SECTION_MAX_MODS > share_all ? HF_SECTION_MAX_MODS : share_all;
+    // As many pieces as the cap needs and no more: ceil(n / cap), never above
+    // the maximum. More pieces than that would be a hull exploding into confetti.
+    int want_parts = (all.n_mods + HF_SECTION_MAX_MODS - 1) / HF_SECTION_MAX_MODS;
+    if (want_parts > HF_SECTION_PARTS) want_parts = HF_SECTION_PARTS;
+    check(n_all == want_parts, "split: a whole hull comes apart into exactly as many pieces as the cap needs");
+    check(total_all == all.n_mods, "split: and still loses no module of it");
+    check(worst_all <= allowed_all, "split: with no piece above its share");
+    printf("      (whole hull of %d modules -> %d pieces, largest %d, allowed %d)\n", all.n_mods, n_all,
+           worst_all, allowed_all);
+  }
+
+  printf("      (section of %d modules -> %d pieces, largest %d, cap %d)\n", whole.n_mods, n, worst,
+         HF_SECTION_MAX_MODS);
+  hf_battle_free(&b, g->ren);
+}
+
+// Wreckage does not outrun the fight it came from.
+//
+// "Остовы врагов слишком быстро летают" — a section used to take the whole of
+// its parent's velocity, and a blast could throw what was already lying around
+// at nine hundred units a second. Both are measured here rather than argued
+// about: the cap is the invariant, and the mean is the part a player actually
+// sees, because a field of wreckage drifting at the speed of the ship that died
+// is what "too fast" meant.
+static void test_wreck_speed(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 21, "swarm", NULL)) {
+    check(false, "wreck: the run starts");
+    return;
+  }
+  float worst = 0.0f;
+  double sum = 0.0;
+  long n = 0;
+  for (int t = 0; t < 90 * (int)HF_TICK_HZ && b.outcome == HF_RUN_ACTIVE; t++) {
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    if (t % 6 != 0) continue; // every tenth of a second, like the harness
+    for (int i = 0; i < HF_DEBRIS_MAX; i++) {
+      const hf_debris *db = &b.debris.items[i];
+      if (!db->alive) continue;
+      const float sp = sqrtf(db->vx * db->vx + db->vy * db->vy);
+      sum += (double)sp;
+      n++;
+      if (sp > worst) worst = sp;
+    }
+  }
+  check(n > 100, "wreck: the run sheds enough wreckage to measure");
+  check(b.debris.spawned > 10, "wreck: and it sheds it from more than one kill");
+  check(worst <= HF_DEBRIS_MAX_SPEED + 0.5f, "wreck: nothing is thrown faster than the cap");
+  check(n > 0 && sum / (double)n < 80.0, "wreck: and the field drifts rather than flies");
+  printf("      (wreck: %llu bodies, mean %.0f u/s over %ld samples, fastest %.0f u/s, cap %.0f)\n",
+         (unsigned long long)b.debris.spawned, n > 0 ? sum / (double)n : 0.0, n, (double)worst,
+         (double)HF_DEBRIS_MAX_SPEED);
+  hf_battle_free(&b, g->ren);
+}
+
+// A run the player walks away from is an ending too, and it pays.
+//
+// Closing the window mid-run used to throw the run away: the run is still
+// ACTIVE, hf_battle_bank_run refuses an ACTIVE run, and the salvage the run had
+// earned went with the window. Leaving was therefore strictly worse than dying,
+// which is the opposite of what a game should do with someone who stops playing.
+// hf_battle_abandon_run is the fix, and this is what checks it.
+static void test_abandon_run(hf_gfx *g) {
+  setenv("HF_META_PATH", "/tmp/hulkfall-selftest-abandon.dat", 1);
+  remove("/tmp/hulkfall-selftest-abandon.dat");
+
+  hf_meta meta;
+  hf_meta_reset(&meta);
+
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 11, "duel", NULL)) {
+    check(false, "abandon: the run starts");
+    return;
+  }
+  // Long enough to have killed something, with the hull held together on
+  // purpose: this case is about leaving, not about surviving.
+  for (int i = 0; i < 45 * (int)HF_TICK_HZ; i++) {
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    hf_ship_heal(&b.player);
+  }
+  check(b.outcome == HF_RUN_ACTIVE, "abandon: the run is still going when the player leaves");
+  check(b.kills > 0, "abandon: the run killed something before it was left");
+  const uint64_t kills = b.kills;
+
+  // An active run cannot be banked, which is the bug this exists for.
+  check(hf_battle_bank_run(&b, &meta) == 0 && meta.runs == 0,
+        "abandon: an unfinished run banks nothing on its own");
+
+  hf_battle_abandon_run(&b);
+  check(b.outcome == HF_RUN_DEAD, "abandon: leaving ends the run as a loss");
+  check(!b.spawn_enabled, "abandon: nothing spawns into a run nobody is playing");
+
+  const uint64_t earned = hf_battle_bank_run(&b, &meta);
+  check(earned > 0, "abandon: the salvage the run had earned is kept");
+  check(meta.runs == 1 && meta.wins == 0, "abandon: the record counts it, as a loss");
+  check(meta.best_kills >= (uint32_t)kills && meta.best_time_s > 0,
+        "abandon: the run's kills and time are recorded");
+
+  check(hf_battle_bank_run(&b, &meta) == 0 && meta.runs == 1,
+        "abandon: leaving twice pays once");
+  hf_battle_abandon_run(&b);
+  check(meta.runs == 1, "abandon: a run that has ended is not ended again");
+
+  hf_battle_free(&b, g->ren);
+  remove("/tmp/hulkfall-selftest-abandon.dat");
 }
 
 // The mixer is the one part of this project whose output nobody can look at.
@@ -4843,6 +5109,9 @@ static int run_selftest(void) {
   test_meta_save();
   test_meta_progress();
   test_run_outcomes(&g);
+  test_abandon_run(&g);
+  test_wreck_speed(&g);
+  test_section_split(&g);
   test_sound();
   test_ship_growth(&g);
   test_rarity_and_luck();

@@ -748,6 +748,15 @@ static void draw_ship_instance(hf_gfx *g, const hf_ship *s, const hf_view *v, fl
   }
 }
 
+
+// A colour at an alpha, scaled by the round's own fade. Same signature as
+// hf_with_alpha, and next to draw_projectiles because that is the only caller:
+// a round is the only thing in the game that fades with its own life.
+static SDL_FColor faded(SDL_FColor c, float a) {
+  c.a = a * c.a;
+  return c;
+}
+
 static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v) {
   SDL_Renderer *ren = g->ren;
   hf_blend(ren, SDL_BLENDMODE_ADD);
@@ -775,7 +784,25 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
     // This is the second renderer and it has to agree with the first: the same
     // change is in shot_fx.gd, and a screenshot of one against the other is the
     // only thing that keeps them honest.
-    const float pr = b->radius * HF_PROJ_DRAW;
+    // Two scales, not one: the kinetic styles are shrunk again, so a bullet, a
+    // needle and a railgun slug are drawn as rounds and the energy styles keep
+    // the size the measurement gave them. hf_proj_draw_scale owns which is
+    // which, next to the style list in projectile.h, and shot_fx.gd reads the
+    // same two numbers out of the generated layout.
+    const float pr = b->radius * hf_proj_draw_scale((int)b->style);
+
+    // Rounds fade in out of the barrel and out again at the end of their flight,
+    // which is the second renderer's half of "сделай плавное затухание стрельбы
+    // врагов". The fraction of its flight a round has left comes from the
+    // simulation, so a slow shell and a fast needle each fade over their own last
+    // fifth of the way. `pc` and `hw` below are the two colours every shape in
+    // the switch is built from, with that fade already in them.
+    const float flight = b->life_max > 0.0f ? b->life / b->life_max : 0.0f;
+    const float fade = fminf(fmaxf(flight / 0.22f, 0.0f), fminf(1.0f, 0.35f + 0.65f * fmaxf(0.0f,
+                                                                     fminf(1.0f, (1.0f - flight) / 0.06f))));
+    if (fade <= 0.01f) continue;
+    const SDL_FColor pc = {b->color.r, b->color.g, b->color.b, b->color.a};
+    const SDL_FColor hw = {1.0f, 1.0f, 1.0f, fade};
 
     // The style comes first, because it is what the weapon said it was. Kind
     // alone was not enough: an ion bolt, a plasma bolt and a point-defence
@@ -790,9 +817,9 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
         // rate rather than flickering with the frame rate.
         const float pulse = 1.0f + 0.16f * sinf(b->spin * 1.7f);
         const float r = pr * z * pulse;
-        hf_blob(ren, sx, sy, r * 2.6f, hf_with_alpha(b->color, 0.22f), hf_with_alpha(b->color, 0.0f), 14);
-        hf_blob(ren, sx, sy, r * 1.5f, hf_with_alpha(b->color, 0.45f), hf_with_alpha(b->color, 0.0f), 12);
-        hf_blob(ren, sx, sy, r * 0.7f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 8);
+        hf_blob(ren, sx, sy, r * 2.6f, faded(pc, 0.22f), faded(pc, 0.0f), 14);
+        hf_blob(ren, sx, sy, r * 1.5f, faded(pc, 0.45f), faded(pc, 0.0f), 12);
+        hf_blob(ren, sx, sy, r * 0.7f, hw, faded(pc, 0.0f), 8);
         break;
       }
       case HF_PROJ_STYLE_ARC: {
@@ -806,11 +833,11 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
           const float j = sinf(b->spin * 2.7f + (float)k * 2.1f) * pr * z * 0.85f;
           const float nx = sx - ux * len * f - uy * j;
           const float ny = sy - uy * len * f + ux * j;
-          hf_line(ren, px, py, nx, ny, hf_with_alpha(b->color, 0.80f));
+          hf_line(ren, px, py, nx, ny, faded(pc, 0.80f));
           px = nx;
           py = ny;
         }
-        hf_blob(ren, sx, sy, pr * z * 0.9f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
+        hf_blob(ren, sx, sy, pr * z * 0.9f, hw, faded(pc, 0.0f), 6);
         break;
       }
       case HF_PROJ_STYLE_CHARGE: {
@@ -821,26 +848,26 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
         hf_blend(ren, SDL_BLENDMODE_BLEND);
         hf_blob(ren, sx, sy, pr * z * 0.85f, hf_rgba(58, 54, 50, 240), hf_rgba(30, 28, 26, 0), 7);
         hf_blend(ren, SDL_BLENDMODE_ADD);
-        hf_blob(ren, sx, sy, pr * z * 0.5f, hf_with_alpha(b->color, 0.30f + 0.70f * blink),
-                hf_with_alpha(b->color, 0.0f), 8);
+        hf_blob(ren, sx, sy, pr * z * 0.5f, faded(pc, 0.30f + 0.70f * blink),
+                faded(pc, 0.0f), 8);
         break;
       }
       case HF_PROJ_STYLE_NEEDLE:
-        hf_line(ren, sx, sy, sx - ux * 11.0f * z, sy - uy * 11.0f * z, hf_with_alpha(b->color, 0.90f));
-        hf_blob(ren, sx, sy, pr * z * 1.4f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
+        hf_line(ren, sx, sy, sx - ux * 11.0f * z, sy - uy * 11.0f * z, faded(pc, 0.90f));
+        hf_blob(ren, sx, sy, pr * z * 1.4f, hw, faded(pc, 0.0f), 6);
         break;
       case HF_PROJ_STYLE_DRONE:
-        hf_line(ren, sx, sy, sx - ux * 9.0f * z, sy - uy * 9.0f * z, hf_with_alpha(b->color, 0.85f));
-        hf_blob(ren, sx, sy, pr * z * 1.8f, hf_with_alpha(b->color, 0.55f), hf_with_alpha(b->color, 0.0f), 8);
+        hf_line(ren, sx, sy, sx - ux * 9.0f * z, sy - uy * 9.0f * z, faded(pc, 0.85f));
+        hf_blob(ren, sx, sy, pr * z * 1.8f, faded(pc, 0.55f), faded(pc, 0.0f), 8);
         break;
       case HF_PROJ_STYLE_LANCE: {
         // A lance is a line rather than a dot, and its length comes from its
         // own speed, so the lance battery draws a longer one than the railgun
         // without either of them stating a length.
         const float len = (18.0f + sp * 0.022f) * z;
-        hf_line(ren, sx, sy, sx - ux * len, sy - uy * len, hf_with_alpha(b->color, 0.95f));
-        hf_line(ren, sx, sy, sx - ux * len * 0.55f, sy - uy * len * 0.55f, HF_WHITE_F);
-        hf_blob(ren, sx, sy, pr * z * 1.7f, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 8);
+        hf_line(ren, sx, sy, sx - ux * len, sy - uy * len, faded(pc, 0.95f));
+        hf_line(ren, sx, sy, sx - ux * len * 0.55f, sy - uy * len * 0.55f, hw);
+        hf_blob(ren, sx, sy, pr * z * 1.7f, hw, faded(pc, 0.0f), 8);
         break;
       }
       default:
@@ -854,21 +881,21 @@ static void draw_projectiles(hf_gfx *g, const hf_proj_pool *p, const hf_view *v)
         // A railgun round is a line, not a dot: the length is the tell that
         // it will go through whatever it meets.
         const float len = 26.0f * z;
-        hf_line(ren, sx, sy, sx - ux * len, sy - uy * len, hf_with_alpha(b->color, 0.95f));
-        hf_line(ren, sx, sy, sx - ux * len * 0.5f, sy - uy * len * 0.5f, HF_WHITE_F);
+        hf_line(ren, sx, sy, sx - ux * len, sy - uy * len, faded(pc, 0.95f));
+        hf_line(ren, sx, sy, sx - ux * len * 0.5f, sy - uy * len * 0.5f, hw);
         break;
       }
       case HF_PROJ_SHELL:
-        hf_blob(ren, sx, sy, pr * z * 1.5f, hf_with_alpha(b->color, 0.95f), hf_rgba(255, 90, 20, 0), 10);
+        hf_blob(ren, sx, sy, pr * z * 1.5f, faded(pc, 0.95f), hf_rgba(255, 90, 20, 0), 10);
         break;
       case HF_PROJ_MISSILE: {
         hf_line(ren, sx, sy, sx - ux * 12.0f * z, sy - uy * 12.0f * z, hf_rgba(255, 150, 60, 150));
-        hf_blob(ren, sx, sy, pr * z * 1.1f, HF_WHITE_F, hf_rgba(255, 160, 60, 0), 8);
+        hf_blob(ren, sx, sy, pr * z * 1.1f, hw, hf_rgba(255, 160, 60, 0), 8);
         break;
       }
       default:
-        hf_line(ren, sx, sy, sx - b->vx * 0.012f * z, sy - b->vy * 0.012f * z, hf_with_alpha(b->color, 0.95f));
-        hf_blob(ren, sx, sy, pr * z, HF_WHITE_F, hf_with_alpha(b->color, 0.0f), 6);
+        hf_line(ren, sx, sy, sx - b->vx * 0.012f * z, sy - b->vy * 0.012f * z, faded(pc, 0.95f));
+        hf_blob(ren, sx, sy, pr * z, hw, faded(pc, 0.0f), 6);
         break;
     }
   }

@@ -35,6 +35,9 @@ var choice := 0
 var hover := -1
 var note := ""
 var note_t := 0.0
+# Why the door is up in the middle of a fight, when it is. Empty for the title
+# screen and for the carrier, where there is nothing to explain.
+var paused_note := ""
 
 # What the menu offers. An array rather than a chain of ifs so the drawing, the
 # keyboard and the mouse all walk the same list and cannot disagree about how
@@ -77,13 +80,23 @@ func open() -> void:
 	open_flag = true
 	choice = 0
 	hover = -1
+	paused_note = ""
 	_fit()
 	visible = true
+	queue_redraw()
+
+# The same door, opened over a fight that is in progress and stopped. The note
+# is the reason, in the player's words rather than the code's.
+func open_pause(note: String) -> void:
+	open()
+	paused_note = note
 	queue_redraw()
 
 func close() -> void:
 	open_flag = false
 	visible = false
+	if battle:
+		battle.menu_closed()
 
 func is_open() -> bool:
 	return open_flag
@@ -115,7 +128,13 @@ func _activate(i: int) -> void:
 			if battle:
 				battle.open_sound_sheet()
 		"QUIT":
-			get_tree().quit(0)
+			# Through the battle, not straight out: a run that is still being
+			# played ends here, and it ends banked. get_tree().quit(0) from this
+			# screen is what made leaving the game cost the run.
+			if battle:
+				battle.leave_game()
+			else:
+				get_tree().quit(0)
 
 func _gui_input(event: InputEvent) -> void:
 	if not open_flag:
@@ -162,7 +181,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			_activate(choice)
 			get_viewport().set_input_as_handled()
 		KEY_ESCAPE:
-			_activate(ITEMS.size() - 1) # the last item, which is the way out
+			# Escape backs out of the screen it is on, which is what it means on
+			# every other screen in this game -- on the cards and the chest it is
+			# the refusal. Here that is the door closing and the fight carrying
+			# on. It used to activate the last item, which is QUIT: the key a
+			# player presses to leave a menu closed the game, and mid-run it took
+			# the run and its salvage with it.
+			close()
 			get_viewport().set_input_as_handled()
 
 # ── drawing ──────────────────────────────────────────────────────────────────
@@ -175,6 +200,8 @@ func _draw() -> void:
 	var cx := _vw() * 0.5
 	_text_centred(cx, _vh() * 0.5 - 150.0, "HULKFALL", AMBER, 76)
 	_text_centred(cx, _vh() * 0.5 - 108.0, "tear enemy ships apart, section by section", STEEL, 17)
+	if paused_note != "":
+		_text_centred(cx, _vh() * 0.5 - 76.0, paused_note, AMBER, 16)
 
 	for i in ITEMS.size():
 		var r := _item_rect(i)

@@ -491,6 +491,14 @@ func _parse_args() -> void:
 			# of the bubble's states can be photographed in a live fight.
 			pose_name = args[i + 1]
 var _freeze := false
+# The player asked the fight to stop: the pause menu is up, or the window lost
+# focus while a run was being played. The simulation is simply not stepped, so
+# nothing moves and nothing is lost -- the ticks that would have happened happen
+# when it resumes, because a paused frame adds nothing to the accumulator.
+var paused := false
+# Whether this window has ever had the keyboard. The focus-loss pause is armed
+# by this and not by the focus state alone; see _process.
+var _ever_focused := false
 var _shot_grace := 3
 var _probe_i := PackedInt32Array()
 var _probe_f := PackedFloat32Array()
@@ -610,6 +618,10 @@ func _ready() -> void:
 		print("hulkfall: skipped %.0fs of the run" % skip_seconds)
 
 	running = true
+	# Closing the window is answered by _notification rather than obeyed on the
+	# spot, because mid-run it is the one action that used to destroy a run
+	# silently. See the close-request handler for what happens instead.
+	get_tree().auto_accept_quit = false
 	# Interactive when someone is actually playing, or when a screenshot asked to
 	# be held on a modal screen. Never otherwise.
 	screens.bind(self, run_interactive())
@@ -1156,11 +1168,26 @@ func _process(delta: float) -> void:
 	if not running:
 		return
 
+	# Losing the keyboard stops the fight.
+	#
+	# This machine plays the game on one half of the screen and talks about it on
+	# the other, so the window spends real time unfocused -- and a run that keeps
+	# ticking while its pilot is typing is a run that ends with nobody at the
+	# controls. Only a window that *had* focus can lose it: a headless render or
+	# a smoke run is never focused in the first place, and must not stop on the
+	# first frame and hang there.
+	var focused := DisplayServer.window_is_focused()
+	if focused:
+		_ever_focused = true
+	elif _ever_focused and not paused and not _freeze and shot_path == "" and not outcome_reached() \
+			and not main_menu.is_open() and not sound_sheet.is_open():
+		open_pause_menu("the window lost focus — the fight is stopped")
+
 	# The simulation runs at its own fixed rate no matter what the frame rate
 	# does. That is not a detail: the C side is deterministic at exactly 60 Hz,
 	# and stepping it by a variable frame time would make the same seed produce
 	# a different run on a different machine.
-	if not _freeze:
+	if not _freeze and not paused:
 		accumulator += min(delta, 0.25)
 		# Sampled before the step, not after. The other order applies the
 		# player's input to the next frame's tick, which reads as the ship
@@ -1328,6 +1355,84 @@ func _unhandled_input(event: InputEvent) -> void:
 				# a mount the picker above owns this key instead.
 				sim.decline()
 				get_viewport().set_input_as_handled()
+
+	# Escape with nothing on screen: the fight stops and the door comes up.
+	#
+	# Every other screen in this game spends Escape on "back out of this", so a
+	# player who wants to stop mid-fight presses it -- and until now that did
+	# nothing whatsoever, which left closing the window as the only way to pause
+	# or to leave a run. There was no pause at all: reading the chat on the other
+	# half of the screen meant being shot at while typing, and the desktop's
+	# close-window binding threw the run, and everything it had earned, away
+	# without a word. The key means stop now, and the menu it opens is where
+	# leaving lives.
+	if running and sim != null and event.keycode == KEY_ESCAPE and not paused \
+			and not outcome_reached() and not _screen_wants_answer() \
+			and not main_menu.is_open() and not sound_sheet.is_open():
+		open_pause_menu("")
+		get_viewport().set_input_as_handled()
+
+# True while a screen is waiting for an answer: the cards, the chest, or the
+# mount picker. Escape belongs to those -- it is the refusal -- and asking the
+# simulation is the only honest way to know, because each screen keeps its own
+# state and the drawing code is not the authority on any of them.
+func _screen_wants_answer() -> bool:
+	if sim == null:
+		return false
+	if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
+		return true
+	if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
+		return true
+	if sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
+		return true
+	return false
+
+# Stopping the fight, and starting it again.
+#
+# Pausing is not freezing: `_freeze` is the screenshot path's "do not advance
+# another tick, the frame is evidence", and a player who pauses is going to
+# resume. Both stop the stepping, which is all either of them needs -- no time
+# is added to the accumulator while it holds, so the run resumes on the tick it
+# stopped on.
+func open_pause_menu(note: String) -> void:
+	paused = true
+	if main_menu:
+		main_menu.open_pause(note)
+	if _key_debug:
+		print("hulkfall: paused%s" % (" (" + note + ")" if note != "" else ""))
+
+func menu_closed() -> void:
+	paused = false
+
+# Called by the menu's QUIT. A run that is still being played ends here, and it
+# ends the way a death ends -- banked, recorded, paid -- rather than being
+# dropped on the floor.
+func leave_game() -> void:
+	if sim != null and running and banked_scrap < 0 and shot_path == "":
+		if not outcome_reached() and sim.is_running():
+			banked_scrap = sim.abandon_run()
+			print("hulkfall: left mid-run, %d salvage banked" % banked_scrap)
+		elif outcome_reached():
+			banked_scrap = sim.bank_run()
+	get_tree().quit(0)
+
+# A close request is not a decision the game may take silently.
+#
+# auto_accept_quit is off, so this is where the window's X, the compositor's
+# close-window key and anything else that asks the window to go away arrives.
+# With nothing to lose it goes straight through. Mid-run it stops instead, pauses
+# and puts the menu up with the reason printed on it: the run is banked from
+# there if the player really does mean to leave, and a close that arrived by
+# accident costs one keypress and nothing else.
+func _notification(what: int) -> void:
+	if what != NOTIFICATION_WM_CLOSE_REQUEST:
+		return
+	if shot_path != "" or not running or sim == null or outcome_reached() or not sim.is_running():
+		if sim != null and running and shot_path == "" and banked_scrap < 0 and outcome_reached():
+			banked_scrap = sim.bank_run()
+		get_tree().quit(0)
+		return
+	open_pause_menu("the window was asked to close — QUIT leaves and keeps the salvage, ESC goes back")
 
 # Called by the main menu. Kept here rather than in the menu so that the menu
 # does not have to know the hangar exists, let alone how to open it.
