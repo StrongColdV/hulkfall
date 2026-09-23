@@ -285,6 +285,7 @@ static int run_battle(const hf_args *a) {
       // Display only: the run itself already resolved its levels. This just
       // puts the screen back on camera so it can be looked at.
       b.interactive = true;
+      b.firing_hold = true; // орудия игрока ждут курка
       b.pending_levels = 1;
       b.choosing = true;
       b.cards[0] = (hf_card){HF_CARD_WEAPON_NEW, HF_WPN_BEAM, 1, (uint8_t)b.n_weapons};
@@ -329,6 +330,7 @@ static int run_battle(const hf_args *a) {
       // fresh chest with every weapon maxed so the screen shows all three
       // things it can do — a legendary, a passive, and the evolution jackpot.
       b.interactive = true;
+      b.firing_hold = true; // орудия игрока ждут курка
       // Keep the run nominally alive so the summary does not draw over the
       // reveal: this is a screenshot of the chest screen, not of an ending.
       b.outcome = HF_RUN_ACTIVE;
@@ -1871,6 +1873,7 @@ static void test_install(hf_gfx *g) {
   // after it measure the bot's rule instead of the player's — which is exactly
   // how this test failed the first time it was run.
   b.interactive = true;
+  b.firing_hold = true; // орудия игрока ждут курка
 
   // A full fit, and a card that offers a weapon anyway. This is the case that
   // used to swallow the card without a word.
@@ -1943,6 +1946,7 @@ static void test_modal_screens(hf_gfx *g) {
     return;
   }
   b.interactive = true;
+  b.firing_hold = true; // орудия игрока ждут курка
 
   // ── the card screen ──
   b.pending_levels = 1;
@@ -2013,6 +2017,7 @@ static void test_decline(hf_gfx *g) {
     return;
   }
   b.interactive = true;
+  b.firing_hold = true; // орудия игрока ждут курка
 
   // A full fit, and a weapon waiting for a mount that has nowhere to go.
   b.n_weapons = HF_WEAPON_SLOTS;
@@ -2367,6 +2372,7 @@ static void test_flak_aa(hf_gfx *g) {
     b.n_weapons = 1;
     hf_weapon_init(&b.weapons[0], (hf_weapon_id)gun);
     b.interactive = true;
+    b.firing_hold = true; // орудия игрока ждут курка
 
     // The mouse east, the aircraft northwest — inside the flak's arc and well
     // inside its reach, and 45 degrees off the nose, so a fixed mount could not
@@ -2438,6 +2444,7 @@ static float craft_dps(hf_gfx *g, uint8_t gun) {
   b.n_weapons = 1;
   hf_weapon_init(&b.weapons[0], (hf_weapon_id)gun);
   b.interactive = true;
+  b.firing_hold = true; // орудия игрока ждут курка
 
   const float px = b.player.x, py = b.player.y;
   const int craft = hf_strike_spawn(&b.strikes, false, px - 260.0f, py - 190.0f, 0.0f);
@@ -4146,6 +4153,36 @@ static void test_yard_seed(hf_gfx *g) {
   hf_hull_art_free(&src);
 }
 
+// The trigger.
+//
+// A player's guns wait for the mouse; a bot's do not, because a bot has no hands
+// and every balance number in this project was measured with the guns firing
+// themselves. The exemption is point defence and the flak — the mounts that
+// answer what is coming at the ship rather than what is in front of it — and
+// this is the check that the line is where it is claimed to be.
+static void test_trigger(hf_gfx *g) {
+  static hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 21, "idle", NULL)) {
+    check(false, "trigger: the battle starts");
+    return;
+  }
+  hf_enemy *e = stage_duel(&b, g->ren, 320.0f, HF_SIZE_FRIGATE);
+  if (!e) {
+    check(false, "trigger: a target is staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  e->ship.shield_max = e->ship.shield = 1.0e6f; // it does not die mid-test
+  b.interactive = true;                          // a person is flying
+  b.firing_hold = false;
+  for (int i = 0; i < 180; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.shots_fired == 0, "trigger: a player's guns do not fire themselves");
+  b.firing_hold = true;
+  for (int i = 0; i < 60; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(b.shots_fired > 0, "trigger: and they fire while the button is held");
+  hf_battle_free(&b, g->ren);
+}
+
 // The broadside arc.
 //
 // A barbette on the beam is the whole reason this cruiser exists, and the arc it
@@ -5274,6 +5311,7 @@ static void test_chest_screen(hf_gfx *g) {
 
   // And closing it gives the world back.
   b.interactive = true;
+  b.firing_hold = true; // орудия игрока ждут курка
   hf_battle_confirm_chest(&b, 0);
   check(!b.opening, "chest: it closes when confirmed");
   hf_battle_tick(&b, g->ren, HF_TICK_DT);
@@ -6750,6 +6788,7 @@ static int run_selftest(void) {
   test_yard_seed(&g);
   test_yard_player(&g);
   test_broadside_arc();
+  test_trigger(&g);
   test_orbits_circle(&g);
   test_system_degradation(&g);
   test_local_armor(&g);

@@ -2261,6 +2261,15 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
       }
     }
 
+    // The trigger. A player's gun does not fire itself: the cooldown is theirs to
+    // spend and the round leaves the barrel while the button is held, so a click
+    // is one volley and a held button is a stream at the gun's own rate. Two
+    // things are exempt, and they are the whole exemption — point defence and the
+    // flak are the mounts whose job is what is coming at the ship rather than
+    // what is in front of it. And a headless run keeps the old behaviour,
+    // because a bot has no hands: every balance number was measured that way.
+    if (b->interactive && !b->firing_hold && !is_point_defence(w->id) && !is_flak(w->id)) continue;
+
     bool did_fire = false;
     const hf_fire_mode mode =
         hf_weapon_try_fire(w, &b->shots, &b->player, tx, ty, tvx, tvy, has_target, &b->rng, &did_fire);
