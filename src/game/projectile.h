@@ -127,6 +127,10 @@ typedef struct {
   // damage, radius, blast, style — and this is the same idea: a fact about the
   // shot that the collision layer cannot infer from the shape of it.
   uint8_t weapon;
+  // Which elemental mods the gun was carrying when it fired: the collision
+  // layer resolves a hit, and it has no way to look up a gun. Bits are
+  // HF_WMOD_BIT_*, and zero for an ordinary round.
+  uint8_t mods;
   uint8_t kind;
   uint8_t style;  // hf_proj_style
   int16_t target; // enemy index a homing round is chasing, or -1

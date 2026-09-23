@@ -332,6 +332,22 @@ void hf_ship_distribute_armor(hf_ship *s);
 // How much of the hull is on fire, 0..1. For the HUD and for the tests.
 float hf_ship_fire_fraction(const hf_ship *s);
 
+// ── what an elemental round does where it lands ──────────────────────────────
+//
+// The collision layer knows a round and a hull, not a gun: these take world
+// coordinates and find the module themselves, which is the same lookup the hit
+// that just happened used.
+//
+// Sets the module at (wx, wy) alight. Returns false when there was nothing
+// there to burn.
+bool hf_ship_ignite_at(hf_ship *s, float wx, float wy, float strength);
+// Fragments into the hull beside the impact: a little damage to the modules
+// around it, and a plate knocked loose. Returns how many modules it touched.
+int hf_ship_shrapnel_at(hf_ship *s, SDL_Renderer *ren, float wx, float wy, float amount);
+// An arc into the next module along from the impact. Returns the module it
+// found, or -1.
+int hf_ship_arc_at(hf_ship *s, SDL_Renderer *ren, float wx, float wy, float amount);
+
 void hf_ship_heal(hf_ship *s);
 
 // Seconds of quiet before a shield starts coming back. Long enough that losing

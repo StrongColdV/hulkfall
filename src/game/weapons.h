@@ -242,6 +242,34 @@ extern const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT];
 #define HF_WEAPON_SLOTS 6
 #define HF_WEAPON_MAX_LEVEL 8
 
+// Elemental mods, fitted to one gun at a time.
+//
+// The player asked for upgrades that go on a *specific* weapon of their
+// choosing, and the game already has the idiom for that: a card names a weapon
+// and the player picks it over the other two. So a mod is not a global buff and
+// not a new weapon — it is a level on a gun, and two weapons of the same kind
+// would not fire alike.
+//
+// The first two change the round as it leaves the barrel (a wider burst, a
+// deeper bite); the last three change what happens where it lands, which is why
+// the round has to carry which mods it was fired with — the collision layer sees
+// a projectile, not the gun that threw it.
+typedef enum {
+  HF_WMOD_MINI_BLAST = 0, // the round bursts on impact
+  HF_WMOD_PENETRATOR,     // and keeps going
+  HF_WMOD_INCENDIARY,     // sets the module it hit alight
+  HF_WMOD_SHRAPNEL,       // throws fragments into the hull beside it
+  HF_WMOD_ELECTRIC,       // arcs into the next module along
+  HF_WMOD_COUNT
+} hf_wpn_mod;
+
+#define HF_WMOD_MAX_LEVEL 3
+// The three landing mods travel in one byte on the round, two bits each, so a
+// level is worth something and not merely present.
+#define HF_WMOD_SHIFT(mod) (2u * ((unsigned)(mod) - (unsigned)HF_WMOD_INCENDIARY))
+#define HF_WMOD_PACK(w, mod) ((uint8_t)((w)->mods[(mod)] << HF_WMOD_SHIFT(mod)))
+#define HF_WMOD_LEVEL(mask, mod) ((uint8_t)(((mask) >> HF_WMOD_SHIFT(mod)) & 0x3u))
+
 typedef struct {
   uint8_t id;
   uint8_t level;
@@ -261,7 +289,15 @@ typedef struct {
   // spin_up. Rises while the gun is firing and falls while it is not, so a
   // rotary that has been quiet has to be brought back up to speed.
   float spin;
+  // Elemental mods, one level each, 0 for a gun that has none.
+  uint8_t mods[HF_WMOD_COUNT];
 } hf_weapon;
+
+// Fits one level of a mod, saturating at HF_WMOD_MAX_LEVEL. Returns true when
+// something changed, so a card can tell whether it did anything.
+bool hf_weapon_add_mod(hf_weapon *w, uint8_t mod);
+// The bits a round from this gun should carry, for the collision layer.
+uint8_t hf_weapon_mod_mask(const hf_weapon *w);
 
 // Level scaling, applied on top of the table row. Kept in one place so that
 // the upgrade cards in milestone 5 and the HUD readout cannot disagree about

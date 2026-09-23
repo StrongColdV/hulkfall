@@ -3664,6 +3664,98 @@ static void test_local_armor(hf_gfx *g) {
   hf_ship_design_free(&d);
 }
 
+// Elemental mods, fitted to one gun.
+//
+// The claim is that a mod is a property of a *gun* and not of the player: two
+// weapons of the same kind with different mods do not fire alike, the two
+// "profile" mods change the round as it leaves the barrel, and the three
+// "landing" mods do something at the impact that can be measured on the hull.
+static void test_weapon_mods(hf_gfx *g) {
+  // Fitting: levels, not flags, and they saturate.
+  {
+    hf_weapon w;
+    hf_weapon_init(&w, HF_WPN_AUTOCANNON);
+    check(w.mods[HF_WMOD_MINI_BLAST] == 0 && w.mods[HF_WMOD_INCENDIARY] == 0,
+          "mods: a new gun carries none");
+    int fitted = 0;
+    for (int i = 0; i < 6; i++) {
+      if (hf_weapon_add_mod(&w, HF_WMOD_INCENDIARY)) fitted++;
+    }
+    check(fitted == HF_WMOD_MAX_LEVEL, "mods: a mod can be fitted up to its maximum and no further");
+    check(w.mods[HF_WMOD_INCENDIARY] == HF_WMOD_MAX_LEVEL, "mods: and it stops there");
+
+    // The same gun, unmodded: this is what "fitted to one weapon" means.
+    hf_weapon other;
+    hf_weapon_init(&other, HF_WPN_AUTOCANNON);
+    check(hf_weapon_mod_mask(&other) == 0, "mods: an unmodded gun of the same kind carries nothing");
+    check(HF_WMOD_LEVEL(hf_weapon_mod_mask(&w), HF_WMOD_INCENDIARY) == HF_WMOD_MAX_LEVEL,
+          "mods: and the round carries the level it was fired at");
+    check(HF_WMOD_LEVEL(hf_weapon_mod_mask(&w), HF_WMOD_SHRAPNEL) == 0,
+          "mods: a mod that was not fitted does not ride along");
+  }
+
+  // Landing effects, measured on a staged hull.
+  static hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 17, "duel", NULL)) {
+    check(false, "mods: the battle starts");
+    return;
+  }
+  hf_enemy *e = stage_duel(&b, g->ren, 340.0f, HF_SIZE_FRIGATE);
+  if (!e || !e->ship.design) {
+    check(false, "mods: a target is staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  const float ex = e->ship.x, ey = e->ship.y;
+
+  check(!hf_ship_ignite_at(&e->ship, ex + 9000.0f, ey, 0.6f), "mods: incendiary on empty space does nothing");
+  check(hf_ship_ignite_at(&e->ship, ex, ey, 0.7f), "mods: incendiary sets the module it lands on alight");
+  check(e->ship.n_fires > 0, "mods: and the hull is burning");
+
+  // Shrapnel: damage to the modules beside the impact, which shows up as hit
+  // points that went down somewhere other than where the round landed.
+  {
+    hf_ship *s = &e->ship;
+    // The module the round landed on is the one nearest the hull's own centre,
+    // because that is where the shot was aimed; its neighbours are the modules
+    // shrapnel is supposed to reach, and they are what the check looks at.
+    int hit_idx = -1;
+    float best = 1e9f;
+    for (int i = 0; i < s->design->n_mods; i++) {
+      if (!s->alive[i]) continue;
+      const hf_module *m = &s->design->mods[i];
+      const float d = m->wx * m->wx + m->wy * m->wy;
+      if (d < best) {
+        best = d;
+        hit_idx = i;
+      }
+    }
+    check(hit_idx >= 0, "mods: the hull has a module where the round landed");
+    uint8_t hp_before[HF_MOD_MAX];
+    memcpy(hp_before, s->hp, sizeof hp_before);
+    hf_ship_shrapnel_at(s, g->ren, ex, ey, 9.0f);
+    int hurt_neighbours = 0;
+    if (hit_idx >= 0) {
+      for (int k = 0; k < 8; k++) {
+        const int nb = s->design->mods[hit_idx].nbr[k];
+        if (nb == HF_MOD_NONE) continue;
+        if (s->hp[nb] < hp_before[nb] || !s->alive[nb]) hurt_neighbours++;
+      }
+    }
+    check(hurt_neighbours > 0, "mods: shrapnel reaches the modules joined to the one that was hit");
+  }
+
+  // Electric: it follows the structure, not the neighbourhood, so it lands on a
+  // module that is actually joined to the one that was hit.
+  {
+    hf_ship *s = &e->ship;
+    const int hit = hf_ship_arc_at(s, g->ren, ex, ey, 4.0f);
+    check(hit >= 0, "mods: an arc finds a module to jump to");
+  }
+
+  hf_battle_free(&b, g->ren);
+}
+
 // The kinetic family, and the one piece of it that is a mechanic rather than a
 // table row: a rotary gun has to spin up.
 //
@@ -5888,6 +5980,7 @@ static int run_selftest(void) {
   test_hull_paint(&g);
   test_fire(&g);
   test_kinetic_family(&g);
+  test_weapon_mods(&g);
   test_local_armor(&g);
   test_sound();
   test_ship_growth(&g);

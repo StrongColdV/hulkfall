@@ -288,6 +288,19 @@ float hf_weapon_damage(const hf_weapon *w) {
   return dmg;
 }
 
+bool hf_weapon_add_mod(hf_weapon *w, uint8_t mod) {
+  if (!w || mod >= HF_WMOD_COUNT) return false;
+  if (w->mods[mod] >= HF_WMOD_MAX_LEVEL) return false;
+  w->mods[mod]++;
+  return true;
+}
+
+uint8_t hf_weapon_mod_mask(const hf_weapon *w) {
+  if (!w) return 0;
+  return (uint8_t)(HF_WMOD_PACK(w, HF_WMOD_INCENDIARY) | HF_WMOD_PACK(w, HF_WMOD_SHRAPNEL) |
+                   HF_WMOD_PACK(w, HF_WMOD_ELECTRIC));
+}
+
 float hf_weapon_cooldown(const hf_weapon *w) {
   const hf_weapon_def *d = &HF_WEAPONS[w->id];
   // Fire rate improves, but never past half the base time — otherwise the
@@ -586,11 +599,17 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
     proto.life = def->life * hf_rng_range(rng, 0.92f, 1.08f);
     proto.damage = damage;
     proto.radius = def->radius;
-    proto.blast = def->blast;
+    // A wider burst and a deeper bite are properties of the round, so they are
+    // settled here, once, where the rest of the volley's profile is settled.
+    // A mini-blast on a gun that already bursts widens it rather than replacing
+    // it, and a penetrator adds a hull to whatever the round already passes
+    // through.
+    proto.blast = def->blast + (float)w->mods[HF_WMOD_MINI_BLAST] * (def->blast > 0.0f ? 14.0f : 26.0f);
     proto.homing = def->homing;
-    proto.pierce = (int8_t)hf_weapon_pierce(def);
+    proto.pierce = (int8_t)(hf_weapon_pierce(def) + w->mods[HF_WMOD_PENETRATOR]);
     proto.from_player = 1;
     proto.weapon = w->id;
+    proto.mods = hf_weapon_mod_mask(w);
     proto.kind = (uint8_t)def->kind;
     proto.style = def->style;
     proto.target = -1;

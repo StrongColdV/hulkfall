@@ -2339,8 +2339,22 @@ static void resolve_collisions(hf_battle *b, SDL_Renderer *ren) {
         if (!hf_ship_hit_test(&e->ship, sx, sy, p->radius)) continue;
 
         hf_hit_result eh;
-        if (!apply_hit(b, ren, &e->ship, false, sx, sy, p->damage, dx, dy, pen_for_projectile(p->kind), HF_HIT_REACH,
-                       &eh)) {
+        const bool landed = apply_hit(b, ren, &e->ship, false, sx, sy, p->damage, dx, dy,
+                                      pen_for_projectile(p->kind), HF_HIT_REACH, &eh);
+        // What the round was carrying, where it landed. The first two mods
+        // changed the round itself (see hf_weapon_fire); these three are about
+        // the impact, and they are applied once per hit rather than per tick of
+        // contact — a round that ignites a module every frame it overlaps would
+        // set the whole ship alight.
+        if (landed && p->mods != 0) {
+          const uint8_t inc = HF_WMOD_LEVEL(p->mods, HF_WMOD_INCENDIARY);
+          const uint8_t shr = HF_WMOD_LEVEL(p->mods, HF_WMOD_SHRAPNEL);
+          const uint8_t arc = HF_WMOD_LEVEL(p->mods, HF_WMOD_ELECTRIC);
+          if (inc) hf_ship_ignite_at(&e->ship, sx, sy, 0.18f + 0.12f * (float)inc);
+          if (shr) hf_ship_shrapnel_at(&e->ship, ren, sx, sy, 3.0f + 2.5f * (float)shr);
+          if (arc) hf_ship_arc_at(&e->ship, ren, sx, sy, 2.0f + 2.0f * (float)arc);
+        }
+        if (!landed) {
           // Nothing here: keep sweeping past it.
           p->px = sx + dx * 12.0f;
           p->py = sy + dy * 12.0f;

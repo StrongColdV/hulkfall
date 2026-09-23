@@ -1993,6 +1993,74 @@ hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng
 
 void hf_ship_ignite_for_test(hf_ship *s, int idx, float strength) { ignite_module(s, idx, strength); }
 
+// ── elemental rounds, at the point of impact ─────────────────────────────────
+
+static int module_at_world(const hf_ship *s, float wx, float wy) {
+  float lx, ly;
+  if (!hf_ship_world_to_local(s, wx, wy, &lx, &ly)) return -1;
+  return nearest_alive_module(s, lx, ly, s->design->cell * 3.0f);
+}
+
+bool hf_ship_ignite_at(hf_ship *s, float wx, float wy, float strength) {
+  const int idx = module_at_world(s, wx, wy);
+  if (idx < 0) return false;
+  ignite_module(s, idx, strength);
+  return true;
+}
+
+int hf_ship_shrapnel_at(hf_ship *s, SDL_Renderer *ren, float wx, float wy, float amount) {
+  const int idx = module_at_world(s, wx, wy);
+  if (idx < 0) return 0;
+  // The same machinery a magazine going off uses on its neighbours, at a
+  // fraction of the strength: fragments are not a blast, they are what a plate
+  // throws when it is hit.
+  hf_hit_result r;
+  memset(&r, 0, sizeof r);
+  r.primary_mod = -1;
+  const int hit = splash_neighbours(s, idx, amount, &r);
+  if (hit > 0) {
+    s->dirty = true;
+    if (ren) rebuild_artwork(s, ren);
+  }
+  return hit;
+}
+
+int hf_ship_arc_at(hf_ship *s, SDL_Renderer *ren, float wx, float wy, float amount) {
+  const int idx = module_at_world(s, wx, wy);
+  if (idx < 0) return -1;
+  // The next module along the hull from the one that was hit: the arc follows
+  // the structure rather than jumping to whatever is nearest in space, so it
+  // reads as current running through a ship.
+  const hf_module *m = &s->design->mods[idx];
+  int best = -1;
+  float best_d = 1e9f;
+  for (int k = 0; k < 8; k++) {
+    const int nb = m->nbr[k];
+    if (nb == HF_MOD_NONE || !s->alive[nb]) continue;
+    const hf_module *o = &s->design->mods[nb];
+    const float d = (float)((o->gx - m->gx) * (o->gx - m->gx) + (o->gy - m->gy) * (o->gy - m->gy));
+    if (d < best_d && d > 0.0f) {
+      best_d = d;
+      best = nb;
+    }
+  }
+  if (best < 0) return -1;
+  const int dmg = (int)(amount + 0.5f);
+  if (s->hp[best] <= dmg) {
+    s->hp[best] = 0;
+    s->alive[best] = 0;
+    s->n_alive--;
+    s->armor_mod[best] = 0.0f;
+    hf_ship_refresh_armor(s);
+    s->dirty = true;
+    if (ren) rebuild_artwork(s, ren);
+  } else {
+    s->hp[best] = (uint8_t)(s->hp[best] - dmg);
+    if (note_module_hit(s, best, m->wx - s->design->mods[best].wx, m->wy - s->design->mods[best].wy)) s->dirty = true;
+  }
+  return best;
+}
+
 // Test seam: kill one module and rebuild the artwork, with none of the damage
 // model in the way.
 //
