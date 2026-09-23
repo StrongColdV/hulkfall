@@ -45,6 +45,18 @@ typedef struct {
 void hf_debris_pool_init(hf_debris_pool *p);
 void hf_debris_pool_free(hf_debris_pool *p, SDL_Renderer *ren);
 
+// Whether a sprite pixel belongs to a detached piece.
+//
+// The piece's own modules, minus a deterministic scatter along its boundary,
+// plus a thinner fringe of the neighbours it tore away with it. Exposed because
+// the shape of a torn section is the one thing about it a test can measure:
+// "sections should follow the hull's geometry, not be square".
+bool hf_debris_chunk_keeps_pixel(const hf_ship_design *d, const uint8_t *in_chunk, int px, int py);
+
+// How far a sprite pixel is from that piece, in pixels, up to `max`: zero for
+// the piece's own pixels, `max + 1` for anything further away than that.
+int hf_debris_chunk_distance(const hf_ship_design *d, const uint8_t *in_chunk, int px, int py, int max);
+
 // Cuts the chunk out of the parent's artwork and launches it. `dirx, diry` is
 // the impact direction, which adds a push on top of the radial kick.
 bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,

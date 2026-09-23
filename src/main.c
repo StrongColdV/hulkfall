@@ -2166,6 +2166,118 @@ static void test_craft_durability(hf_gfx *g) {
   check(flak > cannon, "craft: and the flak lands more of what it fires");
 }
 
+// A section breaks along a torn line, not along the module grid.
+//
+// "Sections should not be square but follow the hull's geometry." The piece is
+// cut out of the parent's artwork by module membership, and modules are grid
+// cells — so the break between a section and the hull it left was a staircase of
+// cell borders. The measurement is the piece's edge: walk the rows across the
+// chunk and look at where the kept pixels begin. On module membership alone that
+// edge is constant for a whole module row; with the tear it moves, and the
+// number of distinct edges is what says so.
+static void test_torn_sections(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
+    check(false, "torn: the battle starts");
+    return;
+  }
+  const hf_ship_design *d = NULL;
+  for (int i = 0; i < b.n_designs; i++) {
+    if (b.designs[i].size == HF_SIZE_FRIGATE && b.designs[i].n_mods > 12) {
+      d = &b.designs[i];
+      break;
+    }
+  }
+  if (!d) {
+    check(false, "torn: a frigate with a hull to measure exists");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+
+  // A chunk of one module and its neighbours, which is what a hit cuts loose.
+  uint8_t in_chunk[HF_MOD_MAX];
+  memset(in_chunk, 0, sizeof in_chunk);
+  const int seed_mod = d->n_mods / 2;
+  in_chunk[seed_mod] = 1;
+  int want = 2;
+  for (int m = 0; m < d->n_mods && want > 0; m++) {
+    if (m == seed_mod) continue;
+    const int reach = abs(d->mods[m].gx - d->mods[seed_mod].gx) + abs(d->mods[m].gy - d->mods[seed_mod].gy);
+    if (reach != 1) continue;
+    in_chunk[m] = 1;
+    want--;
+  }
+
+  // Measured over the module's *grid cell*, not over its inset rectangle: the
+  // tear happens at the cell border, and the artwork rectangle of a module is
+  // inset inside its cell, so a window taken from px/pw would sit entirely on
+  // one side of the line it is supposed to be measuring. The first version of
+  // this test did exactly that and reported one distinct edge either way.
+  const hf_module *m0 = &d->mods[seed_mod];
+  const int cell_x = HF_SPRITE_MARGIN + m0->gx * HF_PX_PER_CELL;
+  const int cell_y = HF_SPRITE_MARGIN + m0->gy * HF_PX_PER_CELL;
+  const int x0 = cell_x - 3 * HF_PX_PER_CELL, x1 = cell_x + 4 * HF_PX_PER_CELL;
+  const int y0 = cell_y, y1 = cell_y + HF_PX_PER_CELL;
+  int plain_edges[64], torn_edges[64];
+  int n_plain = 0, n_torn = 0, fringe = 0, dropped = 0, tear_depth = 0;
+  for (int y = y0; y < y1 && n_plain < 64; y++) {
+    int left_plain = -1, left_torn = -1;
+    for (int x = x0; x < x1; x++) {
+      const int m = hf_ship_module_at_pixel(d, x, y);
+      const bool own = (m >= 0 && m < HF_MOD_MAX && in_chunk[m]);
+      const bool kept = hf_debris_chunk_keeps_pixel(d, in_chunk, x, y);
+      if (own && left_plain < 0) left_plain = x;
+      if (kept && left_torn < 0) left_torn = x;
+      if (!own && kept) {
+        fringe++;
+        const int dep = hf_debris_chunk_distance(d, in_chunk, x, y, 2);
+        if (dep > tear_depth) tear_depth = dep;
+      }
+      if (own && !kept) dropped++;
+    }
+    if (left_plain >= 0) plain_edges[n_plain++] = left_plain;
+    if (left_torn >= 0) torn_edges[n_torn++] = left_torn;
+  }
+  int distinct_plain = 0, distinct_torn = 0;
+  for (int i = 0; i < n_plain; i++) {
+    bool seen = false;
+    for (int k = 0; k < i; k++) {
+      if (plain_edges[k] == plain_edges[i]) seen = true;
+    }
+    if (!seen) distinct_plain++;
+  }
+  for (int i = 0; i < n_torn; i++) {
+    bool seen = false;
+    for (int k = 0; k < i; k++) {
+      if (torn_edges[k] == torn_edges[i]) seen = true;
+    }
+    if (!seen) distinct_torn++;
+  }
+
+  check(n_plain > 4, "torn: the piece has rows to measure");
+  check(distinct_torn > distinct_plain, "torn: the break is a torn line, not the module grid");
+  check(fringe > 0, "torn: and it carries a fringe of what it tore away");
+  check(dropped > 0, "torn: while losing pixels along its own edge");
+
+  // No RNG and no state: the same pixel tears the same way, which is the
+  // determinism contract this whole model is under.
+  bool same = true;
+  for (int y = y0; y < y1 && same; y++) {
+    for (int x = x0; x < x1; x++) {
+      const bool a = hf_debris_chunk_keeps_pixel(d, in_chunk, x, y);
+      const bool c = hf_debris_chunk_keeps_pixel(d, in_chunk, x, y);
+      if (a != c) {
+        same = false;
+        break;
+      }
+    }
+  }
+  check(same, "torn: and the same pixel tears the same way twice");
+  printf("      (torn edge: %d distinct edges on the module mask, %d with the tear; %d fringe pixels kept up to %d px deep, %d own pixels dropped)\n",
+         distinct_plain, distinct_torn, fringe, tear_depth, dropped);
+  hf_battle_free(&b, g->ren);
+}
+
 // The table is content, and content has typos. A phase out of order, or a boss
 // index past the end of the roster, would not crash — it would quietly produce
 // a run that never escalates or a boss that never arrives, which is far harder
@@ -4629,6 +4741,7 @@ static int run_selftest(void) {
   test_battle_determinism(&g);
   test_flak_aa(&g);
   test_craft_durability(&g);
+  test_torn_sections(&g);
   test_wave_plan();
   test_boss(&g);
   test_elites(&g);

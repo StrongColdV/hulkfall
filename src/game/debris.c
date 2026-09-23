@@ -2,6 +2,7 @@
 #include "debris.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 void hf_debris_pool_init(hf_debris_pool *p) { memset(p, 0, sizeof *p); }
@@ -39,6 +40,68 @@ static hf_debris *claim(hf_debris_pool *p) {
   return worst;
 }
 
+// A torn edge, not a grid line.
+//
+// The mask is module membership and the modules are grid cells, so the break
+// between a section and the hull it left was a staircase of cell borders: the
+// user's words were "sections should not be square but follow the hull's
+// geometry". The cut is now ragged — pixels of the chunk on its own boundary are
+// dropped in places, and pixels of the neighbouring modules just across the line
+// are kept in places — so the break is a tear rather than a cut.
+//
+// The noise is blocky, two pixels to a decision, because per-pixel noise at this
+// scale reads as dithering along a straight line rather than as a tear: measured
+// per pixel, seventeen pixels of the edge came away and the silhouette was still
+// the grid. The hash is over the pixel's own coordinates, so the same hit tears
+// the same way in every run and no RNG is involved.
+static uint32_t tear_hash(int x, int y, uint32_t salt) {
+  const uint32_t bx = (uint32_t)(x >> 1), by = (uint32_t)(y >> 1);
+  uint32_t h = bx * 73856093u ^ by * 19349663u ^ salt * 83492791u;
+  h ^= h >> 13;
+  h *= 0x85ebca6bu;
+  h ^= h >> 16;
+  return h;
+}
+
+// How far this pixel is from the piece, in pixels, up to `max`. Zero means the
+// pixel is the piece's own. Exported because the depth of a tear is a thing a
+// test can measure and a picture cannot.
+int hf_debris_chunk_distance(const hf_ship_design *d, const uint8_t *in_chunk, int px, int py, int max) {
+  for (int ring = 0; ring <= max; ring++) {
+    for (int dy = -ring; dy <= ring; dy++) {
+      for (int dx = -ring; dx <= ring; dx++) {
+        // Only the ring itself: the inside is a shorter distance and was
+        // already checked.
+        if (ring > 0 && abs(dx) != ring && abs(dy) != ring) continue;
+        const int m = hf_ship_module_at_pixel(d, px + dx, py + dy);
+        if (m >= 0 && m < HF_MOD_MAX && in_chunk[m]) return ring;
+      }
+    }
+  }
+  return max + 1;
+}
+
+// Whether a pixel belongs to the piece. `px, py` are sprite coordinates.
+bool hf_debris_chunk_keeps_pixel(const hf_ship_design *d, const uint8_t *in_chunk, int px, int py) {
+  const int dist = hf_debris_chunk_distance(d, in_chunk, px, py, 2);
+  if (dist > 2) return false;
+  // Rolled once per two-pixel block, so the tear has flakes in it rather than
+  // static.
+  const uint32_t roll = tear_hash(px, py, 0x51u) % 100u;
+  if (dist == 0) {
+    // Its own pixels, except where the tear took a bite out of the edge.
+    const bool interior = hf_debris_chunk_distance(d, in_chunk, px, py, 0) == 0 &&
+                          hf_debris_chunk_distance(d, in_chunk, px + 1, py, 0) == 0 &&
+                          hf_debris_chunk_distance(d, in_chunk, px - 1, py, 0) == 0 &&
+                          hf_debris_chunk_distance(d, in_chunk, px, py + 1, 0) == 0 &&
+                          hf_debris_chunk_distance(d, in_chunk, px, py - 1, 0) == 0;
+    if (interior) return true;
+    return roll < 74u;
+  }
+  if (dist == 1) return roll < 52u;
+  return roll < 22u;
+}
+
 // Copies the chunk's own pixels out of a surface of the parent's artwork.
 //
 // Every pixel is looked up back to the module that owns it, so the copy keeps
@@ -69,8 +132,7 @@ static hf_sprite *cut_sprite_from_argb(SDL_Renderer *ren, const hf_ship_design *
     for (int x = 0; x < c->pw; x++) {
       const int sx = c->px + x - ox, sy = c->py + y - oy;
       if (sx < 0 || sy < 0 || sx >= argb->w || sy >= argb->h) continue;
-      const int m = hf_ship_module_at_pixel(d, c->px + x, c->py + y);
-      if (m < 0 || !in_chunk[m]) continue;
+      if (!hf_debris_chunk_keeps_pixel(d, in_chunk, c->px + x, c->py + y)) continue;
       memcpy(dst_px + (size_t)y * (size_t)dst_pitch + (size_t)x * 4,
              src_px + (size_t)sy * (size_t)src_pitch + (size_t)sx * 4, 4);
     }
