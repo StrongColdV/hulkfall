@@ -4181,8 +4181,14 @@ static void test_yard_player(hf_gfx *g) {
     return;
   }
   check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0, "yard player: the cruiser is in the art registry the run loaded");
-  check(b.player.design && b.player.design->n_mods > 100 && b.player.design->size == HF_SIZE_CAPITAL,
+  // By name, and not by module count: a generated capital also has more than a
+  // hundred modules and also claims to be a capital, which is exactly how this
+  // check passed while the player was flying a generated hull — the art registry
+  // was loaded *after* the design was built, so the drawing was never found.
+  check(b.player.design && b.player.design->name && strcmp(b.player.design->name, "K-03_BROADSIDE") == 0,
         "yard player: and the player flies the drawing rather than a generated hull of the same name");
+  check(b.player.design && b.player.design->n_mods == 147,
+        "yard player: and it is the drawing's own 147 modules, not a generated hull's count");
   int heavies = 0;
   for (int i = 0; i < b.n_weapons; i++) {
     if (b.weapons[i].id == HF_WPN_TWIN_HEAVY) heavies++;

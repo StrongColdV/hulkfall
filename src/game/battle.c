@@ -306,23 +306,6 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   if (!b->query_buf) return false;
   if (!hf_spatial_init(&b->hash, HF_SPATIAL_CELL, HF_ENEMY_HASH_BUCKETS, HF_ENEMY_MAX)) return false;
 
-  // The player's hull comes from the roster, so the hangar's choice means
-  // something. Each is generated with its own faction's silhouette, which is
-  // what makes two starting ships look different and not merely shoot
-  // different.
-  {
-    const hf_player_ship *ps = &HF_PLAYER_SHIPS[b->ship_index];
-    // The hull the player flies: a drawing from the art registry when the ship
-    // names one, a generated hull otherwise. The registry is loaded above, before
-    // this — a player hull that is not in it yet is a silently generated hull
-    // with the wrong name on it.
-    const int drawn = ps->hull ? hf_hull_art_find(&b->art, ps->hull) : -1;
-    if (drawn >= 0) {
-      if (!hf_hull_art_design(&b->art.items[drawn], ren, &b->player_design, b->seed, ps->faction)) return false;
-    } else if (!hf_ship_generate(&b->player_design, ren, &b->rng, ps->faction, ps->size)) {
-      return false;
-    }
-  }
   // Drawn hulls, if there are any. Not an error when there are not: the
   // generated roster is still complete and still what every faction but one
   // uses, which is what "keep them in the tree but do not use them" means.
@@ -350,6 +333,24 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     for (int i = 0; i < 4; i++) hf_hull_art_add(set, PLAYER_DIRS[i]);
   }
   b->art_start = -1;
+
+  // The player's hull comes from the roster, so the hangar's choice means
+  // something. Each is generated with its own faction's silhouette, which is
+  // what makes two starting ships look different and not merely shoot
+  // different.
+  {
+    const hf_player_ship *ps = &HF_PLAYER_SHIPS[b->ship_index];
+    // The hull the player flies: a drawing from the art registry when the ship
+    // names one, a generated hull otherwise. The registry is loaded above, before
+    // this — a player hull that is not in it yet is a silently generated hull
+    // with the wrong name on it.
+    const int drawn = ps->hull ? hf_hull_art_find(&b->art, ps->hull) : -1;
+    if (drawn >= 0) {
+      if (!hf_hull_art_design(&b->art.items[drawn], ren, &b->player_design, b->seed, ps->faction)) return false;
+    } else if (!hf_ship_generate(&b->player_design, ren, &b->rng, ps->faction, ps->size)) {
+      return false;
+    }
+  }
 
   hf_ship_attach(&b->player, &b->player_design, 0.0f, 0.0f, 0.0f);
   b->player.shield_max = HF_PLAYER_SHIELD;
