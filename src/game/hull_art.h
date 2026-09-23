@@ -113,6 +113,10 @@ int hf_hull_art_of_class(const hf_hull_art_set *set, int size_class, int nth);
 // The entry whose name matches, case-insensitively, or -1.
 int hf_hull_art_find(const hf_hull_art_set *set, const char *name);
 
+// The shipyard's palette colour for a module kind, so a map can be written as
+// well as read. False for a kind the palette does not carry.
+bool hf_hull_kind_colour(uint8_t kind, uint8_t *r, uint8_t *g, uint8_t *b);
+
 // ── the bridge to the destruction model ──────────────────────────────────────
 //
 // The damage model is already written and already cuts a hull along hf_module:

@@ -86,6 +86,13 @@ typedef struct {
   // when to fire, so neither moment can be reached with a seed; this builds the
   // scene by hand out of the game's own parts.
   const char *strike_scene;
+  // `--yard-seed DIR`, with `--yard-out DIR` for where the files go. Writes
+  // every drawn hull in DIR back out as the three files the shipyard opens, with
+  // the anatomy the game *guessed* painted as a section map — so the guesses can
+  // be corrected with a mouse instead of argued with. Needs no --shot: it is a
+  // tool, not a mode with a picture.
+  const char *yard_in;
+  const char *yard_out;
   // Shot only: fills the frame with one round of every weapon look the table
   // can produce. Exists because the styles are otherwise only visible by
   // accident, a few at a time, in whatever a run happened to be doing.

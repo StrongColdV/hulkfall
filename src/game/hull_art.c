@@ -741,6 +741,20 @@ static hf_cell_kind section_kind(const SDL_Surface *s, const SDL_PixelFormatDeta
   return best_d <= 4800 ? HF_SECTION_COLOURS[best].kind : HF_CELL_EMPTY;
 }
 
+// The palette colour a module kind is painted in, for the tool that writes a
+// section map rather than reading one. False for a kind the palette does not
+// carry — HF_CELL_EMPTY, which means "nothing here".
+bool hf_hull_kind_colour(uint8_t kind, uint8_t *r, uint8_t *g, uint8_t *b) {
+  for (size_t i = 0; i < SDL_arraysize(HF_SECTION_COLOURS); i++) {
+    if ((uint8_t)HF_SECTION_COLOURS[i].kind != kind) continue;
+    if (r) *r = HF_SECTION_COLOURS[i].r;
+    if (g) *g = HF_SECTION_COLOURS[i].g;
+    if (b) *b = HF_SECTION_COLOURS[i].b;
+    return true;
+  }
+  return false;
+}
+
 static void assign_anatomy(hf_ship_design *out, const hf_hull_art *a) {
   const int gw = out->gw, gh = out->gh;
 

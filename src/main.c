@@ -115,10 +115,133 @@ static void stage_strike(hf_battle *b, SDL_Renderer *ren, const char *scene) {
   b->bot = bot;
 }
 
+// ── the shipyard's seed tool ─────────────────────────────────────────────────
+//
+// `--yard-seed DIR [--yard-out DIR]` writes every drawn hull in DIR back out as
+// the three files the shipyard opens: the artwork, a section map, and the
+// description. The map is of the anatomy the game *guessed* — the bridge ends up
+// wherever the shape suggests rather than where the artist meant it — and the
+// whole point is to hand those guesses back so a person can move the bridge with
+// a mouse instead of arguing with a heuristic.
+//
+// The map is painted per module rectangle in the shipyard's own palette, which
+// is exactly the shape the loader reads back; that round trip is what
+// test_yard_seed measures.
+static const char *yard_class_name(int size_class) {
+  static const char *NAMES[] = {"fighter", "frigate", "destroyer", "cruiser", "capital"};
+  return (size_class >= 0 && size_class < 5) ? NAMES[size_class] : "frigate";
+}
+
+static int yard_write_map(const hf_ship_design *d, const char *path) {
+  SDL_Surface *sec = SDL_CreateSurface(d->sprite_w, d->sprite_h, SDL_PIXELFORMAT_RGBA32);
+  if (!sec) return 0;
+  // Transparent everywhere the map says nothing: the margin of a drawing is not
+  // a section, and a map that paints it would read as a hull the shape of the
+  // canvas.
+  SDL_FillSurfaceRect(sec, NULL, 0);
+  const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(sec->format);
+  int painted = 0;
+  for (int i = 0; i < d->n_mods; i++) {
+    const hf_module *m = &d->mods[i];
+    uint8_t r = 0, g = 0, b = 0;
+    if (!hf_hull_kind_colour(m->kind, &r, &g, &b)) continue;
+    const uint32_t px = SDL_MapRGBA(fmt, NULL, r, g, b, 255);
+    for (int y = m->py; y < m->py + m->ph; y++) {
+      if (y < 0 || y >= sec->h) continue;
+      uint32_t *row = (uint32_t *)((uint8_t *)sec->pixels + (size_t)y * sec->pitch);
+      for (int x = m->px; x < m->px + m->pw; x++) {
+        if (x < 0 || x >= sec->w) continue;
+        row[x] = px;
+      }
+    }
+    painted++;
+  }
+  const bool ok = painted > 0 && hf_png_save_rgba(path, sec);
+  SDL_DestroySurface(sec);
+  return ok ? painted : 0;
+}
+
+// The description, in the shape the shipyard writes and the loader reads. One
+// function for the tool and for the round-trip test, so the file the test loads
+// is the file the tool writes.
+static bool yard_write_json(const hf_ship_design *d, const hf_hull_art *a, const char *path) {
+  FILE *f = fopen(path, "w");
+  if (!f) return false;
+  fprintf(f,
+          "{\n  \"format\": \"hulkfall-ship/1\",\n  \"name\": \"%s\",\n  \"class\": \"%s\",\n"
+          "  \"faction\": \"pirate\",\n  \"length\": %.1f,\n  \"hp_mul\": 1.0,\n  \"speed_mul\": 1.0,\n"
+          "  \"turn_mul\": 1.0,\n"
+          "  \"description\": \"анатомия угадана игрой — подвинь мостик и выгрузи заново\",\n"
+          "  \"sections_from\": \"guesses\",\n"
+          "  \"size\": { \"w\": %d, \"h\": %d },\n  \"mounts\": [\n",
+          a->name, yard_class_name(a->size_class), (double)a->length, d->sprite_w, d->sprite_h);
+  int written = 0;
+  for (int kind = 0; kind < 3; kind++) {
+    const char *type = kind == 0 ? "engine" : kind == 1 ? "gun" : "rcs";
+    const int n = kind == 0 ? a->n_engines : kind == 1 ? a->n_guns : a->n_rcs;
+    for (int i = 0; i < n; i++) {
+      const float x = kind == 0 ? a->engines[i].x : kind == 1 ? a->guns[i].x : a->rcs[i].x;
+      const float y = kind == 0 ? a->engines[i].y : kind == 1 ? a->guns[i].y : a->rcs[i].y;
+      const float r = kind == 0 ? a->engines[i].r : kind == 1 ? a->guns[i].r : a->rcs[i].r;
+      fprintf(f, "%s    { \"type\": \"%s\", \"x\": %.1f, \"y\": %.1f, \"r\": %.1f }",
+              written++ ? ",\n" : "", type, (double)x, (double)y, (double)r);
+    }
+  }
+  fprintf(f, "\n  ]\n}\n");
+  const bool ok = ferror(f) == 0;
+  fclose(f);
+  return ok;
+}
+
+static int run_yard_seed(const hf_args *a) {
+  hf_gfx g;
+  if (!hf_gfx_init(&g, "hulkfall-yard", a->width, a->height, true)) return 1;
+  hf_gfx_post_init(&g);
+
+  static hf_hull_art_set set;
+  memset(&set, 0, sizeof set);
+  const int n = hf_hull_art_load(&set, a->yard_in);
+  if (n <= 0) {
+    fprintf(stderr, "hulkfall: no hulls with artwork in %s\n", a->yard_in);
+    hf_gfx_free(&g);
+    return 1;
+  }
+  const char *out = a->yard_out ? a->yard_out : ".";
+  if (!SDL_CreateDirectory(out)) {
+    // Already there is the normal case, so this is not an error; a path that
+    // cannot be made will fail on the first write and be reported there.
+  }
+  int written = 0;
+  for (int i = 0; i < set.n; i++) {
+    static hf_ship_design d;
+    memset(&d, 0, sizeof d);
+    if (!hf_hull_art_design(&set.items[i], g.ren, &d, 0x5eed, HF_FACTION_PIRATE)) {
+      fprintf(stderr, "hulkfall: %s will not build into a design; skipped\n", set.items[i].name);
+      continue;
+    }
+    char png[1024], sec[1024], json[1024];
+    snprintf(png, sizeof png, "%s/%s.png", out, set.items[i].name);
+    snprintf(sec, sizeof sec, "%s/%s.sections.png", out, set.items[i].name);
+    snprintf(json, sizeof json, "%s/%s.json", out, set.items[i].name);
+    if (!hf_png_save_rgba(png, set.items[i].sprite)) continue;
+    const int painted = yard_write_map(&d, sec);
+    if (painted <= 0) continue;
+    if (!yard_write_json(&d, &set.items[i], json)) continue;
+    written++;
+    printf("  %s: %d modules, %d painted, %d engines, %d guns, %d rcs\n", set.items[i].name, d.n_mods, painted,
+           set.items[i].n_engines, set.items[i].n_guns, set.items[i].n_rcs);
+  }
+  hf_hull_art_free(&set);
+  hf_gfx_free(&g);
+  printf("hulkfall: seeded %d of %d hull(s) from %s into %s\n", written, n, a->yard_in, out);
+  return written > 0 ? 0 : 1;
+}
+
 // The SDL build does not play any more. Godot is the game; what is left on this
 // side is the headless frame the C-side checks compare, and the harness they
 // run in. So there is no window, and a shot path is the only way in.
 static int run_battle(const hf_args *a) {
+  if (a->yard_in) return run_yard_seed(a);
   if (a->shot_path == NULL) {
     fprintf(stderr, "hulkfall: this build does not play; pass --shot PATH\n");
     return 2;
@@ -3951,6 +4074,78 @@ static void test_bridge_decides(hf_gfx *g) {
   }
 }
 
+// The seed tool hands the game's own guesses back to the editor so a person can
+// correct them, and this is that round trip measured: export a hull's guessed
+// anatomy, load the export the way the game loads a ship the editor made, and
+// the second design has to be built out of the same kinds as the first. A
+// palette colour mapped to the wrong kind, a map painted one module out, a JSON
+// the loader reads differently — every one of them lands here as a different
+// census.
+static void yard_census(const hf_ship_design *d, int *counts, int n_kinds) {
+  for (int i = 0; i < n_kinds; i++) counts[i] = 0;
+  for (int i = 0; i < d->n_mods; i++) {
+    if (d->mods[i].kind < n_kinds) counts[d->mods[i].kind]++;
+  }
+}
+
+static void test_yard_seed(hf_gfx *g) {
+  static hf_hull_art_set src;
+  memset(&src, 0, sizeof src);
+  if (hf_hull_art_load(&src, "assets/ships/pirate") <= 0) {
+    check(false, "yard seed: the drawn pirate hulls load");
+    return;
+  }
+  check(true, "yard seed: the drawn pirate hulls load");
+  const int idx = 0;
+  static hf_ship_design before;
+  memset(&before, 0, sizeof before);
+  if (!hf_hull_art_design(&src.items[idx], g->ren, &before, 0x5eed, HF_FACTION_PIRATE)) {
+    check(false, "yard seed: the hull builds into a design");
+    hf_hull_art_free(&src);
+    return;
+  }
+  const char *dir = "/tmp/hulkfall-yard-seed";
+  SDL_CreateDirectory(dir);
+  char png[512], sec[512], json[512];
+  snprintf(png, sizeof png, "%s/%s.png", dir, src.items[idx].name);
+  snprintf(sec, sizeof sec, "%s/%s.sections.png", dir, src.items[idx].name);
+  snprintf(json, sizeof json, "%s/%s.json", dir, src.items[idx].name);
+  check(hf_png_save_rgba(png, src.items[idx].sprite), "yard seed: the artwork is written");
+  check(yard_write_map(&before, sec) > 0, "yard seed: the guessed anatomy is written as a section map");
+  check(yard_write_json(&before, &src.items[idx], json), "yard seed: the description is written");
+
+  static hf_hull_art_set back;
+  memset(&back, 0, sizeof back);
+  const int n = hf_hull_art_load(&back, dir);
+  check(n == 1, "yard seed: the export loads as exactly one ship");
+  if (n == 1) {
+    check(back.items[0].sections != NULL, "yard seed: and its section map is read");
+    check(back.items[0].n_engines == src.items[idx].n_engines &&
+          back.items[0].n_guns == src.items[idx].n_guns && back.items[0].n_rcs == src.items[idx].n_rcs,
+          "yard seed: the mounts survive the trip");
+    check(back.items[0].size_class == src.items[idx].size_class &&
+          fabsf(back.items[0].length - src.items[idx].length) < 0.01f,
+          "yard seed: so do the class and the length");
+    static hf_ship_design after;
+    memset(&after, 0, sizeof after);
+    if (hf_hull_art_design(&back.items[0], g->ren, &after, 0x5eed, HF_FACTION_PIRATE)) {
+      int want[HF_CELL_KIND_COUNT], got[HF_CELL_KIND_COUNT];
+      yard_census(&before, want, HF_CELL_KIND_COUNT);
+      yard_census(&after, got, HF_CELL_KIND_COUNT);
+      int differing = 0;
+      for (int k = 0; k < HF_CELL_KIND_COUNT; k++) {
+        if (want[k] != got[k]) differing++;
+      }
+      check(differing == 0, "yard seed: the ship that comes back is made of the same kinds as the guess");
+      check(after.n_mods == before.n_mods, "yard seed: module for module");
+    } else {
+      check(false, "yard seed: the re-loaded ship builds");
+    }
+  }
+  hf_hull_art_free(&back);
+  hf_hull_art_free(&src);
+}
+
 // The shipyard's own export, loaded by the game.
 //
 // Everything else about the editor is visible on screen while it is being used.
@@ -6492,6 +6687,7 @@ static int run_selftest(void) {
   test_mod_cards(&g);
   test_bridge_decides(&g);
   test_yard_hull(&g);
+  test_yard_seed(&g);
   test_orbits_circle(&g);
   test_system_degradation(&g);
   test_local_armor(&g);

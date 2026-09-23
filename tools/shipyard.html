@@ -79,6 +79,8 @@
   <label class="hint">корпус <input id="hull" type="file" accept="image/png" style="width:150px"></label>
   <button id="openProject">открыть проект</button>
   <input id="proj" type="file" accept=".hfyard,application/json" style="display:none">
+  <button id="openShip" title="корпус PNG + карта секций PNG + json — три файла выгрузки">открыть корабль игры</button>
+  <input id="shipFiles" type="file" multiple accept=".png,.json" style="display:none">
   <button id="saveProject">сохранить проект</button>
   <button id="export">выгрузить корабль</button>
   <span style="flex:1"></span>
@@ -1027,6 +1029,75 @@ function saveProject() {
 }
 document.getElementById("saveProject").onclick = saveProject;
 document.getElementById("openProject").onclick = () => document.getElementById("proj").click();
+
+// The other direction: the three files the game reads, opened back up.
+//
+// This is how a hull that is already flying gets corrected. `hulkfall
+// --yard-seed` writes every drawn ship out with the anatomy the game *guessed*
+// painted on it, and the guess is a starting point rather than an answer — the
+// bridge lands wherever the shape suggested. Pick the three files together,
+// move the bridge with the mouse, export.
+//
+// One subtlety the picker has: `ИМЯ.sections.png` is a PNG like any other, and
+// an import that takes the first PNG for the artwork opens the flat-coloured
+// map as the ship.
+function classifyShipFiles(names) {
+  const isSections = n => /\.sections\.png$/i.test(n);
+  return {
+    hull: names.findIndex(n => /\.png$/i.test(n) && !isSections(n)),
+    sections: names.findIndex(isSections),
+    json: names.findIndex(n => /\.json$/i.test(n)),
+  };
+}
+
+// The project an imported ship becomes: the JSON beside it wins on everything it
+// carries, the file name is the fallback, and the two images are what they are.
+// Separated from the reading of the files so the assembly is the part a test can
+// reach — FileReader needs a person and a file picker, and the shape of the
+// project does not.
+function shipProjectFrom(hullURL, sectionsURL, desc, fallbackName) {
+  const p = { name: fallbackName || "NEW_HULL" };
+  if (desc) Object.assign(p, desc);
+  p.hull = hullURL;
+  if (sectionsURL) p.sections = sectionsURL;
+  return p;
+}
+
+document.getElementById("openShip").onclick = () => document.getElementById("shipFiles").click();
+document.getElementById("shipFiles").onchange = e => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = ""; // the same three files must work a second time
+  if (!files.length) return;
+  const which = classifyShipFiles(files.map(f => f.name));
+  if (which.hull < 0) { note("нужен файл корпуса: ИМЯ.png (карта секций без корпуса не корабль)"); return; }
+  const readURL = f => new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = () => rej(r.error || new Error("не прочитал " + f.name));
+    r.readAsDataURL(f);
+  });
+  const slots = [which.hull, which.sections, which.json].map(i => (i >= 0 ? readURL(files[i]) : Promise.resolve(null)));
+  Promise.all(slots).then(([hullURL, secURL, jsonURL]) => {
+    let desc = null;
+    if (jsonURL) {
+      try {
+        const bin = atob(String(jsonURL).split(",")[1] || "");
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        desc = JSON.parse(new TextDecoder().decode(bytes));
+      } catch (err) {
+        note("json рядом не разобрался (" + err.message + ") — открываю один корпус");
+      }
+    }
+    const p = shipProjectFrom(hullURL, secURL, desc, files[which.hull].name.replace(/\.png$/i, ""));
+    loadProject(p);
+    const guessed = p.sections_from === "guesses";
+    note("корабль открыт: " + (p.name || "") +
+         (!secURL ? " без карты секций"
+                  : guessed ? " — карта собрана из ДОГАДОК игры, подвинь мостик и выгрузи заново"
+                            : " с картой секций"));
+  }).catch(err => note("не прочитал файлы: " + (err && err.message ? err.message : err)));
+};
 document.getElementById("proj").onchange = e => {
   const f = e.target.files[0];
   if (!f) return;
@@ -1542,6 +1613,25 @@ function selfTest() {
   check("проект несёт точки, размер и имя",
         proj.size.w === 64 && proj.mounts.length === 1 && proj.mounts[0].type === "rcs",
         JSON.stringify(proj.mounts) + " " + JSON.stringify(proj.size));
+
+  fresh(64);
+  const pick1 = classifyShipFiles(["C-01.png", "C-01.sections.png", "C-01.json"]);
+  const pick2 = classifyShipFiles(["X.sections.png"]);
+  const pick3 = classifyShipFiles(["SHIP.png", "notes.json"]);
+  check("открытие корабля игры раскладывает три файла по местам",
+        pick1.hull === 0 && pick1.sections === 1 && pick1.json === 2 && pick2.hull === -1 && pick2.sections === 0 &&
+        pick3.hull === 0 && pick3.sections === -1 && pick3.json === 1,
+        JSON.stringify([pick1, pick2, pick3]));
+
+  const imported = shipProjectFrom("data:image/png;base64,AA", "data:image/png;base64,BB",
+                                   { class: "cruiser", length: 90, mounts: [{ type: "gun", x: 1, y: 2, r: 9 }] },
+                                   "C-01_LIGHT_CORVETTE");
+  check("корабль игры собирается в проект: имя из файла, остальное из json",
+        imported.name === "C-01_LIGHT_CORVETTE" && imported.class === "cruiser" && imported.length === 90 &&
+        imported.mounts.length === 1 && imported.hull && imported.sections);
+  const bare = shipProjectFrom("data:image/png;base64,AA", null, null, "ONLY_HULL");
+  check("корпус без json и без карты открывается тоже",
+        bare.name === "ONLY_HULL" && bare.hull && !bare.sections);
 
   fresh(64);
   fill("sensor", 0, 0, 16, 16);

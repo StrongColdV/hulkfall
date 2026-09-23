@@ -74,6 +74,10 @@ void hf_args_usage(const char *argv0) {
           "  --fresh            ignore the saved record and start from nothing\n"
           "  --spike-export DIR dump one hull's bake and damage state for the\n"
           "                     GPU-damage spike, and exit\n"
+          "  --yard-seed DIR    write every drawn hull in DIR back out as the three\n"
+          "                     files the shipyard opens, with the anatomy the game\n"
+          "                     guessed painted as a section map, and exit\n"
+          "  --yard-out DIR     where --yard-seed writes (default: here)\n"
           "  --live             with --bench: use a real window/GPU instead of\n"
           "                     SDL's software rasteriser\n"
           "  --audio            force sound on, even headless\n"
@@ -112,6 +116,8 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
       .organic = false,
       .show_shock = false,
       .strike_scene = NULL,
+      .yard_in = NULL,
+      .yard_out = NULL,
       .bloom = 0.0f,
       .fresh = false,
       .mute = false,
@@ -220,6 +226,12 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
       // the named ones are the other two moments the feature exists to produce.
       if (i + 1 < argc && argv[i + 1][0] != '-') a->strike_scene = argv[++i];
       else a->strike_scene = "launch";
+    } else if (strcmp(arg, "--yard-seed") == 0) {
+      NEED_VALUE();
+      a->yard_in = argv[++i];
+    } else if (strcmp(arg, "--yard-out") == 0) {
+      NEED_VALUE();
+      a->yard_out = argv[++i];
     } else if (strcmp(arg, "--organic") == 0) {
       a->organic = true;
     } else if (strcmp(arg, "--fresh") == 0) {
@@ -251,6 +263,10 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
   } else if (a->shot_path) {
     a->mode = HF_MODE_SHOT;
   }
+
+  // The yard tool is the one thing on this side that writes files without
+  // rendering a frame: it is a converter, not a mode with a picture.
+  if (a->yard_in) return true;
 
   if (a->mode == HF_MODE_SHOT && !a->shot_path) {
     fprintf(stderr, "hulkfall: --shot requires a path\n");
