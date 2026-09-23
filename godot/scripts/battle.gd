@@ -351,6 +351,8 @@ var banked_scrap := -1
 # moment and then held, so the frame that gets saved is exactly that moment.
 var shot_path := ""
 var shot_at := 20.0
+# Set the moment a screenshot run starts writing its file. See _maybe_save_shot.
+var _shot_taken := false
 var _glow := true
 var _show_world := true
 var _show_hud := true
@@ -1392,9 +1394,21 @@ func outcome_reached() -> bool:
 # first update, and the glow needs a frame to settle. Saving on frame one would
 # produce an image of a working game mid-setup and make it look broken.
 func _maybe_save_shot() -> void:
+	# One save per run, and the flag goes up before the first await.
+	#
+	# This function is async — it waits for the frame to be drawn — and `_process`
+	# runs again while it waits, which called it a second time. The second call
+	# reached the save after the first had cleared `shot_path`, so every render
+	# printed `Can't save PNG at path: ''` and `could not write  (7)`. Harmless,
+	# and exactly the kind of noise that hides a real error in a log.
 	_shot_grace -= 1
 	if _shot_grace > 0:
 		return
+	# The flag goes up only once the grace has run out: the countdown needs one
+	# call per frame, so a guard above it stops the save from ever happening.
+	if _shot_taken:
+		return
+	_shot_taken = true
 	if blast_radius > 0.0:
 		# Same reason as the styles parade: through the simulation, so both
 		# builds stage the identical explosion and the two frames are
