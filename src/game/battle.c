@@ -891,7 +891,7 @@ static void spill_chunks(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, const h
 // on screen get a body, and only for hulls near enough to the player to be
 // looked at — the readback that cuts a piece is the expensive half of this, and
 // a fight thirty screens away does not need it.
-#define HF_FLAKE_BODIES 3
+#define HF_FLAKE_BODIES 6
 #define HF_FLAKE_NEAR 1200.0f
 
 static void spill_flakes(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, const hf_hit_result *hit, float dirx,

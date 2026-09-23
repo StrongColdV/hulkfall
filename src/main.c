@@ -1433,6 +1433,70 @@ static hf_enemy *stage_duel(hf_battle *b, SDL_Renderer *ren, float distance, hf_
   return e;
 }
 
+// A gun dies with the section it stands on.
+//
+// The user's sentence: "if a section carried a gun and the section broke, that
+// gun is gone". It was not: the mount search fell back to the nose, so a cruiser
+// with every weapon module shot off kept firing — from the bow, at full damage.
+// The measurement is the enemy's own fire over a stretch of ticks, with the
+// player not shooting at all, so the only rounds in the air are the ones the
+// question is about.
+static void test_guns_die_with_sections(hf_gfx *g) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 31, "idle", NULL)) {
+    check(false, "defang: the battle starts");
+    return;
+  }
+  hf_enemy *e = stage_duel(&b, g->ren, 320.0f, HF_SIZE_FRIGATE);
+  if (!e || !e->ship.design) {
+    check(false, "defang: a target is staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  // It shoots back in this test: the whole point is whether it still can. The
+  // staged duel turns its guns off.
+  e->fire_rate = 0.6f;
+  e->shot_damage = 4.0f;
+  e->lead = 0.5f;
+
+  int armed = 0;
+  for (int m = 0; m < e->ship.design->n_mods; m++) {
+    if (e->ship.design->mods[m].kind == HF_CELL_WEAPON && e->ship.alive[m]) armed++;
+  }
+  check(armed > 0, "defang: the staged hull has guns to lose");
+
+  // Five seconds of fire: the frigate is close enough and pointed at the player.
+  // The pool is read every tick, so a round in flight is counted more than
+  // once: what this measures is that rounds exist, not how many were fired.
+  int seen = 0;
+  for (int t = 0; t < 60 * 5; t++) {
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    for (int i = 0; i < HF_PROJ_MAX; i++) {
+      const hf_proj *p = &b.shots.items[i];
+      if (p->alive && !p->from_player) seen++;
+    }
+  }
+  check(seen > 0, "defang: an armed frigate shoots back");
+
+  // Every weapon module off, and the same five seconds.
+  for (int m = 0; m < e->ship.design->n_mods; m++) {
+    if (e->ship.design->mods[m].kind == HF_CELL_WEAPON) e->ship.alive[m] = 0;
+  }
+  for (int i = 0; i < HF_PROJ_MAX; i++) b.shots.items[i].alive = false;
+  b.shots.live = 0;
+  int after = 0;
+  for (int t = 0; t < 60 * 5; t++) {
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+    for (int i = 0; i < HF_PROJ_MAX; i++) {
+      const hf_proj *p = &b.shots.items[i];
+      if (p->alive && !p->from_player) after++;
+    }
+  }
+  check(after == 0, "defang: and a frigate with no guns left does not fire at all");
+  printf("      (defang: enemy rounds seen while armed %d, after every gun was shot off %d)\n", seen, after);
+  hf_battle_free(&b, g->ren);
+}
+
 static void test_weapons(hf_gfx *g) {
   hf_battle b;
   if (!hf_battle_init(&b, g->ren, 31, "idle", NULL)) {
@@ -4553,6 +4617,7 @@ static int run_selftest(void) {
   test_magazine_and_spine(&g);
   test_breakup(&g);
   test_sandbox_determinism(&g);
+  test_guns_die_with_sections(&g);
   test_weapons(&g);
   test_projectile_reaches_target(&g);
   test_pierce(&g);

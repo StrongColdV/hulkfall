@@ -61,7 +61,7 @@ bool hf_debris_spawn_chunk(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx,
 // HF_FLAKE_MIN_PX across is not worth a texture — it becomes sparks and smoke
 // in the caller instead — and the whole set is cut from a single readback of
 // the sprite, because the readback is the expensive half.
-#define HF_FLAKE_MIN_PX 6
+#define HF_FLAKE_MIN_PX 4
 int hf_debris_spawn_flakes(hf_debris_pool *p, SDL_Renderer *ren, hf_fx_pool *fx, const hf_ship *parent,
                            const hf_flake *flakes, int n, float dirx, float diry, int budget, hf_rng *rng);
 

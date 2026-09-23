@@ -1275,10 +1275,21 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
       }
     }
   } else {
+    const int before_hp = s->hp[idx];
     s->hp[idx] = (uint8_t)(s->hp[idx] - dmg);
     // A module that survives is where the visible-damage model earns its keep.
     if (note_module_hit(s, idx, lx - s->design->mods[idx].wx, ly - s->design->mods[idx].wy)) s->dirty = true;
     if (hf_ship_module_tier(s, idx) >= HF_DMG_CRITICAL) r.mods_critical++;
+
+    // A heavy hit tears a plate off a module that lives through it.
+    //
+    // "Parts should fall off enemies more often" was the report, and measured, a
+    // kill was worth about one and a half destroyed modules: plates only ever
+    // came away when the module behind them died, so a hull being chewed apart
+    // by a hundred rounds shed almost nothing until it broke up. A hit that
+    // takes half a module's remaining hit points now knocks a plate loose as
+    // well, which is the piece the player watches tumble away.
+    if (dmg * 2 >= before_hp) note_flake(s, &r, idx);
   }
 
   // A hull that has lost a third of itself is on fire; it is cheap drama and

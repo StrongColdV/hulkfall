@@ -223,7 +223,18 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   }
 
   // Turn towards the wanted heading, never instantly.
-  const float want_rot = heading_towards(want_x, want_y);
+  //
+  // An orbiter is the exception, and it was a bug not to make it one: ORBIT
+  // steers along the tangent, so the nose followed the tangent too, and the fire
+  // gate wants the nose within 0.55 radians of the target. A frigate ordered to
+  // circle therefore could not shoot at all — measured, five seconds of a
+  // frigate circling a stationary player at 264 units produced exactly zero
+  // rounds. The nose now stays on the player while the hull thrusts along its
+  // tangent, which is what "circles and shoots" means, and what a warship with
+  // turrets does.
+  const bool strafe = (e->ai == HF_AI_ORBIT) && player != NULL;
+  const float want_rot =
+      strafe ? heading_towards(player->x - s->x, player->y - s->y) : heading_towards(want_x, want_y);
   const float d = angle_delta(s->rot, want_rot);
   // The same loss the player suffers: a hull that has lost its manoeuvring
   // thrusters turns like a barge, on both sides of the fight.
@@ -231,11 +242,20 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   s->rot += (d > max_turn) ? max_turn : ((d < -max_turn) ? -max_turn : d);
 
   // Thrust only once roughly aligned: a ship that accelerates while still
-  // turning carves a wide arc and looks like it is sliding.
-  const float align = cosf(d);
-  const float thrust = align > 0.35f ? (align - 0.35f) / 0.65f : 0.0f;
-  const float ax = sinf(s->rot) * e->speed * thrust;
-  const float ay = -cosf(s->rot) * e->speed * thrust;
+  // turning carves a wide arc and looks like it is sliding. A strafing orbiter
+  // is the exception again — it *is* sliding, on purpose, and its thrust is its
+  // tangent rather than its nose.
+  float ax = 0.0f, ay = 0.0f;
+  if (strafe) {
+    const float wl = sqrtf(want_x * want_x + want_y * want_y) + 1e-4f;
+    ax = (want_x / wl) * e->speed;
+    ay = (want_y / wl) * e->speed;
+  } else {
+    const float align = cosf(d);
+    const float thrust = align > 0.35f ? (align - 0.35f) / 0.65f : 0.0f;
+    ax = sinf(s->rot) * e->speed * thrust;
+    ay = -cosf(s->rot) * e->speed * thrust;
+  }
 
   // Same drag model as the player, so the two feel like they share a universe.
   const float k = 1.0f / (1.0f + 2.4f * dt);
@@ -286,19 +306,22 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
       // at a point behind it because the player is sliding sideways looks broken.
       const float to_target = heading_towards(player->x - s->x, player->y - s->y);
       if (fabsf(angle_delta(s->rot, to_target)) < 0.55f) {
-        e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
-        e->muzzle = 1.0f;
-
         // From a mount, not from the nose.
         //
         // Every enemy used to fire from a single point at the bow, which is
         // most of why they read as one weapon on different hulls even after the
         // table was wired in: a broadside fired out of the ship's nose is not a
         // broadside. The mount cycles, so a hull with four guns walks its fire
-        // along them, and a hull whose guns have all been shot off falls back to
-        // the nose and looks like what it is.
-        float mx = s->x + sinf(s->rot) * s->design->length * 0.45f;
-        float my = s->y - cosf(s->rot) * s->design->length * 0.45f;
+        // along them.
+        //
+        // And a hull with no guns left does not fire at all. It used to fall
+        // back to the nose, which meant that shooting every weapon module off a
+        // cruiser changed where its fire came from and nothing else: the gun on
+        // the section was gone but the damage was not. "If a section carried a
+        // gun and the section broke, that gun is gone" — so the search below has
+        // to find a living mount or the volley does not happen.
+        float mx = 0.0f, my = 0.0f;
+        bool has_mount = false;
         {
           const int n_mods = s->design->n_mods;
           for (int k = 0; k < n_mods; k++) {
@@ -308,9 +331,16 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
             const float c = cosf(s->rot), sn = sinf(s->rot);
             mx = s->x + s->design->mods[idx].wx * c - s->design->mods[idx].wy * sn;
             my = s->y + s->design->mods[idx].wx * sn + s->design->mods[idx].wy * c;
+            has_mount = true;
             break;
           }
         }
+        if (!has_mount) {
+          e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
+          return;
+        }
+        e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
+        e->muzzle = 1.0f;
 
         // One volley, with the table's own pattern. Damage is divided between
         // the pellets so a four-round flak burst is not four times the gun.
