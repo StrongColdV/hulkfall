@@ -576,12 +576,18 @@ document.getElementById("showMask").onchange = draw;
 document.getElementById("undo").onclick = undo;
 document.getElementById("redo").onclick = redo;
 document.getElementById("symRight").onclick = mirrorLeftToRight;
+// No confirmation dialog. The button used `confirm`, and a browser that blocks
+// the dialog returns false — so the click did nothing at all and the button
+// looked broken. Clearing is already undoable (snapshot goes on the stack
+// first), so the safe way to ask "did you mean it" is Ctrl+Z, not a modal that
+// may never appear.
 document.getElementById("clearMask").onclick = () => {
-  if (!confirm("Стереть всю разметку секций?")) return;
   snapshot();
   maskCtx.clearRect(0, 0, maskCv.width, maskCv.height);
   countPainted();
   draw();
+  autosave();
+  note("разметка очищена — Ctrl+Z вернёт её обратно");
 };
 document.getElementById("zoomIn").onclick = () => setZoom(state.zoom * 1.25);
 document.getElementById("zoomOut").onclick = () => setZoom(state.zoom / 1.25);
