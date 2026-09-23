@@ -330,8 +330,24 @@ static bool bore_geometry(const hf_ship *s, int idx, SDL_FPoint *bore, SDL_FPoin
     // rather than torn open. As more neighbours die the shape therefore
     // squares off, and a fully surrounded cell removes its whole cell — the
     // cavity becomes one ragged opening.
-    const float circle_r = (float)m->pw * (0.42f + 0.10f * openness) * k;
-    const float square_r = (float)m->pw * 0.54f / fmaxf(fabsf(ca), fabsf(sa));
+    float circle_r = (float)m->pw * (0.42f + 0.10f * openness) * k;
+    float square_r = (float)m->pw * 0.54f / fmaxf(fabsf(ca), fabsf(sa));
+    // At the bow and the stern the hull narrows faster than the grid does: a
+    // module there is wider than the ship is at that row, so a cut the size of
+    // the module takes the whole width of the nose and leaves a step where the
+    // silhouette was tapering. The user's report was that the nose comes apart
+    // crooked. The cut is therefore held to the hull's own half-width at the
+    // module's row — with a little room for the plating that overhangs the grid
+    // — which turns a straight bite across the bow into a wedge that follows it.
+    {
+      const int row = m->gy;
+      if (row >= 0 && row < s->design->gh) {
+        const float hw_local = s->design->halfw[row] * (float)HF_PX_PER_CELL;
+        const float limit = hw_local * 1.15f;
+        if (circle_r > limit) circle_r = limit;
+        if (square_r > limit) square_r = limit;
+      }
+    }
     const float r = circle_r + (square_r - circle_r) * openness;
     const float rc = r + HF_BORE_RIM_PX;
     const float rcx = hx + ca * rc, rcy = hy + sa * rc;
