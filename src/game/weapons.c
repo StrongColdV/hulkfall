@@ -33,6 +33,34 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     [HF_WPN_AUTOCANNON] = {"AUTOCANNON", "AC", 0.22f, 7.0f, 620.0f, 0.85f, 0.045f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
                            0.0f, 2.5f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 620.0f, {255, 226, 150}, HF_FIRE_NORMAL,
                            0.0f, false, HF_MOUNT_TURRET, 2.60f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_GATLING},
+    // ── the kinetic family ──
+    //
+    // Rarity is the drop chance, and it is set against what the gun does rather
+    // than against how it feels: the gatling is a straight upgrade in output
+    // once it is spinning and is therefore common only because it asks the
+    // player to hold the trigger on one target; the main gun is one shot every
+    // two seconds and is the rarest thing in the family because a hit from it
+    // goes through a hull and out the other side.
+    [HF_WPN_GATLING] = {"GATLING", "GAT", 0.12f, 3.2f, 700.0f, 0.80f, 0.075f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
+                        0.0f, 2.2f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 560.0f, {255, 232, 168}, HF_FIRE_NORMAL,
+                        0.0f, false, HF_MOUNT_TURRET, 2.20f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_CYCLONE, 0.9f},
+    // Two barrels, one trigger: the volley is a pair of heavy rounds rather
+    // than one bigger round, so both can bite and a miss costs half the volley.
+    [HF_WPN_TWIN_HEAVY] = {"TWIN HEAVY", "TWIN", 0.55f, 13.0f, 640.0f, 0.90f, 0.030f, 2, HF_SPREAD_RIPPLE, 0.0f, 0.0f, 0,
+                           0.0f, 3.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_PLAIN, 720.0f, {255, 214, 150}, HF_FIRE_NORMAL,
+                           0.0f, false, HF_MOUNT_TURRET, 1.60f, HF_RARITY_UNCOMMON, HF_PAS_TARGETING, HF_WPN_EV_BROADSIDE, 0.0f},
+    // Rotary artillery: two seconds of spin before it is doing what it is for,
+    // and the rounds are artillery rather than bullets — slower, heavier, and
+    // they carry a small blast.
+    [HF_WPN_ROTARY] = {"ROTARY ARTILLERY", "ROT", 0.30f, 11.0f, 520.0f, 1.10f, 0.085f, 1, HF_SPREAD_SWEEP, 0.0f, 26.0f, 0,
+                       0.0f, 4.0f, HF_PROJ_SHELL, HF_PROJ_STYLE_PLAIN, 780.0f, {255, 198, 132}, HF_FIRE_NORMAL,
+                       0.0f, false, HF_MOUNT_TURRET, 1.90f, HF_RARITY_RARE, HF_PAS_GANTRY, HF_WPN_EV_HAILSTORM, 2.0f},
+    // The main gun. One round, a long reload, and it does not stop at the first
+    // hull: `pierce` 1 is one hull *in addition* to the one it hits.
+    [HF_WPN_MAIN_GUN] = {"MAIN GUN", "MAIN", 1.80f, 42.0f, 1250.0f, 1.00f, 0.008f, 1, HF_SPREAD_LANCE, 0.0f, 0.0f, 1,
+                         0.0f, 4.5f, HF_PROJ_SLUG, HF_PROJ_STYLE_LANCE, 1100.0f, {206, 232, 255}, HF_FIRE_NORMAL,
+                         0.0f, false, HF_MOUNT_FIXED, 0.20f, HF_RARITY_LEGENDARY, HF_PAS_HARDENED, HF_WPN_EV_NOVA, 0.0f},
+
     // The railgun fires a lance: three slugs nose to tail down the same line,
     // each carrying a third of the shot. Damage is 36 rather than 34 so that
     // three rounds of 12 lose nothing to the integer truncation every hit
@@ -176,6 +204,24 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     [HF_WPN_EV_HIVE] = {"DRONE HIVE", "HVE", 1.60f, 17.0f, 760.0f, 1.20f, 0.05f, 2, HF_SPREAD_CONE, 0.0f, 0.0f, 0,
                         0.0f, 2.8f, HF_PROJ_BULLET, HF_PROJ_STYLE_DRONE, 700.0f, {210, 255, 220}, HF_FIRE_DRONE,
                         0.0f, false, HF_MOUNT_OMNI, 3.14f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE, HF_EVOLVE_NONE},
+    // ── the kinetic family, evolved ──
+    // Each is its base with the thing the base was holding back removed: the
+    // cyclone fires the gatling's round twice as fast and spins up in half the
+    // time, the broadside turns two barrels into four, the hailstorm drops
+    // artillery while it is still spinning, and the nova is the main gun with
+    // the reload taken out of it.
+    [HF_WPN_EV_CYCLONE] = {"CYCLONE", "CYC", 0.07f, 4.0f, 760.0f, 0.80f, 0.070f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
+                           0.0f, 2.2f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 620.0f, {255, 240, 190}, HF_FIRE_NORMAL,
+                           0.0f, false, HF_MOUNT_TURRET, 2.40f, HF_RARITY_COMMON, HF_EVOLVE_NONE, HF_EVOLVE_NONE, 0.45f},
+    [HF_WPN_EV_BROADSIDE] = {"BROADSIDE", "BRD", 0.42f, 15.0f, 680.0f, 0.95f, 0.055f, 4, HF_SPREAD_RIPPLE, 0.0f, 0.0f, 0,
+                             0.0f, 3.2f, HF_PROJ_SLUG, HF_PROJ_STYLE_PLAIN, 780.0f, {255, 220, 158}, HF_FIRE_NORMAL,
+                             0.0f, false, HF_MOUNT_TURRET, 1.90f, HF_RARITY_UNCOMMON, HF_EVOLVE_NONE, HF_EVOLVE_NONE, 0.0f},
+    [HF_WPN_EV_HAILSTORM] = {"HAILSTORM", "HAI", 0.18f, 13.0f, 560.0f, 1.15f, 0.080f, 1, HF_SPREAD_SWEEP, 0.0f, 34.0f, 0,
+                             0.0f, 4.2f, HF_PROJ_SHELL, HF_PROJ_STYLE_PLAIN, 860.0f, {255, 204, 140}, HF_FIRE_NORMAL,
+                             0.0f, false, HF_MOUNT_TURRET, 2.10f, HF_RARITY_RARE, HF_EVOLVE_NONE, HF_EVOLVE_NONE, 0.85f},
+    [HF_WPN_EV_NOVA] = {"NOVA GUN", "NOVA", 1.10f, 56.0f, 1400.0f, 1.05f, 0.006f, 1, HF_SPREAD_LANCE, 0.0f, 20.0f, 2,
+                        0.0f, 5.0f, HF_PROJ_SLUG, HF_PROJ_STYLE_LANCE, 1200.0f, {214, 238, 255}, HF_FIRE_NORMAL,
+                        0.0f, false, HF_MOUNT_FIXED, 0.24f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE, HF_EVOLVE_NONE, 0.0f},
 };
 
 // How much slop each mount adds on top of whatever the pattern asked for.
@@ -237,7 +283,29 @@ float hf_weapon_cooldown(const hf_weapon *w) {
   // Fire rate improves, but never past half the base time — otherwise the
   // autocannon outscales everything and the choice stops mattering.
   const float k = 1.0f - 0.5f * (float)(w->level - 1) / (float)(HF_WEAPON_MAX_LEVEL - 1);
-  return d->cooldown * k;
+  // ...and a gun whose barrels are turning fires faster than one whose are not.
+  // The factor is capped at a little over half the interval, so a fully spun
+  // rotary is quick but never a laser: what the player bought with the spin-up
+  // is rate, not a different weapon.
+  const float spun = (d->spin_up > 0.0f) ? (1.0f - 0.55f * w->spin) : 1.0f;
+  return d->cooldown * k * spun;
+}
+
+// The spin itself: up while the gun is firing, down while it is not.
+//
+// Called from the weapon tick, before the cooldown is checked, so that a gun
+// which has just fired counts as firing — the alternative is a rotary that
+// never leaves its first round behind.
+void hf_weapon_spin_tick(hf_weapon *w, float dt, bool firing) {
+  const hf_weapon_def *d = &HF_WEAPONS[w->id];
+  if (!w || d->spin_up <= 0.0f) return;
+  // Falling is slower than rising, and deliberately: a rotary that has been
+  // quiet for a moment should still be half up to speed, or the weapon is
+  // unusable in the stop-start fighting this game is made of.
+  const float rate = firing ? (1.0f / d->spin_up) : (1.0f / (d->spin_up * 2.6f));
+  w->spin += firing ? rate * dt : -rate * dt;
+  if (w->spin > 1.0f) w->spin = 1.0f;
+  if (w->spin < 0.0f) w->spin = 0.0f;
 }
 
 // The voice each weapon fires with.

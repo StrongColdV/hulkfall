@@ -3664,6 +3664,68 @@ static void test_local_armor(hf_gfx *g) {
   hf_ship_design_free(&d);
 }
 
+// The kinetic family, and the one piece of it that is a mechanic rather than a
+// table row: a rotary gun has to spin up.
+//
+// Three claims. The family exists with the drop chances it was given; a gun
+// with `spin_up` really does fire faster once its barrels are turning, and one
+// without is unaffected; and the spin is a bounded state that rises while the
+// gun is being worked and falls when it is not — because a spin that only ever
+// rose would be a permanent upgrade the player never has to think about.
+static void test_kinetic_family(hf_gfx *g) {
+  (void)g;
+  struct {
+    uint8_t id;
+    hf_rarity want;
+    bool spins;
+    const char *name;
+  } want[] = {
+      {HF_WPN_AUTOCANNON, HF_RARITY_COMMON, false, "autocannon"},
+      {HF_WPN_GATLING, HF_RARITY_COMMON, true, "gatling"},
+      {HF_WPN_TWIN_HEAVY, HF_RARITY_UNCOMMON, false, "twin heavy"},
+      {HF_WPN_ROTARY, HF_RARITY_RARE, true, "rotary artillery"},
+      {HF_WPN_MAIN_GUN, HF_RARITY_LEGENDARY, false, "main gun"},
+  };
+  for (unsigned i = 0; i < sizeof want / sizeof want[0]; i++) {
+    const hf_weapon_def *d = &HF_WEAPONS[want[i].id];
+    check(d->rarity == (uint8_t)want[i].want, "kinetic: the family is in the drop table at its own tier");
+    check((d->spin_up > 0.0f) == want[i].spins, "kinetic: and spins up exactly where it should");
+    check(d->kind == HF_PROJ_BULLET || d->kind == HF_PROJ_SLUG || d->kind == HF_PROJ_SHELL,
+          "kinetic: every one of them throws a solid round");
+    check(d->blast <= 34.0f, "kinetic: none of them is an area weapon");
+  }
+
+  // A gatling at full spin fires meaningfully faster than one that is cold, and
+  // an autocannon does not care.
+  {
+    hf_weapon w;
+    hf_weapon_init(&w, HF_WPN_GATLING);
+    const float cold = hf_weapon_cooldown(&w);
+    w.spin = 1.0f;
+    const float hot = hf_weapon_cooldown(&w);
+    check(hot < cold * 0.6f, "kinetic: a spun-up gatling fires far faster than a cold one");
+
+    hf_weapon a;
+    hf_weapon_init(&a, HF_WPN_AUTOCANNON);
+    const float base = hf_weapon_cooldown(&a);
+    a.spin = 1.0f;
+    check(hf_weapon_cooldown(&a) == base, "kinetic: a gun with no spin-up ignores the state entirely");
+  }
+
+  // The spin itself: up under fire, down when quiet, never out of range.
+  {
+    hf_weapon w;
+    hf_weapon_init(&w, HF_WPN_ROTARY);
+    check(w.spin == 0.0f, "kinetic: a new rotary starts cold");
+    for (int i = 0; i < 130; i++) hf_weapon_spin_tick(&w, 1.0f / 60.0f, true);
+    const float after_fire = w.spin;
+    check(after_fire > 0.95f, "kinetic: two seconds of fire brings it to full speed");
+    for (int i = 0; i < 400; i++) hf_weapon_spin_tick(&w, 1.0f / 60.0f, false);
+    check(w.spin == 0.0f, "kinetic: and a quiet gun winds back down to nothing");
+    check(after_fire <= 1.0f, "kinetic: the spin never exceeds full");
+  }
+}
+
 // Fire is a system, not a mood.
 //
 // Before this test existed, "on fire" was a number on the hull that made smoke.
@@ -5825,6 +5887,7 @@ static int run_selftest(void) {
   test_damage_follows_the_skin(&g);
   test_hull_paint(&g);
   test_fire(&g);
+  test_kinetic_family(&g);
   test_local_armor(&g);
   test_sound();
   test_ship_growth(&g);

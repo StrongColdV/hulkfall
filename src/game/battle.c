@@ -2041,6 +2041,9 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
     if (w->cd > 0.0f) w->cd -= dt;
     if (w->recoil > 0.0f) w->recoil = fmaxf(0.0f, w->recoil - dt * 6.0f);
     if (w->flash > 0.0f) w->flash = fmaxf(0.0f, w->flash - dt * 9.0f);
+    // Barrels that are turning keep turning: a gun with time left on its
+    // cooldown has just fired and is still being worked.
+    hf_weapon_spin_tick(w, dt, w->cd > 0.0f);
 
     const hf_weapon_def *def = &HF_WEAPONS[w->id];
 

@@ -31,6 +31,23 @@ typedef enum {
   HF_WPN_ARC,            // lightning that jumps between hulls
   HF_WPN_MINES,          // leaves charges behind the ship
   HF_WPN_DRONES,         // escorts that fight on their own
+
+  // ── the kinetic family ──
+  //
+  // Everything here throws a solid round and nothing else: no blast, no beam,
+  // no homing. What separates them is rate, calibre and how long the gun takes
+  // to come up to speed, which is the axis the player actually feels — a
+  // gatling that is already spinning when the target appears is a different
+  // weapon from a main gun that fires once and makes it count.
+  //
+  // They are base weapons, not evolutions, so they drop from the ordinary card
+  // pool and their `rarity` is what decides how often (see roll_rarity in
+  // progress.c — the weights were already there, these rows are what fills
+  // them out).
+  HF_WPN_GATLING,        // spins up, then a stream: weak per round, relentless
+  HF_WPN_TWIN_HEAVY,     // two heavy barrels in one volley
+  HF_WPN_ROTARY,         // slow to spin, then a hail of artillery
+  HF_WPN_MAIN_GUN,       // one shot, through the ship and out the other side
   HF_WPN_BASE_COUNT,
 
   // ── evolved forms ──
@@ -51,6 +68,11 @@ typedef enum {
   HF_WPN_EV_CROWN,
   HF_WPN_EV_MINEFIELD,
   HF_WPN_EV_HIVE,
+  // ...and the ends of the kinetic family's four lines.
+  HF_WPN_EV_CYCLONE,   // the gatling, turned into a wall of rounds
+  HF_WPN_EV_BROADSIDE, // the twin mounts, turned into a rolling salvo
+  HF_WPN_EV_HAILSTORM, // the rotary, at speed, with artillery falling out of it
+  HF_WPN_EV_NOVA,      // the main gun, charged
   HF_WPN_COUNT
 } hf_weapon_id;
 
@@ -171,6 +193,15 @@ typedef struct {
   // opened. Evolved weapons leave both fields at zero — they are the end.
   uint8_t evolve_passive; // hf_passive_id, or HF_EVOLVE_NONE
   uint8_t evolves_into;   // hf_weapon_id, or HF_EVOLVE_NONE
+
+  // Seconds of sustained fire to reach full rate, 0 for a gun that fires at its
+  // rate from the first round. A rotary cannon is not a fast gun that happens to
+  // be slow at first: the barrels have to be turning, and the rate climbing
+  // while they do is the whole feeling of the weapon. The spin is a state of the
+  // *gun* (see hf_weapon.spin), and the rate it produces is applied in
+  // hf_weapon_cooldown — one place, so the player's guns and the enemies' guns
+  // cannot disagree about what a spinning barrel does.
+  float spin_up;
 } hf_weapon_def;
 
 #define HF_EVOLVE_NONE 0xFF
@@ -226,6 +257,10 @@ typedef struct {
   // Which hardpoint the last volley left from, so the flash is drawn on the
   // barrel that actually fired rather than on all of them at once.
   uint8_t muzzle;
+  // How far the barrels have spun up, 0..1, for a weapon whose table row sets
+  // spin_up. Rises while the gun is firing and falls while it is not, so a
+  // rotary that has been quiet has to be brought back up to speed.
+  float spin;
 } hf_weapon;
 
 // Level scaling, applied on top of the table row. Kept in one place so that
@@ -233,6 +268,9 @@ typedef struct {
 // what a level actually buys.
 float hf_weapon_damage(const hf_weapon *w);
 float hf_weapon_cooldown(const hf_weapon *w);
+// Advances a gun's spin. `firing` is what the caller knows and this function
+// does not: the player's guns are firing while they are between shots.
+void hf_weapon_spin_tick(hf_weapon *w, float dt, bool firing);
 int hf_weapon_pellets(const hf_weapon *w);
 
 // How much slop the mount itself contributes, in radians, on top of whatever
