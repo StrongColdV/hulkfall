@@ -281,11 +281,23 @@ func _draw_behind() -> void:
 		var at := pos + Vector2(0.0, aft - length * 0.46 + size * 0.45).rotated(rot)
 		# Narrow across the hull and long along it, which is the one shape an
 		# exhaust plume has; the length grows with how hard the ship is pushing.
+		#
+		# Three layers instead of two, and the third one is the "soft light" half
+		# of the request. This layer is additive, so a wide dim disc is not a
+		# shape on the screen — it is light spilling onto the plating around the
+		# nozzle and into the space behind it, which is what makes a plume read as
+		# a source rather than as a decal. The other two are brighter than they
+		# were and narrower, so the glow pass picks the core up: at an alpha of
+		# 0.34 the brightest thing in the flame never crossed a 0.92 threshold.
+		draw_set_transform(at, rot, Vector2(1.15, 1.5 + 1.8 * push))
+		draw_texture_rect(soft, Rect2(-size * 1.9, -size * 1.9, size * 3.8, size * 3.8), false,
+				Color(1.0, 0.42, 0.13, 0.09 + 0.11 * push))
 		draw_set_transform(at, rot, Vector2(0.55, 0.9 + 1.1 * push))
 		draw_texture_rect(soft, Rect2(-size, -size, size * 2.0, size * 2.0), false,
-				Color(1.0, 0.52, 0.16, 0.26 + 0.34 * push))
-		draw_texture_rect(soft, Rect2(-size * 0.45, -size * 0.45, size * 0.9, size * 0.9), false,
-				Color(1.0, 0.91, 0.72, 0.34 + 0.34 * push))
+				Color(1.0, 0.58, 0.20, 0.30 + 0.38 * push))
+		draw_set_transform(at, rot, Vector2(0.34, 0.78 + 1.05 * push))
+		draw_texture_rect(soft, Rect2(-size * 0.5, -size * 0.5, size, size), false,
+				Color(1.0, 0.95, 0.82, 0.44 + 0.40 * push))
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 		# Manoeuvring thrusters. The user asked for them animated on the sides,
