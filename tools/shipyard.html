@@ -460,7 +460,6 @@ let panStart = null;
 cv.addEventListener("contextmenu", e => e.preventDefault());
 cv.addEventListener("pointerdown", e => {
   if (e.button === 1) { panStart = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop }; return; }
-  if (!state.hull) { note("сначала загрузи корпус PNG — холст примет его размер"); return; }
   const p = pos(e);
   if (state.tool === "engine" || state.tool === "gun") {
     const n = state.marks.filter(m => m.type === state.tool).length + 1;
@@ -603,9 +602,21 @@ window.addEventListener("keydown", e => {
 });
 
 function setHull(img) {
+  // Whatever is already drawn is kept, top-left aligned, rather than wiped: the
+  // guard that used to refuse painting until a hull was loaded existed to stop
+  // work being lost this way, and losing work is not worth a tool that looks
+  // broken.
+  const hadWork = maskCv.width > 0 && maskCv.height > 0;
+  let keep = null;
+  if (hadWork) {
+    keep = document.createElement("canvas");
+    keep.width = maskCv.width; keep.height = maskCv.height;
+    keep.getContext("2d").drawImage(maskCv, 0, 0);
+  }
   state.hull = img;
   cv.width = img.width; cv.height = img.height;
   maskCv.width = img.width; maskCv.height = img.height;
+  if (keep && keep.width > 0 && keep.height > 0) maskCtx.drawImage(keep, 0, 0);
   const scratch = document.createElement("canvas");
   scratch.width = img.width; scratch.height = img.height;
   const sc = scratch.getContext("2d", { willReadFrequently: true });
@@ -621,6 +632,7 @@ document.getElementById("hull").onchange = e => {
   const img = new Image();
   img.onload = () => {
     setHull(img);
+    countPainted();
     note("корпус " + img.width + "×" + img.height + " загружен — размечай секции");
     autosave();
   };
@@ -963,9 +975,15 @@ document.getElementById("validate").onclick = () => {
 document.getElementById("autoOutline").onclick = autoOutline;
 document.getElementById("autoFill").onclick = autoFill;
 
+// The mask surface exists from the start. Until a hull is loaded it was zero by
+// zero, and a stroke painted into a canvas of no size is a stroke that goes
+// nowhere — which is the other half of "I do not see any strokes".
+maskCv.width = cv.width;
+maskCv.height = cv.height;
+countPainted();
 fit();
 sync();
-note("Загрузи корпус PNG, чтобы начать. Всё считается в браузере — ничего никуда не отправляется.");
+note("Можно рисовать сразу. Корпус PNG лучше загрузить первым: холст примет его размер, а нарисованное сохранится.");
 </script>
 </body>
 </html>
