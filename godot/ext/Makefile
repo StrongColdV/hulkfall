@@ -91,6 +91,12 @@ LAYOUT_DEPS := hf_bridge.h $(HFSRC)/engine/core.h $(HFSRC)/game/fx.h $(HFSRC)/ga
                $(HFSRC)/game/damage.h
 
 layout:
+	# The generator writes a copy into $(BUILD) for the staleness check, and
+	# $(BUILD) sits inside the Godot project — so Godot parses it, finds a second
+	# `class_name HfLayout`, and twelve of eighteen scripts stop parsing. That
+	# only showed up when an export made Godot walk the whole project. One
+	# .gdignore keeps the build tree out of the project's script scan.
+	@mkdir -p $(BUILD) && touch $(BUILD)/.gdignore
 	python3 ../tools/gen_layout_gd.py $(LAYOUT_DEPS) $(LAYOUT)
 
 # The generated copy is compared from $(BUILD), which a fresh checkout does not
@@ -99,6 +105,7 @@ layout:
 # by running `make layout`. `make check` runs this first, before anything has
 # been compiled, so the directory has to be made here.
 check-layout:
+	@mkdir -p $(BUILD) && touch $(BUILD)/.gdignore
 	@mkdir -p $(BUILD)
 	@python3 ../tools/gen_layout_gd.py $(LAYOUT_DEPS) $(BUILD)/layout.gd 2>/dev/null
 	@diff -u $(LAYOUT) $(BUILD)/layout.gd >/dev/null 2>&1 || { \
