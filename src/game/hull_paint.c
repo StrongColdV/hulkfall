@@ -942,7 +942,9 @@ static void paint_mark(hp *p) {
       float x, y;
       at(p, r, f, &x, &y);
       const float rad = hf_cv_range(c, 1.8f, 3.6f) * p->px;
-      hf_mat m = mat(p, p->col_plate, 1.2f, 3.0f, 0.55f, 0.5f, 0.2f);
+      float hive_col[3];
+      shade3(p->col_trim, 0.78f, hive_col);
+      hf_mat m = mat(p, hive_col, 1.2f, 3.0f, 0.55f, 0.5f, 0.2f);
       hf_cv_ellipse(c, x, y, rad, rad, &m);
     }
     break;
@@ -952,13 +954,59 @@ static void paint_mark(hp *p) {
   }
 }
 
+// Growths: what a living hull has where a built one has deck furniture.
+//
+// The first version of the flesh skin was ribs over a membrane and a handful of
+// sacs, and next to the metal hulls it looked unfinished — the metal hulls had
+// walkways, cargo, pipes and cleats, and the living ones had a texture. This is
+// the same *idea* in the other vocabulary: rows of nodules along the flanks where
+// the walkways are, a ridge of them down the spine, and tendrils where a built
+// hull would run a conduit. Nothing here is drawn on a built hull and nothing on
+// a built hull is drawn here — the shapes are what separates the two.
+static void paint_growths(hp *p) {
+  hf_canvas *c = &p->cv;
+  const int gh = p->gh;
+  for (int side = -1; side <= 1; side += 2) {
+    const float f = (float)side * 0.66f;
+    for (float r = 1.5f; r < (float)gh - 1.5f; r += 0.9f) {
+      float x, y;
+      at(p, r, f + hf_cv_range(c, -0.05f, 0.05f), &x, &y);
+      const float rad = hf_cv_range(c, 1.1f, 2.4f) * p->px;
+      hf_mat m = mat(p, p->col_bone, hf_cv_range(c, 0.6f, 1.6f), rad * 0.9f, 0.5f, 0.15f, 0.3f);
+      hf_cv_ellipse(c, x, y, rad, rad * 1.25f, &m);
+    }
+  }
+  // A ridge down the spine: bigger nodules, some of them lit from inside.
+  for (float r = 1.2f; r < (float)gh - 1.2f; r += hf_cv_range(c, 1.1f, 2.2f)) {
+    float x, y;
+    at(p, r, hf_cv_range(c, -0.12f, 0.12f), &x, &y);
+    const float rad = hf_cv_range(c, 1.6f, 3.2f) * p->px;
+    const bool lit = hf_cv_rand(c) < 0.4f;
+    hf_mat m = mat(p, lit ? p->col_hot : p->col_bone, hf_cv_range(c, 1.0f, 2.2f), rad, 0.55f,
+                   lit ? 0.7f : 0.0f, 0.25f);
+    hf_cv_ellipse(c, x, y, rad, rad * 1.4f, &m);
+  }
+  // Tendrils, aft-curving, where a built hull would have a pipe run.
+  for (int k = 0; k < 4; k++) {
+    const float f = hf_cv_range(c, -0.7f, 0.7f);
+    const float r0 = hf_cv_range(c, 1.0f, 3.0f);
+    const float r1 = (float)gh - hf_cv_range(c, 1.0f, 3.0f);
+    if (r1 - r0 < 3.0f) continue;
+    hf_mat m = mat(p, p->col_bone, 0.8f, 0.6f, 0.45f, 0.0f, 0.3f);
+    float x0, y0, x1, y1;
+    at(p, r0, f, &x0, &y0);
+    at(p, r1, f + hf_cv_range(c, -0.12f, 0.12f), &x1, &y1);
+    hf_cv_capsule(c, x0, y0, x1, y1, hf_cv_range(c, 0.3f, 0.6f) * p->px, &m);
+  }
+}
+
 // Grown hulls: ribs over a membrane, sacs, and no plating at all. The grid is
 // unchanged — a carapace plate is an armour module — so this is a skin.
 static void paint_flesh(hp *p) {
   hf_canvas *c = &p->cv;
   const hf_ship_design *d = p->d;
   const float gh = (float)d->gh;
-  const float dark[3] = {p->col_hull[0] * 0.55f, p->col_hull[1] * 0.42f, p->col_hull[2] * 0.45f};
+  const float dark[3] = {p->col_hull[0] * 0.40f, p->col_hull[1] * 0.30f, p->col_hull[2] * 0.32f};
   hf_mat membrane = mat(p, dark, 0.6f, 3.0f, 0.35f, 0.0f, 0.35f);
   band(p, p->hw, p->hwt, 0.4f, gh - 0.4f, -0.98f, 0.98f, &membrane);
   // Ribs across the body, thicker at the shoulder.
@@ -977,7 +1025,9 @@ static void paint_flesh(hp *p) {
     float x, y;
     at(p, r, f, &x, &y);
     const float rad = hf_cv_range(c, 2.0f, 4.4f) * p->px;
-    hf_mat sac = mat(p, p->col_trim, 1.0f, 3.4f, 0.6f, 0.45f, 0.25f);
+    float sac_col[3];
+    shade3(p->col_trim, 0.72f, sac_col);
+    hf_mat sac = mat(p, sac_col, 1.0f, 3.4f, 0.6f, 0.45f, 0.25f);
     hf_cv_ellipse(c, x, y, rad, rad * 1.3f, &sac);
   }
 }
@@ -1239,12 +1289,23 @@ bool hf_hull_paint(hf_ship_design *d, SDL_Renderer *ren) {
   {
     float pts[2 * (8 * HF_GRID_MAX + 20)];
     const int n = hull_polygon(&p, 0.0f, pts);
-    // Three pixels of crown over eight of roll: the section of an armoured hull,
-    // and the reason a flat-shaded silhouette never looked like one. Everything
-    // painted on top of this sits on a surface that already curves away at its
-    // edges, so a panel near the edge is lit differently from the same panel on
-    // the centre line without anyone drawing a gradient.
-    hf_mat hull_mat = mat(&p, p.col_hull, 3.2f, 7.0f, 0.16f, 0.0f, 0.25f);
+    // The crown of the hull: a few pixels of lift, rolled off over a width that
+    // follows the beam. This is the section of an armoured hull and the reason a
+    // flat-shaded silhouette never looked like one — everything painted on top
+    // sits on a surface that already curves away at its edges, so the same panel
+    // is lit differently near the edge than on the centre line without anyone
+    // drawing a gradient.
+    //
+    // The roll is proportional, not fixed. At a flat seven pixels a frigate read
+    // as a rounded hull and a capital — four times the beam — read as a box: the
+    // curve was there, and it was a sixteenth of the way across the ship, which
+    // is invisible. A quarter of the half-width, floored and capped, gives every
+    // class the same rounded section.
+    const float beam = p.hw[p.gh / 2];
+    float roll = beam * 0.26f;
+    if (roll < 5.0f) roll = 5.0f;
+    if (roll > 22.0f) roll = 22.0f;
+    hf_mat hull_mat = mat(&p, p.col_hull, 3.2f, roll, 0.16f, 0.0f, 0.25f);
     hf_cv_poly(&p.cv, pts, n, &hull_mat);
   }
 
@@ -1269,6 +1330,7 @@ bool hf_hull_paint(hf_ship_design *d, SDL_Renderer *ren) {
   HF_PASS('s', paint_spine(&p));
   if (p.flesh) {
     HF_PASS('f', paint_flesh(&p));
+    HF_PASS('u', paint_growths(&p));
   } else {
     if (!skip || !strchr(skip, 'm')) {
       for (int i = 0; i < d->n_mods; i++) paint_module(&p, &d->mods[i]);
