@@ -46,6 +46,11 @@ const ITEMS := ["START", "SOUNDS", "QUIT"]
 
 func _ready() -> void:
 	font = ThemeDB.fallback_font
+	# The profile is resolved here as well as in the battle, because a session
+	# that opens on the carrier has a sky and a glow of its own and both are
+	# built before any battle exists. It is idempotent: whichever script gets
+	# there first decides, and the other one reads the answer.
+	HFQuality.resolve(OS.get_cmdline_user_args())
 	# Anchors pinned to the top-left rather than stretched to the full rect.
 	#
 	# A Control under a CanvasLayer has no parent rect for a layout pass to

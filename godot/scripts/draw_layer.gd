@@ -214,7 +214,12 @@ func gather_lights() -> int:
 
 	cand.sort_custom(func(a, b): return a[0] > b[0])
 
-	var n := mini(cand.size(), LIGHT_MAX)
+	# The shader declares twelve slots, so the arrays are always twelve long —
+	# Godot rejects a uniform array whose size disagrees with the declaration.
+	# The *count* is the profile's, though: `low` lights a hull with eight of
+	# them and the four unused slots are zeroed, which costs a shader branch and
+	# no light. See quality.gd.
+	var n := mini(cand.size(), HFQuality.light_max)
 	# The arrays are padded to the shader's declared length: Godot rejects a
 	# uniform array whose size does not match what the shader declares.
 	light_pos.resize(LIGHT_MAX)

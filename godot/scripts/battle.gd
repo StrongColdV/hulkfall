@@ -553,6 +553,15 @@ func _ready() -> void:
 	# depends on them, and a flag that is parsed after the thing it configures
 	# has already been created is a flag that silently does nothing.
 	_parse_args()
+	# The quality profile is resolved between the flags and the scene, which is
+	# the only place it can be: the flags can ask for one, and everything that
+	# honours one is built below. See quality.gd — nothing it decides reaches
+	# the simulation.
+	HFQuality.resolve(OS.get_cmdline_user_args())
+	# --no-glow is a development switch and keeps its meaning over the profile.
+	if not _glow:
+		HFQuality.glow_enabled = false
+	print("hulkfall: %s — %s" % [HFQuality.caption(), HFQuality.reason])
 	# Recorded here rather than at the point of use: the carrier decides whether
 	# to open from this flag, and a screenshot run must not put a menu over the
 	# frame it was asked to render.
@@ -1013,16 +1022,19 @@ func check_snapshot_layout(n_floats: int) -> void:
 func _build_scene() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_CANVAS
-	env.glow_enabled = _glow
-	env.glow_intensity = 1.05
+	# Every number below comes from the quality profile. See quality.gd for why
+	# they are not constants here: the profile is what varies them, and a second
+	# copy of a threshold is a second copy to keep in step.
+	env.glow_enabled = HFQuality.glow_enabled
+	env.glow_intensity = HFQuality.glow_intensity
 	env.glow_strength = 1.0
-	env.glow_bloom = 0.22
+	env.glow_bloom = HFQuality.glow_bloom
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
 	# Only genuinely bright things bloom. Set low enough that the hull lighting
 	# glows too and the whole frame turns to soup; the threshold is doing the
 	# same job the additive blend did for the hand-rolled version — black
 	# contributes nothing — but here it can be tuned rather than faked.
-	env.glow_hdr_threshold = 0.92
+	env.glow_hdr_threshold = HFQuality.glow_threshold
 	env.glow_hdr_scale = 2.0
 	env.set_glow_level(1, 0.4)
 	env.set_glow_level(2, 0.8)

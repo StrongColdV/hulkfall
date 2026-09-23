@@ -115,7 +115,18 @@ fi
 # `--check-only` compiles a script without running anything, headless, in about a
 # second. Every script, every time: the cost of this check is one second times
 # the number of files, and the cost of not having it was an evening.
+#
+# One import first, and it is not optional. A `class_name` reaches other scripts
+# through the project's global class cache in `.godot/`, which is a build
+# artifact and is not in the repository — so a *new* class_name parses as
+# `Identifier "X" not declared in the current scope` in every file that mentions
+# it until something imports the project. That looks exactly like a typo and is
+# not one; it would have made this check fail on a fresh clone for a reason that
+# has nothing to do with the change being checked.
 gd_files=$(ls "$ROOT"/godot/scripts/*.gd 2>/dev/null | wc -l)
+(cd "$ROOT/godot" && XDG_DATA_HOME="$ROOT/godot/.godothome/data" \
+  XDG_CONFIG_HOME="$ROOT/godot/.godothome/config" XDG_CACHE_HOME="$ROOT/godot/.godothome/cache" \
+  timeout 300 ./godot --headless --path . --import >/dev/null 2>&1)
 gd_bad=0
 gd_first=""
 for gd in "$ROOT"/godot/scripts/*.gd; do
