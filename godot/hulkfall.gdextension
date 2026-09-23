@@ -18,3 +18,8 @@ reloadable = false
 
 linux.debug.x86_64 = "res://ext/libhulkfall_godot.so"
 linux.release.x86_64 = "res://ext/libhulkfall_godot.so"
+; The Windows build of the same extension, produced by .build-win/build-win.sh
+; with the same sources and a mingw toolchain. Godot picks the line that
+; matches the platform it is exporting for, so both live here side by side.
+windows.debug.x86_64 = "res://ext/libhulkfall_godot.windows.x86_64.dll"
+windows.release.x86_64 = "res://ext/libhulkfall_godot.windows.x86_64.dll"
