@@ -43,15 +43,18 @@ typedef struct {
   // cooldown — so one value per hull is the whole of what there is to say.
   float muzzle;
   float fire_rate;    // seconds between shots; <= 0 means it never shoots
-  // Which row of HF_WEAPONS this hull is carrying, and which of its own mounts
-  // fired last.
+  // The guns this hull carries, and which of them fires next.
   //
-  // Every enemy in the game used to fire the same round — one colour, one
-  // speed, one size — from a single point at the nose, so a pirate fighter and
-  // a Hegemony cruiser were the same gun on different hulls. The table was
-  // already there and the player was already using it; what was missing on the
-  // enemy side was any reason to look at it.
-  uint8_t weapon;     // hf_weapon_id
+  // Every enemy used to carry exactly one — one row of the weapon table, drawn
+  // at spawn — so a cruiser was a fighter with more hit points: the same round
+  // out of the same gun at the same rhythm, and a fleet read as one weapon on
+  // many hulls. The set is chosen for the *role* at spawn (a brawler the short
+  // guns, a kiter the long ones, a capital three of them) and the index walks it
+  // with the mounts, so a three-gun battleship walks its fire along the hull and
+  // what comes out of a ship can be read off what the ship is doing.
+  uint8_t guns[3];
+  uint8_t n_guns;
+  uint8_t gun;
   uint8_t mount;      // cycles through the hull's living weapon modules
   // How much of the round's flight time this gunner accounts for when aiming.
   //
@@ -107,6 +110,15 @@ void hf_enemy_separate(hf_enemy_pool *p, float dt);
 // What a given faction fields at a given size. A role is something a fleet
 // does rather than something a faction is, so this is a function of both: the
 // same fleet sends a screen, a line, and guns that fire over it.
+//
+// The class comes first, because the class is the job: a fighter screens, a
+// frigate and a destroyer circle, a cruiser closes and unloads, a capital stands
+// off and bombards. The faction then moves it by at most one step — TRI never
+// stands still, Ludd never circles, a pirate never holds a line.
 hf_ai_kind hf_enemy_role_for(hf_faction faction, hf_size_class size);
+
+// How far from the player a role wants to be, in world units, with the faction's
+// own character applied. Zero for a seeker, which has no distance in mind.
+float hf_enemy_role_standoff(hf_ai_kind role, hf_faction faction);
 
 #endif // HF_ENEMY_H

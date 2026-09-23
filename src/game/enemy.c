@@ -56,44 +56,98 @@ static float heading_towards(float dx, float dy) { return atan2f(dx, -dy); }
 
 // What each faction fields, by size.
 //
-// A role is something a fleet does, not something a faction is: the same fleet
-// sends a screen, a line, and guns that fire over it. Which size band takes
-// which part is the faction's character, and that is what this decides.
+// The class is the job and the faction is the accent. A screen closes, a line
+// circles, a heavy closes and unloads, a capital stands off — that is what the
+// words mean, and it is what a player learns to read at a glance. Then the fleet
+// moves it by at most one step, because the same job done by different fleets is
+// what a faction *is*: TRI never stands still, Ludd never circles, a pirate
+// never holds a line, and the swarm has one idea.
 //
-// It used to be one role per faction, fixed. Two things were wrong with that.
-// A pirate fighter and a pirate cruiser were the same enemy at different sizes,
-// so a wave read as more of one thing rather than as a force. And HF_AI_BRAWL
-// was implemented in enemy.c and assigned to nobody — it had never once been
-// seen in the game.
+// It used to be the other way round: a role per faction, with the size deciding
+// only between two of them. A pirate fighter and a pirate cruiser were then the
+// same enemy at different sizes, and ORBIT — the circling behaviour — was
+// assigned to one hull in the whole game, which is why it had never been seen
+// working.
 hf_ai_kind hf_enemy_role_for(hf_faction faction, hf_size_class size) {
-  const bool heavy = size >= HF_SIZE_DESTROYER;
-  switch (faction) {
-    case HF_FACTION_PIRATE:
-      // No plan. Everything comes at you; the big one simply takes longer.
-      return heavy ? HF_AI_BRAWL : HF_AI_SEEK;
-    case HF_FACTION_HEGEMONY:
-      // A screen that closes, a line that holds, and guns firing over it.
-      if (size <= HF_SIZE_FIGHTER) return HF_AI_SEEK;
-      return heavy ? HF_AI_KITE : HF_AI_BRAWL;
-    case HF_FACTION_TRI:
-      // Sleek, fast, thin-skinned: nothing stands, and nothing comes close
-      // enough to be hit. The first version of this table orbited its fighters,
-      // and ORBIT spirals inward — measurably a gift to the player, killing 717
-      // where the kiting version killed 139, and the opposite of what a hull
-      // with no armour wants to do.
-      return HF_AI_KITE;
-    case HF_FACTION_LUDD:
-      // Fanatics, and slow with it. They do not stop and they do not manoeuvre.
-      return heavy ? HF_AI_BRAWL : HF_AI_SEEK;
-    case HF_FACTION_SWARM:
-      // A swarm: the small ones come, and the big ones plant themselves and
-      // pound. It orbited, which is an odd thing for a swarm to do.
-      return heavy ? HF_AI_BRAWL : HF_AI_SEEK;
-    case HF_FACTION_REMNANT:
+  hf_ai_kind role;
+  switch (size) {
+    case HF_SIZE_FIGHTER:
+      role = HF_AI_SEEK; // the screen: it comes at you and it does not stop
+      break;
+    case HF_SIZE_FRIGATE:
+    case HF_SIZE_DESTROYER:
+      role = HF_AI_ORBIT; // the line: circles the fight and shoots into it
+      break;
+    case HF_SIZE_CRUISER:
+      role = HF_AI_BRAWL; // the heavy: closes, takes the hits, unloads
+      break;
+    case HF_SIZE_CAPITAL:
     default:
-      // Grown over a hull that was built, so it keeps the hull's discipline and
-      // has lost the crew that understood it.
-      return heavy ? HF_AI_BRAWL : HF_AI_ORBIT;
+      role = HF_AI_KITE; // the capital: stands off and bombards
+      break;
+  }
+
+  // One step at most, and only for the classes the player did not name.
+  //
+  // A cruiser that closes and a capital that stands off are the two behaviours
+  // the user asked for by name, so they are not the fleet's to move: whatever
+  // the colours, a heavy comes in and a capital does not. Everything smaller is
+  // where a fleet's character is visible.
+  const bool fixed_by_the_brief = (size == HF_SIZE_CRUISER || size == HF_SIZE_CAPITAL);
+  if (fixed_by_the_brief) return role;
+
+  switch (faction) {
+    case HF_FACTION_TRI:
+      // Nothing stands, nothing comes inside its own reach.
+      if (role == HF_AI_SEEK) role = HF_AI_ORBIT;
+      else if (role == HF_AI_ORBIT) role = HF_AI_KITE;
+      break;
+    case HF_FACTION_LUDD:
+      // Fanatics, and slow with it: they do not circle.
+      if (role == HF_AI_ORBIT) role = HF_AI_BRAWL;
+      break;
+    case HF_FACTION_PIRATE:
+      // No plan worth the name — but a destroyer still circles, because that is
+      // what the hull is for, and a pirate's character is already in its speed,
+      // its gunnery and how close it likes to be.
+      break;
+    case HF_FACTION_SWARM:
+      // Everything comes.
+      role = HF_AI_SEEK;
+      break;
+    case HF_FACTION_REMNANT:
+      // Grown over a hull that was built: it keeps the hull's discipline.
+      break;
+    case HF_FACTION_HEGEMONY:
+    default:
+      // Orthodox: the class table as written, which is the fleet's character.
+      break;
+  }
+  return role;
+}
+
+float hf_enemy_role_standoff(hf_ai_kind role, hf_faction faction) {
+  float base = 0.0f;
+  switch (role) {
+    case HF_AI_KITE: base = 400.0f; break;
+    // A brawler is inside a kiter's reach and outside contact: it closes to
+    // where its short guns work and *shoots*. The first value tried here was
+    // 145, and measured on the swarm bot it turned brawlers into rams — the bot
+    // died at 13 s where it had lasted 16, with no kill at all. Ramming is the
+    // screen's job; a heavy that closes and unloads has to stop short of it.
+    case HF_AI_BRAWL: base = 185.0f; break;
+    case HF_AI_ORBIT: base = 240.0f; break;
+    case HF_AI_SEEK:
+    default: return 0.0f;
+  }
+  switch (faction) {
+    case HF_FACTION_PIRATE: return base * 0.85f;  // in your face, by preference
+    case HF_FACTION_TRI: return base * 1.15f;     // and then further out again
+    case HF_FACTION_LUDD: return base * 0.95f;
+    case HF_FACTION_SWARM: return base * 0.85f;
+    case HF_FACTION_REMNANT: return base * 1.05f;
+    case HF_FACTION_HEGEMONY:
+    default: return base;
   }
 }
 
@@ -128,8 +182,22 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
         want_y += nx * 0.7f;
         break;
       case HF_AI_ORBIT:
-        want_x = -ny + nx * 0.35f;
-        want_y = nx + ny * 0.35f;
+        // A ring, not a spiral.
+        //
+        // This wanted the tangent and nothing else, so a hull held whatever
+        // radius it happened to arrive at and drifted inward every time its turn
+        // lagged. Measured, it ended up inside the player's guns — a gift — and
+        // that is why the behaviour had been assigned to almost nobody. The
+        // tangent is still the motion; the radial term is what makes it a circle
+        // instead of a decay, and it is normalised so the correction is the same
+        // strength whether the ring is large or small.
+        {
+          const float band = fmaxf(60.0f, e->standoff);
+          float radial = (dist - e->standoff) / band;
+          radial = radial < -1.0f ? -1.0f : (radial > 1.0f ? 1.0f : radial);
+          want_x = -ny + nx * radial;
+          want_y = nx + ny * radial;
+        }
         break;
       case HF_AI_BRAWL:
         // Close to a middling range and hold there. Distinct from the seeker,
@@ -180,11 +248,17 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   if (player && shots && e->fire_rate > 0.0f && !s->destroyed) {
     e->fire_cd -= dt;
     if (e->fire_cd <= 0.0f && dist < 620.0f) {
-      // The round, and how long it takes to arrive. Both come from this hull's
-      // own muzzle velocity, which is what the lead below is measured against:
-      // a slow gun has to be aimed further ahead, and aiming a slow gun as if
-      // it were a fast one is how a faction ends up hitting nothing at all.
-      const hf_weapon_def *w = &HF_WEAPONS[e->weapon < HF_WPN_COUNT ? e->weapon : HF_WPN_AUTOCANNON];
+      // Which of this hull's guns is next, and how long its round takes to
+      // arrive. Both come from the hull's own muzzle velocity, which is what the
+      // lead below is measured against: a slow gun has to be aimed further
+      // ahead, and aiming a slow gun as if it were a fast one is how a faction
+      // ends up hitting nothing at all.
+      //
+      // The gun is read here and advanced only when a shot actually leaves, so a
+      // hull that spends a second turning does not walk through its set without
+      // firing any of it.
+      const uint8_t gun_id = e->n_guns > 0 ? e->guns[e->gun % e->n_guns] : (uint8_t)HF_WPN_AUTOCANNON;
+      const hf_weapon_def *w = &HF_WEAPONS[gun_id < HF_WPN_COUNT ? gun_id : HF_WPN_AUTOCANNON];
       // The weapon keeps its own character — a railgun is still the fastest
       // thing on the field — but every enemy round is slower than the player's
       // version of the same gun. See hf_enemy.shot_speed.
@@ -240,6 +314,12 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
 
         // One volley, with the table's own pattern. Damage is divided between
         // the pellets so a four-round flak burst is not four times the gun.
+        //
+        // The gun advances here, on the shot that is actually leaving, and the
+        // mounts walk with it: a three-gun capital fires its railgun from one
+        // turret, its missiles from the next, and its autocannon from a third,
+        // which is what makes the set visible rather than a hidden statistic.
+        e->gun = (uint8_t)(e->n_guns > 0 ? (e->gun + 1) % e->n_guns : 0);
         const int pellets = w->pellets < 1 ? 1 : (w->pellets > 6 ? 6 : w->pellets);
         for (int k = 0; k < pellets; k++) {
           const float ang = to_aim + hf_rng_spread(rng, w->spread_rad > 0.0f ? w->spread_rad : 0.05f);

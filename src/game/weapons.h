@@ -187,6 +187,14 @@ typedef struct {
 // hull row table and the generator's came to disagree.
 int hf_weapon_pierce(const hf_weapon_def *def);
 
+// How far a round from this weapon gets before it expires: speed times life.
+//
+// This is the number that decides whether a gun can be used from where a role
+// wants to sit, so it is what the enemy loadout is sorted by — a brawler takes
+// the short guns because it means to be close, a kiter the long ones because it
+// does not.
+float hf_weapon_reach(const hf_weapon_def *def);
+
 // The weapon this one becomes, or HF_WPN_COUNT when it does not evolve.
 uint8_t hf_weapon_evolution_of(uint8_t id);
 // Whether this weapon and the given passive levels together make an evolution

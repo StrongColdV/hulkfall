@@ -349,6 +349,13 @@ int hf_battle_nearest_enemy(const hf_battle *b, float x, float y, float max_rang
 // path as a dying cruiser.
 void hf_battle_raise_shockwave(hf_battle *b, float x, float y, float radius, float damage, bool flesh);
 
+// Test seam: one enemy built exactly the way the spawner builds it, with no
+// world around it. The role table and the loadout it produces are then read
+// directly rather than inferred from what the player happens to see, and a test
+// that checks "a brawler carries the short guns" cannot pass by agreeing with a
+// second copy of the numbers.
+void hf_battle_configure_enemy_for_test(hf_enemy *e, hf_faction faction, hf_size_class size, hf_rng *rng);
+
 // Rebuilds the player's hull one class larger, keeping the weapons and the
 // build. Called when a boss dies; also the whole point of killing one.
 void hf_battle_grow_player(hf_battle *b, SDL_Renderer *ren);

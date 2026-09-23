@@ -75,7 +75,7 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // this one is applied once — see place_shot().
     [HF_WPN_FLAK] = {"FLAK BURST", "FLK", 0.85f, 5.5f, 520.0f, 0.42f, 0.52f, 9, HF_SPREAD_CONE, 0.0f, 0.0f, 0, 0.0f,
                      2.5f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 380.0f, {255, 200, 140}, HF_FIRE_NORMAL, 0.0f, false,
-                     HF_MOUNT_FIXED, 0.70f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_STORM},
+                     HF_MOUNT_TURRET, 1.50f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_STORM},
     // One enormous unstable bolt. Slow, so the drift has time to matter: it is
     // a siege weapon that is reliable against something that stands still.
     [HF_WPN_PLASMA] = {"PLASMA CANNON", "PLS", 2.10f, 55.0f, 380.0f, 1.60f, 0.030f, 1, HF_SPREAD_SCATTER, 0.12f,
@@ -154,7 +154,7 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // next to it, and nothing about it is aimed any more.
     [HF_WPN_EV_STORM] = {"SHRAPNEL STORM", "STM", 0.60f, 8.0f, 560.0f, 0.50f, 0.62f, 16, HF_SPREAD_STAR, 0.0f, 0.0f,
                          0, 0.0f, 2.6f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 460.0f, {255, 214, 160},
-                         HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_FIXED, 0.85f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE,
+                         HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_TURRET, 1.50f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE,
                          HF_EVOLVE_NONE},
     [HF_WPN_EV_SUNFIRE] = {"SUNFIRE CANNON", "SUN", 1.70f, 105.0f, 420.0f, 1.80f, 0.030f, 1, HF_SPREAD_SCATTER, 0.14f,
                            140.0f, 0, 0.0f, 9.0f, HF_PROJ_SHELL, HF_PROJ_STYLE_BLOOM, 720.0f, {255, 190, 120},
@@ -199,6 +199,12 @@ int hf_weapon_pierce(const hf_weapon_def *def) {
   // frigate and into the one behind it is a round whose damage cannot be read
   // off the screen, because the player never sees which ship took what.
   return def->pierces_hulls ? HF_PIERCE_ALL : def->pierce;
+}
+
+float hf_weapon_reach(const hf_weapon_def *def) {
+  if (!def) return 0.0f;
+  const float speed = def->speed > 1.0f ? def->speed : 1.0f;
+  return speed * (def->life > 0.0f ? def->life : 2.0f);
 }
 
 int hf_weapon_pellets(const hf_weapon *w) {

@@ -100,15 +100,20 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
   e->spawn_anim = 1.0f;
 
   const bool big = size >= HF_SIZE_DESTROYER;
+
+  // The role comes first, because it decides two things the faction table below
+  // no longer does: how far this hull wants to be from the player, and what it
+  // carries. The faction colours both from there.
+  e->ai = (uint8_t)hf_enemy_role_for(faction, size);
+  e->standoff = hf_enemy_role_standoff((hf_ai_kind)e->ai, faction);
+
   switch (faction) {
     case HF_FACTION_PIRATE:
-      // Close enough to be a brawl rather than a standoff. 170/230 was the
-      // first value and it let a pirate hold its distance, which is not what a
-      // pirate does. This edit was made once, silently reverted by restoring
-      // battle.c from a backup taken before it, and reported to the user as
-      // done — so it is written down here and the numbers below were re-taken
-      // after putting it back.
-      e->standoff = big ? 130.0f : 110.0f;
+      // In your face, by preference: the distance is the role's now, and the
+      // pirate's share of it lives in hf_enemy_role_standoff — 0.82 of whatever
+      // the job asks for. It used to be a number here, and 170/230 was the first
+      // value of it: it let a pirate hold its distance, which is not what a
+      // pirate does.
       e->speed = big ? 120.0f : 175.0f;
       e->turn_rate = 2.6f;
       // Small pirates shoot now. They used to carry `fire_rate = 0`, so the
@@ -136,7 +141,6 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->contact_dps = big ? 70.0f : 54.0f;
       break;
     case HF_FACTION_HEGEMONY:
-      e->standoff = big ? 300.0f : 210.0f;
       e->speed = big ? 96.0f : 140.0f;
       e->turn_rate = 1.9f;
       e->fire_rate = 1.1f;
@@ -146,7 +150,6 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->contact_dps = 34.0f;
       break;
     case HF_FACTION_TRI:
-      e->standoff = big ? 400.0f : 340.0f;
       e->speed = big ? 190.0f : 285.0f;
       e->turn_rate = 3.4f;
       e->fire_rate = 0.85f;
@@ -156,7 +159,6 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->contact_dps = 22.0f;
       break;
     case HF_FACTION_LUDD:
-      e->standoff = big ? 200.0f : 150.0f;
       e->speed = big ? 84.0f : 118.0f;
       e->turn_rate = 1.5f;
       e->fire_rate = 2.1f;
@@ -170,7 +172,6 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       // closing. It had no case here either, so the living level flew on the
       // remnant's numbers — a faction that is quick to learn and slow to
       // master, which is a description of a machine, not of something hungry.
-      e->standoff = big ? 150.0f : 110.0f;
       e->speed = big ? 210.0f : 320.0f;
       e->turn_rate = 4.4f;
       e->fire_rate = 1.1f;
@@ -181,7 +182,6 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       break;
     case HF_FACTION_REMNANT:
     default:
-      e->standoff = big ? 280.0f : 240.0f;
       e->speed = big ? 200.0f : 300.0f;
       e->turn_rate = 4.0f;
       e->fire_rate = 1.3f;
@@ -191,7 +191,6 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
       e->contact_dps = 28.0f;
       break;
   }
-  e->ai = hf_enemy_role_for(faction, size);
   e->xp = 2.5f + 5.0f * (float)size;
 
   // Two ships of the same hull are not the same ship.
@@ -205,15 +204,65 @@ static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_
   e->speed *= hf_rng_range(rng, 0.86f, 1.18f);
   e->shot_speed *= hf_rng_range(rng, 0.88f, 1.14f);
 
-  // One of three, drawn from the run's own generator, so a fleet is mixed and
-  // the same seed still fields the same fleet.
+  // What the hull carries, chosen for its role rather than for its faction.
+  //
+  // The pool is still the faction's own table — a pirate's guns are scavenged,
+  // TRI's do not miss — but which of them a hull takes, and how many, is the
+  // role's decision: a brawler takes the short guns because it means to be
+  // close, a kiter takes the long ones because it does not, and a capital takes
+  // all three. A fighter, which is a gun with an engine, keeps one.
   {
     const int f = (faction >= 0 && faction < HF_FACTION_COUNT) ? (int)faction : 0;
     const uint8_t *pool = big ? WEAPONS_BIG[f] : WEAPONS_SMALL[f];
-    e->weapon = pool[hf_rng_int(rng, 0, 2)];
+    // Longest reach first. Reach is speed times life: the distance a round gets
+    // before it expires, which is the number that decides whether a gun can be
+    // used from where the role wants to sit.
+    uint8_t sorted[3] = {pool[0], pool[1], pool[2]};
+    for (int i = 0; i < 3; i++) {
+      for (int j = i + 1; j < 3; j++) {
+        const float ri = hf_weapon_reach(&HF_WEAPONS[sorted[i]]);
+        const float rj = hf_weapon_reach(&HF_WEAPONS[sorted[j]]);
+        if (rj > ri) {
+          const uint8_t t = sorted[i];
+          sorted[i] = sorted[j];
+          sorted[j] = t;
+        }
+      }
+    }
+    // How many guns, and which: the fit follows the hardpoints the hull has —
+    // a fighter is a gun with an engine, a capital is a battery — and the role
+    // decides which end of the table they come from. A brawler takes the short
+    // guns because it means to be close; a kiter the long ones because it does
+    // not; an orbiter the middle one, with the long gun behind it for the far
+    // side of its own circle.
+    const int hardpoints = size <= HF_SIZE_FIGHTER ? 1 : (size >= HF_SIZE_CAPITAL ? 3 : 2);
+    uint8_t order[3];
+    switch (e->ai) {
+      case HF_AI_BRAWL:
+        order[0] = sorted[2]; order[1] = sorted[1]; order[2] = sorted[0];
+        break;
+      case HF_AI_KITE:
+        order[0] = sorted[0]; order[1] = sorted[1]; order[2] = sorted[2];
+        break;
+      case HF_AI_ORBIT:
+        order[0] = sorted[1]; order[1] = sorted[0]; order[2] = sorted[2];
+        break;
+      case HF_AI_SEEK:
+      default:
+        order[0] = sorted[2]; order[1] = sorted[1]; order[2] = sorted[0];
+        break;
+    }
+    e->n_guns = 0;
+    e->gun = 0;
+    for (int k = 0; k < hardpoints; k++) e->guns[e->n_guns++] = order[k];
     e->mount = 0;
   }
   e->fire_cd = hf_rng_range(rng, 0.2f, 1.4f);
+}
+
+void hf_battle_configure_enemy_for_test(hf_enemy *e, hf_faction faction, hf_size_class size, hf_rng *rng) {
+  memset(e, 0, sizeof *e);
+  configure_enemy(e, 0, faction, size, rng);
 }
 
 bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *bot, const hf_meta *meta) {
@@ -919,6 +968,15 @@ static uint8_t pen_for_weapon(uint8_t id) {
 // omni mount keeps the plain "closest thing" behaviour it always had.
 static bool is_point_defence(uint8_t id) {
   return id == HF_WPN_PD_LASER || id == HF_WPN_EV_INTERCEPTOR;
+}
+
+// The anti-air gun, named by role for the same reason: the flak burst and the
+// storm it evolves into are the two mounts whose target is not what the player
+// is pointing at. A crosshair is a scarce thing in a fight, and the aircraft a
+// carrier puts in the air is small, fast, and not worth spending it on — so the
+// flak picks its own, and it is the one weapon allowed to.
+static bool is_flak(uint8_t id) {
+  return id == HF_WPN_FLAK || id == HF_WPN_EV_STORM;
 }
 
 // The bang when a hull's last core goes, and the shove that throws the
@@ -1982,7 +2040,14 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
     // at a place means the round goes to the place, and hitting something that
     // moved is the player's problem, which is the same bargain a fixed mount
     // already makes.
-    if (b->aim_valid) {
+    //
+    // One exception, and it is the flak: an aircraft already chosen above keeps
+    // the gun. That is the whole of "flak works by itself against the aircraft
+    // from the carriers" — the mount is the anti-air gun, the mouse is free for
+    // the capital it is circling, and every other mount still fires exactly
+    // where the player points.
+    const bool flak_has_air = has_target && is_flak(w->id);
+    if (b->aim_valid && !flak_has_air) {
       tx = b->aim_x;
       ty = b->aim_y;
       tvx = tvy = 0.0f;

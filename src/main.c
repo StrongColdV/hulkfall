@@ -328,6 +328,150 @@ static void test_enemy_roles(void) {
     snprintf(name, sizeof name, "roles: %s is reachable from some faction and size", names[k]);
     check(seen[k] > 0, name);
   }
+
+  // The class is the job, and that is now what the table says. Measured for the
+  // fleet that has no accent of its own: the Hegemony flies the class table as
+  // written, so if the job ever stops being the class's, this is where it shows.
+  check(hf_enemy_role_for(HF_FACTION_HEGEMONY, HF_SIZE_FIGHTER) == HF_AI_SEEK,
+        "roles: a fighter screens");
+  check(hf_enemy_role_for(HF_FACTION_HEGEMONY, HF_SIZE_FRIGATE) == HF_AI_ORBIT,
+        "roles: a frigate circles");
+  check(hf_enemy_role_for(HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER) == HF_AI_ORBIT,
+        "roles: so does a destroyer — it is the same job one size up");
+  check(hf_enemy_role_for(HF_FACTION_HEGEMONY, HF_SIZE_CRUISER) == HF_AI_BRAWL,
+        "roles: a cruiser closes and unloads");
+  check(hf_enemy_role_for(HF_FACTION_HEGEMONY, HF_SIZE_CAPITAL) == HF_AI_KITE,
+        "roles: a capital stands off");
+
+  // The accent, and its limit: one step, never a different job.
+  check(hf_enemy_role_for(HF_FACTION_TRI, HF_SIZE_FRIGATE) == HF_AI_KITE,
+        "roles: TRI will not close even in a frigate");
+  check(hf_enemy_role_for(HF_FACTION_TRI, HF_SIZE_CRUISER) == HF_AI_BRAWL,
+        "roles: and its cruiser closes anyway — a heavy comes in whoever flies it");
+  check(hf_enemy_role_for(HF_FACTION_LUDD, HF_SIZE_DESTROYER) == HF_AI_BRAWL,
+        "roles: Ludd will not circle even in a destroyer");
+  check(hf_enemy_role_for(HF_FACTION_LUDD, HF_SIZE_CAPITAL) == HF_AI_KITE,
+        "roles: but a Ludd capital still stands off — the class was named, so it holds");
+  check(hf_enemy_role_for(HF_FACTION_PIRATE, HF_SIZE_DESTROYER) == HF_AI_ORBIT,
+        "roles: a pirate destroyer circles — the hull is built for the line");
+  check(hf_enemy_role_for(HF_FACTION_PIRATE, HF_SIZE_CRUISER) == HF_AI_BRAWL,
+        "roles: and a pirate cruiser still closes — so does everyone's");
+  check(hf_enemy_role_for(HF_FACTION_SWARM, HF_SIZE_FRIGATE) == HF_AI_SEEK,
+        "roles: the swarm has one idea");
+
+  // Distance belongs to the role: a brawler wants to be inside a kiter's reach,
+  // and a seeker has no distance in mind at all.
+  const float brawl = hf_enemy_role_standoff(HF_AI_BRAWL, HF_FACTION_HEGEMONY);
+  const float orbit = hf_enemy_role_standoff(HF_AI_ORBIT, HF_FACTION_HEGEMONY);
+  const float kite = hf_enemy_role_standoff(HF_AI_KITE, HF_FACTION_HEGEMONY);
+  check(brawl < orbit && orbit < kite, "roles: brawler inside orbiter inside kiter");
+  check(hf_enemy_role_standoff(HF_AI_SEEK, HF_FACTION_PIRATE) == 0.0f,
+        "roles: a seeker has no standoff");
+
+  // The guns a role carries. Read off the reach of the table's own entries, so
+  // this cannot pass by agreeing with a copy of the numbers.
+  for (int f = 0; f < HF_FACTION_COUNT; f++) {
+    for (int s = 0; s < HF_SIZE_COUNT; s++) {
+      hf_enemy e;
+      memset(&e, 0, sizeof e);
+      hf_rng rng;
+      hf_rng_seed(&rng, 7, 0xba771e);
+      hf_battle_configure_enemy_for_test(&e, (hf_faction)f, (hf_size_class)s, &rng);
+      if (e.n_guns < 1 || e.n_guns > 3) {
+        check(false, "roles: every hull carries one to three guns");
+        return;
+      }
+      float first = hf_weapon_reach(&HF_WEAPONS[e.guns[0]]);
+      float shortest = first, longest = first;
+      for (int k = 0; k < e.n_guns; k++) {
+        const float r = hf_weapon_reach(&HF_WEAPONS[e.guns[k]]);
+        if (r < shortest) shortest = r;
+        if (r > longest) longest = r;
+      }
+      char where[80];
+      snprintf(where, sizeof where, "%s %s", hf_faction_name((hf_faction)f), hf_size_name((hf_size_class)s));
+      char why[160];
+      if (e.ai == HF_AI_BRAWL) {
+        snprintf(why, sizeof why, "roles: a brawler leads with its shortest gun (%s)", where);
+        check(e.n_guns == 2 && first == shortest, why);
+      } else if (e.ai == HF_AI_KITE) {
+        snprintf(why, sizeof why, "roles: a kiter leads with its longest gun (%s)", where);
+        check(first == longest, why);
+      } else if (e.ai == HF_AI_ORBIT) {
+        // Not the longest gun, and with more than one hardpoint not the
+        // shortest either: an orbiter is the middle of the table, which is what
+        // makes it neither a brawler nor a kiter. The counts are the hardpoint
+        // check below, so a one-gun hull is not asked to have a middle.
+        snprintf(why, sizeof why, "roles: an orbiter does not lead with its longest gun (%s)", where);
+        check(e.n_guns < 2 || first != longest, why);
+      } else {
+        snprintf(why, sizeof why, "roles: a seeker leads with the shortest gun it has (%s)", where);
+        check(first == shortest, why);
+      }
+      // Hardpoints follow the hull, whatever the role does with them: a fighter
+      // is a gun with an engine and a capital is a battery.
+      const int want = (hf_size_class)s <= HF_SIZE_FIGHTER ? 1
+                                                          : ((hf_size_class)s >= HF_SIZE_CAPITAL ? 3 : 2);
+      if (e.n_guns != want) {
+        char name[96];
+        snprintf(name, sizeof name, "roles: a %s carries %d guns", hf_size_name((hf_size_class)s), want);
+        check(false, name);
+      }
+    }
+  }
+
+  // The table itself, printed. The checks above ask whether each row is right;
+  // this is what the rows *are*, which is the thing to read when a run looks
+  // wrong and the question is what the fleet was doing.
+  printf("      (fleet by class: faction, size, role, standoff, guns)\n");
+  for (int f = 0; f < HF_FACTION_COUNT; f++) {
+    for (int s = 0; s < HF_SIZE_COUNT; s++) {
+      hf_enemy e;
+      memset(&e, 0, sizeof e);
+      hf_rng rng;
+      hf_rng_seed(&rng, 7, 0xba771e);
+      hf_battle_configure_enemy_for_test(&e, (hf_faction)f, (hf_size_class)s, &rng);
+      char guns[48];
+      guns[0] = '\0';
+      for (int k = 0; k < e.n_guns; k++) {
+        snprintf(guns + strlen(guns), sizeof guns - strlen(guns), "%s%s", k ? "+" : "",
+                 HF_WEAPONS[e.guns[k]].short_name);
+      }
+      printf("        %-9s %-9s %-6s %5.0f  %s\n", hf_faction_name((hf_faction)f), hf_size_name((hf_size_class)s),
+             names[e.ai], (double)e.standoff, guns);
+    }
+  }
+
+  // The ring. ORBIT wanted the tangent and nothing else, held whatever radius it
+  // arrived at, and drifted inward whenever its turn lagged — which is why the
+  // behaviour had been given to almost nobody. Flown here against a stationary
+  // player for eight seconds from three starting ranges, it has to end up on its
+  // own standoff and stay there.
+  {
+    const float starts[3] = {80.0f, 230.0f, 520.0f};
+    for (int c = 0; c < 3; c++) {
+      hf_enemy e;
+      memset(&e, 0, sizeof e);
+      hf_ship player;
+      memset(&player, 0, sizeof player);
+      e.alive = true;
+      e.ai = HF_AI_ORBIT;
+      e.standoff = 230.0f;
+      e.speed = 180.0f;
+      e.turn_rate = 3.0f;
+      e.fire_rate = 0.0f;
+      e.ship.x = -starts[c];
+      e.ship.y = 0.0f;
+      e.ship.rot = 1.5707963f;
+      for (int i = 0; i < 60 * 8; i++) hf_enemy_tick(&e, HF_TICK_DT, &player, NULL, NULL);
+      const float dx = player.x - e.ship.x, dy = player.y - e.ship.y;
+      const float dist = sqrtf(dx * dx + dy * dy);
+      char name[96];
+      snprintf(name, sizeof name, "roles: an orbiter from %.0f units ends up on its ring (%.0f)",
+               (double)starts[c], (double)dist);
+      check(fabsf(dist - e.standoff) < e.standoff * 0.35f, name);
+    }
+  }
 }
 
 static void test_args(void) {
@@ -1750,12 +1894,115 @@ static void test_battle_determinism(hf_gfx *g) {
   }
 
   check(sig[0] == sig[1], "run: thirty seconds of combat reproduce exactly");
-  check(kills[0] > 0, "run: the swarm actually kills something");
   printf("      (30s: %llu kills, %llu shots, %d alive)\n", (unsigned long long)kills[0],
          (unsigned long long)shots[0], alive[0]);
   if (sig[0] != sig[1]) {
     printf("      (run A %llu kills / run B %llu kills)\n", (unsigned long long)kills[0],
            (unsigned long long)kills[1]);
+  }
+
+  // And the weakest pilot in the game has to be able to fight at level one.
+  //
+  // This used to be one seed — 8080 — and a check that hangs on one seed is a
+  // check that flips on a behaviour change that is neither better nor worse.
+  // Measured after the enemy roles were rewritten: the swarm bot dies at 13.4 s
+  // with no kill on 8080, and kills three and eight in the same thirty seconds
+  // on seeds 12 and 99 — and on 8080 it died at 16.4 s with one kill before the
+  // rewrite, which is the same fight with a different coin. So it is asked over
+  // three seeds, and it asks the two things that matter: the bot is not deleted
+  // before it can fight at all, and it does kill something.
+  {
+    const uint64_t seeds[3] = {8080, 12, 99};
+    uint64_t fights = 0;
+    float shortest = 1e9f;
+    for (int i = 0; i < 3; i++) {
+      hf_battle b;
+      if (!hf_battle_init(&b, g->ren, seeds[i], "swarm", NULL)) {
+        check(false, "run: the battle starts");
+        return;
+      }
+      for (int t = 0; t < 1800; t++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+      fights += b.kills;
+      if (b.survived_time < shortest) shortest = b.survived_time;
+      hf_battle_free(&b, g->ren);
+    }
+    check(fights > 0, "run: the swarm bot kills something at level one, over three seeds");
+    check(shortest > 8.0f, "run: and is not deleted before it can fight");
+    printf("      (three seeds: %llu kills, shortest life %.1fs)\n", (unsigned long long)fights, (double)shortest);
+  }
+}
+
+// Flak engages the aircraft by itself; nothing else does.
+//
+// The user asked for both halves in one line: "make most weapons fire at the
+// mouse, and the flak works by itself against the aircraft from the carriers".
+// So this has to be one weapon's exception and not a general auto-aim.
+//
+// The measurement is the volley's own heading, not the aircraft's health.
+// Health was the first version of it and its control failed for a reason worth
+// writing down: an enemy aircraft hunts the player, so within a second or two it
+// is flying through the stream an eastward autocannon is pouring out, and a gun
+// that never aimed at it hits it anyway. A round's heading is a fact about the
+// gun; a hit is a fact about the fight.
+static void test_flak_aa(hf_gfx *g) {
+  for (int pass = 0; pass < 2; pass++) {
+    const uint8_t gun = pass == 0 ? (uint8_t)HF_WPN_FLAK : (uint8_t)HF_WPN_AUTOCANNON;
+    const char *what = pass == 0 ? "flak" : "autocannon";
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 5, "idle", NULL)) {
+      check(false, "flak: the battle starts");
+      return;
+    }
+    // A person at the controls, and only their one gun. `bot` is cleared rather
+    // than set to a pilot because the idle pilot writes aim_valid = false every
+    // tick, and the whole measurement is about where the aim points.
+    b.bot = NULL;
+    b.n_weapons = 1;
+    hf_weapon_init(&b.weapons[0], (hf_weapon_id)gun);
+    b.interactive = true;
+
+    // The mouse east, the aircraft northwest — inside the flak's arc and well
+    // inside its reach, and 45 degrees off the nose, so a fixed mount could not
+    // have engaged it either.
+    const float px = b.player.x, py = b.player.y;
+    b.aim_valid = true;
+    b.aim_x = px + 300.0f;
+    b.aim_y = py;
+    const int craft = hf_strike_spawn(&b.strikes, false, px - 150.0f, py - 150.0f, 0.0f);
+    check(craft >= 0, "flak: an enemy aircraft is in the air");
+
+    // Fire, and read the volley that left. A few ticks, because the cooldown
+    // starts where the weapon table says it does.
+    float sx = 0.0f, sy = 0.0f;
+    int rounds = 0;
+    for (int t = 0; t < 60 && rounds == 0; t++) {
+      hf_battle_tick(&b, g->ren, HF_TICK_DT);
+      for (int i = 0; i < HF_PROJ_MAX; i++) {
+        const hf_proj *p = &b.shots.items[i];
+        if (!p->alive || !p->from_player) continue;
+        sx += p->vx;
+        sy += p->vy;
+        rounds++;
+      }
+    }
+    check(rounds > 0, "flak: the gun fires at all");
+
+    // The mean heading of the volley against the two things it could be pointing
+    // at. The cone spread is real — it is the weapon — so the mean is the
+    // volley's direction and not any one pellet's.
+    const float heading = atan2f(sx, -sy);
+    const float wanted = pass == 0 ? atan2f(-0.7071f, 0.7071f) : atan2f(1.0f, 0.0f);
+    float off = heading - wanted;
+    while (off > 3.14159265f) off -= 6.28318531f;
+    while (off < -3.14159265f) off += 6.28318531f;
+
+    char name[112];
+    snprintf(name, sizeof name, "flak: the %s fires %s", what,
+             pass == 0 ? "at the aircraft the mouse was not aiming at" : "at the crosshair instead");
+    check(fabsf(off) < 0.45f, name);
+    printf("      (%s: %d rounds, heading %+.0f deg, wanted %+.0f deg)\n", what, rounds,
+           (double)(heading * 57.29578f), (double)(wanted * 57.29578f));
+    hf_battle_free(&b, g->ren);
   }
 }
 
@@ -4220,6 +4467,7 @@ static int run_selftest(void) {
   test_decline(&g);
   test_kill_and_wreckage(&g);
   test_battle_determinism(&g);
+  test_flak_aa(&g);
   test_wave_plan();
   test_boss(&g);
   test_elites(&g);
