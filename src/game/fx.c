@@ -54,7 +54,7 @@ void hf_fx_smoke_long(hf_fx_pool *p, hf_rng *rng, float x, float y, int n, float
     f->vy = sinf(a) * s;
     f->life_max = f->life = hf_rng_range(rng, 0.9f, 2.4f) * life_mul;
     f->size = size * hf_rng_range(rng, 0.7f, 1.3f);
-    f->growth = 2.2f; // smoke expands as it disperses
+    f->growth = 1.3f; // smoke expands as it disperses
     f->drag = 0.7f;
     f->kind = HF_FX_SMOKE;
     const int g = hf_rng_int(rng, 40, 78);
@@ -320,8 +320,8 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
     f->y = y;
     f->vx = f->vy = 0.0f;
     f->life_max = f->life = core_life;
-    f->size = r * 0.75f;
-    f->growth = r * 0.9f;
+    f->size = r * 0.52f;
+    f->growth = r * 0.58f;
     f->drag = 0.0f;
     f->kind = HF_FX_FLASH;
     f->color = hf_rgba(255, 244, 214, 245);
@@ -355,11 +355,40 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
       f->y = y + sinf(a) * d;
       f->vx = f->vy = 0.0f;
       f->life_max = f->life = fire_life * (i == 0 ? 1.0f : hf_rng_range(rng, 0.72f, 1.05f));
-      f->size = r * (i == 0 ? 0.5f : hf_rng_range(rng, 0.30f, 0.52f));
-      f->growth = r * (i == 0 ? 0.7f : hf_rng_range(rng, 0.45f, 0.75f));
+      // Smaller than it was, and the fine layer below is what took the size.
+      // "More small particles, fewer crude big effects" was the report, and the
+      // measurement that decides it is the area of the largest bright blob in a
+      // staged frame: three overlapping discs of r * 0.5 growing at r * 0.7 merge
+      // into one smooth lobe the size of the ship that died.
+      f->size = r * (i == 0 ? 0.34f : hf_rng_range(rng, 0.20f, 0.34f));
+      f->growth = r * (i == 0 ? 0.45f : hf_rng_range(rng, 0.28f, 0.46f));
       f->drag = 0.0f;
       f->kind = HF_FX_FLASH;
       f->color = hf_rgba(255, hf_rng_int(rng, 158, 196), hf_rng_int(rng, 70, 108), 190);
+    }
+  }
+
+  // 2a. The grain of it: many small hot flecks where there were three big
+  //     discs. They are what the fireball is made of when it is looked at
+  //     rather than glanced at, and each costs a particle rather than a
+  //     texture.
+  {
+    const int n = 7 + (int)(r * 0.30f);
+    for (int i = 0; i < n; i++) {
+      hf_fx *f = claim(p);
+      const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
+      const float d = r * hf_rng_range(rng, 0.05f, 0.62f);
+      const float s = r * hf_rng_range(rng, 0.35f, 1.5f);
+      f->x = x + cosf(a) * d;
+      f->y = y + sinf(a) * d;
+      f->vx = cosf(a) * s;
+      f->vy = sinf(a) * s;
+      f->life_max = f->life = fire_life * hf_rng_range(rng, 0.55f, 1.15f);
+      f->size = hf_rng_range(rng, 0.8f, 2.0f);
+      f->growth = 0.4f;
+      f->drag = 1.1f;
+      f->kind = HF_FX_EMBER;
+      f->color = hf_rgba(255, hf_rng_int(rng, 150, 200), hf_rng_int(rng, 76, 124), 205);
     }
   }
 
@@ -376,8 +405,8 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
       f->y = y + sinf(a) * d;
       f->vx = f->vy = 0.0f;
       f->life_max = f->life = fire_life * hf_rng_range(rng, 1.35f, 1.60f);
-      f->size = r * 0.70f;
-      f->growth = r * hf_rng_range(rng, 0.18f, 0.30f);
+      f->size = r * 0.44f;
+      f->growth = r * hf_rng_range(rng, 0.14f, 0.24f);
       f->drag = 0.0f;
       f->kind = HF_FX_FLASH;
       f->color = hf_rgba(255, hf_rng_int(rng, 112, 140), 54, 150);
@@ -461,8 +490,12 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   //    or the explosion leaves no trace of itself on the field. Two clouds:
   //    one that spreads with the front, and a thick slow one at the centre
   //    that is still there when the first has moved on.
-  hf_fx_smoke_long(p, rng, x, y, strength * 2, r * 0.9f, r * 0.34f, 1.6f);
-  hf_fx_smoke_long(p, rng, x, y, strength * 1, r * 0.35f, r * 0.5f, 2.1f);
+  // Smaller and more numerous than they were: two big slow puffs per point of
+  // strength made a cloud that covered a third of the frame and hid the fight
+  // behind it, which is exactly the "crude big effect" the report named. Four
+  // smaller ones read as smoke without becoming scenery.
+  hf_fx_smoke_long(p, rng, x, y, strength * 4, r * 1.05f, r * 0.20f, 1.5f);
+  hf_fx_smoke_long(p, rng, x, y, strength * 2, r * 0.40f, r * 0.28f, 1.9f);
 
   // 7. The lens star, on a blast big enough to earn one.
   //
@@ -481,8 +514,8 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
     // Smaller than the fireball it sits in and slower to grow, because the
     // renderers multiply this by three to get the streak's half length: a flare
     // sized like a fireball is a streak wider than the screen.
-    f->size = r * 0.35f;
-    f->growth = r * 0.10f;
+    f->size = r * 0.24f;
+    f->growth = r * 0.08f;
     f->drag = 0.0f;
     f->kind = HF_FX_FLARE;
     f->color = hf_rgba(255, 240, 214, 235);
