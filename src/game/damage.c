@@ -1538,7 +1538,17 @@ static void force_outboard_of_dead_spars(const hf_ship *s, uint8_t *forced) {
 // frame goes, and everything it was carrying becomes sections in the same
 // instant. Magazines aboard go up with it, which is what makes the last second
 // of a capital ship worth watching.
-static void break_up(hf_ship *s, hf_hit_result *r) {
+// The frame lets go: every load-bearing module goes at once, and whatever was
+// still loaded goes off with it. What is left is contents with nothing holding
+// them together, which is what the chunk pass then cuts into pieces.
+//
+// Shared, and that is the point of it being a function: this used to happen only
+// on the fuse, which is the *large* hull's way of dying. A fighter or a frigate
+// has no fuse and died outright, and with no living core the flood had no anchor
+// at all — so every surviving module counted as cut off and the whole hull flew
+// off as one lump. That is the destruction problem the player reported on the
+// small classes: not a lack of damage, a lack of *pieces*.
+static void wreck_shed_structure(hf_ship *s, hf_hit_result *r) {
   const hf_ship_design *d = s->design;
 
   for (int i = 0; i < d->n_mods; i++) {
@@ -1550,7 +1560,6 @@ static void break_up(hf_ship *s, hf_hit_result *r) {
     }
   }
 
-  // Whatever was still loaded goes off with the ship.
   int blown = 0;
   for (int i = 0; i < d->n_mods && blown < 4; i++) {
     if (!s->alive[i] || d->mods[i].kind != HF_CELL_MAGAZINE) continue;
@@ -1559,6 +1568,12 @@ static void break_up(hf_ship *s, hf_hit_result *r) {
     r->mods_destroyed += 1 + detonate(s, r, i, HF_DETON_RADIUS, 1.0f);
     blown++;
   }
+}
+
+static void break_up(hf_ship *s, hf_hit_result *r) {
+  const hf_ship_design *d = s->design;
+
+  wreck_shed_structure(s, r);
 
   // What is left has nothing holding it to anything, so the ordinary chunk
   // pass turns it into the pieces that fly off. The cores are reported with
@@ -1942,6 +1957,15 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
       s->fuse = HF_BREAK_FUSE;
       r.fuse_lit = true;
     }
+  }
+
+  // Dead, with no fuse left to run: every class below a destroyer, and anything
+  // killed outright whatever its size. It comes apart here, through the same
+  // routine the big hulls use when their fuse runs out, so a fighter breaks
+  // into pieces instead of flying off whole.
+  if (s->destroyed && s->fuse <= 0.0f && s->breaking != HF_CATA_NONE && s->n_alive > 0) {
+    wreck_shed_structure(s, &r);
+    s->dirty = true;
   }
 
   if (r.mods_destroyed > 0) {
