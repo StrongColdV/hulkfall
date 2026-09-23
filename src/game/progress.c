@@ -144,9 +144,38 @@ static bool has_weapon(const hf_weapon *weapons, int n, uint8_t id) {
   return false;
 }
 
+// A weapon's ceiling, a passive's own maximum, and three for a mod. The card
+// screen draws its row of pips from this, and the three screens that show a card
+// each used to assume a weapon.
+uint8_t hf_card_max_level(const hf_card *c) {
+  if (!c) return 1;
+  switch (c->kind) {
+    case HF_CARD_PASSIVE:
+      return c->id < HF_PAS_COUNT ? HF_PASSIVES[c->id].max_level : 1;
+    case HF_CARD_WEAPON_MOD:
+      return HF_WMOD_MAX_LEVEL;
+    default:
+      return HF_WEAPON_MAX_LEVEL;
+  }
+}
+
+// The lowest level of `mod` across the fit, or HF_WMOD_MAX_LEVEL when every gun
+// already carries it at the top. This is what a mod card's pip row shows: the
+// level the *chosen* gun will reach is a question the player answers on the next
+// screen, so the card promises the one that is true whichever gun they pick —
+// the level the least-fitted gun would come up to.
+static uint8_t lowest_mod_level(const hf_weapon *weapons, int n, uint8_t mod) {
+  uint8_t lowest = HF_WMOD_MAX_LEVEL;
+  for (int i = 0; i < n; i++) {
+    if (weapons[i].id >= HF_WPN_COUNT) continue;
+    if (weapons[i].mods[mod] < lowest) lowest = weapons[i].mods[mod];
+  }
+  return lowest;
+}
+
 void hf_cards_build(hf_card out[HF_CARD_CHOICES], hf_rng *rng, const hf_weapon *weapons, int n_weapons,
                     const uint8_t *passive_levels) {
-  hf_card pool[HF_WPN_COUNT + HF_WPN_COUNT + HF_PAS_COUNT];
+  hf_card pool[HF_WPN_COUNT + HF_WPN_COUNT + HF_PAS_COUNT + HF_WMOD_COUNT];
   int n = 0;
 
   const bool has_free_slot = n_weapons < HF_WEAPON_SLOTS;
@@ -171,6 +200,20 @@ void hf_cards_build(hf_card out[HF_CARD_CHOICES], hf_rng *rng, const hf_weapon *
   for (int pd = 0; pd < HF_PAS_COUNT; pd++) {
     if (passive_levels[pd] >= HF_PASSIVES[pd].max_level) continue;
     pool[n++] = (hf_card){HF_CARD_PASSIVE, (uint8_t)pd, (uint8_t)(passive_levels[pd] + 1), 0};
+  }
+
+  // Elemental mods: offered only while some gun can still take one, so a fit
+  // that has saturated a mod stops being asked about it — and offered about half
+  // the time even then, because a mod is an *axis* of a build rather than a level
+  // of it. The pool is forty-odd cards deep once the guns are levelled, and five
+  // permanent entries crowd out the weapon and module offers a run is actually
+  // made of; measured on the bots, all five always in the pool was enough to
+  // change what their builds could reach.
+  for (int md = 0; md < HF_WMOD_COUNT && n_weapons > 0; md++) {
+    const uint8_t lowest = lowest_mod_level(weapons, n_weapons, (uint8_t)md);
+    if (lowest >= HF_WMOD_MAX_LEVEL) continue;
+    if (hf_rng_f(rng) >= 0.5f) continue;
+    pool[n++] = (hf_card){HF_CARD_WEAPON_MOD, (uint8_t)md, (uint8_t)(lowest + 1), 0};
   }
 
   for (int i = 0; i < HF_CARD_CHOICES; i++) {

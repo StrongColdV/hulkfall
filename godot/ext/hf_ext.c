@@ -164,6 +164,10 @@ typedef enum {
   HF_M_FIT_PLACE,
   HF_M_WEAPON_NAME,
   HF_M_WEAPON_DESC,
+  // The same picker, asking about an elemental mod instead of a weapon: the mod
+  // names come from the same table the card names do.
+  HF_M_MOD_NAME,
+  HF_M_MOD_DESC,
   HF_M_PLAYER_MOUNTS,
   HF_M_DEBUG_FIT,
   HF_M_DECLINE,
@@ -246,6 +250,8 @@ static const hf_method_def METHODS[] = {
     {"fit_place", HF_M_FIT_PLACE, HF_V_VOID, 1, {HF_V_INT}, {"slot"}},
     {"weapon_name", HF_M_WEAPON_NAME, HF_V_STRING, 1, {HF_V_INT}, {"id"}},
     {"weapon_desc", HF_M_WEAPON_DESC, HF_V_STRING, 1, {HF_V_INT}, {"id"}},
+    {"mod_name", HF_M_MOD_NAME, HF_V_STRING, 1, {HF_V_INT}, {"id"}},
+    {"mod_desc", HF_M_MOD_DESC, HF_V_STRING, 1, {HF_V_INT}, {"id"}},
     {"player_mounts", HF_M_PLAYER_MOUNTS, HF_V_INT, 1, {HF_V_PACKED_F32}, {"out"}},
     // Development only: hands the player a weapon and leaves the picker up, so
     // the screen can be photographed at a chosen second. See hf_bridge_debug_fit.
@@ -546,9 +552,13 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
       return;
 
     case HF_M_WEAPON_NAME:
-    case HF_M_WEAPON_DESC: {
+    case HF_M_WEAPON_DESC:
+    case HF_M_MOD_NAME:
+    case HF_M_MOD_DESC: {
       const int n = m->id == HF_M_WEAPON_NAME ? hf_bridge_weapon_name((int)a[0].i, s->text, sizeof s->text)
-                                              : hf_bridge_weapon_desc((int)a[0].i, s->text, sizeof s->text);
+                  : m->id == HF_M_WEAPON_DESC ? hf_bridge_weapon_desc((int)a[0].i, s->text, sizeof s->text)
+                  : m->id == HF_M_MOD_NAME    ? hf_bridge_mod_name((int)a[0].i, s->text, sizeof s->text)
+                                              : hf_bridge_mod_desc((int)a[0].i, s->text, sizeof s->text);
       r->kind = HF_V_STRING;
       r->s = n >= 0 ? s->text : "";
       return;

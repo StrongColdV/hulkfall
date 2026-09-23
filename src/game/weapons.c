@@ -295,6 +295,25 @@ bool hf_weapon_add_mod(hf_weapon *w, uint8_t mod) {
   return true;
 }
 
+// Five mods, in the order the enum lists them, with the colours they are drawn
+// in on the card and on the mount that carries one. The two "profile" mods are
+// cold colours and the three that act on the hull are warm, so which half of the
+// system a card belongs to is readable before its name is.
+const hf_wmod_def HF_WMODS[HF_WMOD_COUNT] = {
+  {"MINI BLAST", "the round bursts where it lands", {255, 150, 70}},
+  {"PENETRATOR", "and goes on through the plate", {150, 190, 235}},
+  {"INCENDIARY", "sets the module it hit alight", {245, 120, 55}},
+  {"SHRAPNEL", "throws fragments into the hull beside", {220, 205, 140}},
+  {"ELECTRIC", "arcs into the next module along", {120, 215, 235}},
+};
+
+uint16_t hf_weapon_all_mods(const hf_weapon *w) {
+  if (!w) return 0;
+  uint16_t packed = 0;
+  for (int m = 0; m < HF_WMOD_COUNT; m++) packed |= (uint16_t)(w->mods[m] & 0x3u) << (2 * m);
+  return packed;
+}
+
 uint8_t hf_weapon_mod_mask(const hf_weapon *w) {
   if (!w) return 0;
   return (uint8_t)(HF_WMOD_PACK(w, HF_WMOD_INCENDIARY) | HF_WMOD_PACK(w, HF_WMOD_SHRAPNEL) |

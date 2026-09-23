@@ -606,10 +606,16 @@ void hf_bridge_chest_confirm(hf_bridge *br, int choice);
 // The pending weapon's own colour is in the header rather than looked up from
 // the fit, because the weapon being installed is usually one the player does not
 // own yet: it has no mount to read a colour off.
+//
+// `pending_kind` is the card kind of what is waiting — HF_CARD_WEAPON_NEW for a
+// weapon, HF_CARD_WEAPON_MOD for an elemental mod — because the same screen asks
+// both questions and the words on it are not the same.
 #define HF_UI_FIT_HEADER 9
-// Per mount: { id, kind, level, mount, rgb_r, rgb_g, rgb_b, rarity }. An empty
-// mount has id == -1 and nothing else filled in.
-#define HF_UI_FIT_STRIDE 8
+// Per mount: { id, kind, level, mount, rgb_r, rgb_g, rgb_b, rarity, mods }. An
+// empty mount has id == -1 and nothing else filled in. `mods` is the gun's mod
+// levels packed two bits each (HF_WMOD_PACK over all five), so the screen can
+// say which of the guns already carry the mod that is being fitted.
+#define HF_UI_FIT_STRIDE 9
 #define HF_UI_FIT_CAP (HF_UI_FIT_HEADER + HF_WEAPON_SLOTS * HF_UI_FIT_STRIDE)
 
 int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap);
@@ -622,6 +628,10 @@ void hf_bridge_decline(hf_bridge *br);
 // id, with no run involved: the picker names mounts the player may not own.
 int hf_bridge_weapon_name(int id, char *out, int cap);
 int hf_bridge_weapon_desc(int id, char *out, int cap);
+// The elemental mod the picker is asking about, when what is waiting is a mod
+// rather than a weapon (fit_state's `pending_kind` says which).
+int hf_bridge_mod_name(int id, char *out, int cap);
+int hf_bridge_mod_desc(int id, char *out, int cap);
 
 // The player's gun mounts, in the hull's own frame and in the snapshot's world
 // units, so a screen can draw them on the hull the player is flying rather than

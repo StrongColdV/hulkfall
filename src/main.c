@@ -2952,6 +2952,17 @@ static void test_cards(hf_gfx *g) {
         ever_passive = true;
         if (c->id >= HF_PAS_COUNT) ids_valid = false;
         if (c->level != passives[c->id] + 1) levels_sane = false;
+      } else if (c->kind == HF_CARD_WEAPON_MOD) {
+        if (c->id >= HF_WMOD_COUNT) ids_valid = false;
+        // Which gun a mod lands on is the picker's question, asked next, so the
+        // card promises the level that is true whichever gun is picked: the
+        // least-fitted gun's, plus one.
+        uint8_t lowest = HF_WMOD_MAX_LEVEL;
+        for (int k = 0; k < n; k++) {
+          if (weapons[k].id >= HF_WPN_COUNT) continue;
+          if (weapons[k].mods[c->id] < lowest) lowest = weapons[k].mods[c->id];
+        }
+        if (lowest >= HF_WMOD_MAX_LEVEL || c->level != lowest + 1) levels_sane = false;
       } else {
         if (c->id >= HF_WPN_COUNT) ids_valid = false;
         if (c->kind == HF_CARD_WEAPON_NEW) {
@@ -2976,8 +2987,9 @@ static void test_cards(hf_gfx *g) {
   check(ever_new_weapon, "cards: new weapons are offered while hardpoints are free");
   check(ever_passive, "cards: ship modules are offered");
 
-  // With every slot full and nothing left to give, the screen must still show
-  // something rather than three blanks.
+  // A fit with every mount full and every gun at its last level is not a build
+  // with nothing left: the elemental mods are levels the gun's own level does
+  // not cover, and they are the reason the card exists.
   hf_weapon full[HF_WEAPON_SLOTS];
   for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
     hf_weapon_init(&full[i], (hf_weapon_id)(i % HF_WPN_COUNT));
@@ -2986,9 +2998,30 @@ static void test_cards(hf_gfx *g) {
   uint8_t maxed[HF_PAS_COUNT];
   for (int i = 0; i < HF_PAS_COUNT; i++) maxed[i] = (uint8_t)HF_PASSIVES[i].max_level;
   hf_card cards[HF_CARD_CHOICES];
-  hf_cards_build(cards, &rng, full, HF_WEAPON_SLOTS, maxed);
-  check(cards[0].kind < 3 && cards[1].kind < 3 && cards[2].kind < 3,
-        "cards: a maxed-out build still gets three valid offers");
+  bool still_mods = false;
+  for (int t = 0; t < 40 && !still_mods; t++) {
+    hf_cards_build(cards, &rng, full, HF_WEAPON_SLOTS, maxed);
+    for (int i = 0; i < HF_CARD_CHOICES; i++) {
+      if (cards[i].kind == HF_CARD_WEAPON_MOD) still_mods = true;
+    }
+  }
+  check(still_mods, "cards: a build at the top of its levels is still offered elemental mods");
+
+  // And with the mods maxed too the pool really is empty, and the screen must
+  // still show three real cards rather than three blanks.
+  for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
+    for (int m = 0; m < HF_WMOD_COUNT; m++) {
+      for (int l = 0; l < HF_WMOD_MAX_LEVEL; l++) hf_weapon_add_mod(&full[i], (uint8_t)m);
+    }
+  }
+  bool fallback_ok = true;
+  for (int t = 0; t < 10; t++) {
+    hf_cards_build(cards, &rng, full, HF_WEAPON_SLOTS, maxed);
+    for (int i = 0; i < HF_CARD_CHOICES; i++) {
+      if (cards[i].kind != HF_CARD_PASSIVE || cards[i].id >= HF_PAS_COUNT) fallback_ok = false;
+    }
+  }
+  check(fallback_ok, "cards: with everything maxed the screen still offers real cards");
   hf_battle *unused = NULL;
   (void)unused;
 }
@@ -4027,6 +4060,116 @@ static void test_yard_hull(hf_gfx *g) {
   }
   hf_ship_design_free(&d);
   hf_hull_art_free(&set);
+}
+
+// Elemental mods as a choice rather than as a mechanic.
+//
+// The mods themselves were checked the day they were written — a level on a gun
+// changes what the round does where it lands. What was missing was any way for a
+// player to get one: the whole system was reachable from a test and nowhere else.
+// So this is about the route. A card exists, taking it asks which gun, the gun
+// that was pointed at is the gun that gets it and no other, and refusing the
+// offer leaves the fit exactly as it was.
+static void test_mod_cards(hf_gfx *g) {
+  static hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 77, "idle", NULL)) {
+    check(false, "mod cards: the battle starts");
+    return;
+  }
+  if (b.n_weapons < 2) {
+    check(false, "mod cards: the run starts with more than one gun to choose between");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  check(b.n_weapons >= 2, "mod cards: the run starts with more than one gun to choose between");
+  hf_weapon *first = &b.weapons[0], *second = &b.weapons[1];
+
+  check(hf_card_max_level(&(hf_card){HF_CARD_WEAPON_MOD, 0, 1, 0}) == HF_WMOD_MAX_LEVEL &&
+        hf_card_max_level(&(hf_card){HF_CARD_WEAPON_NEW, 0, 1, 0}) == HF_WEAPON_MAX_LEVEL,
+        "mod cards: a mod's ceiling is three levels and a gun's is eight");
+
+  // The pool offers mods. Its own rng, so that asking does not move the battle's
+  // stream on.
+  {
+    uint8_t levels[HF_PAS_COUNT] = {0};
+    hf_rng rng;
+    hf_rng_seed(&rng, 5, 0x77);
+    bool seen = false;
+    for (int t = 0; t < 200 && !seen; t++) {
+      hf_card cards[HF_CARD_CHOICES];
+      hf_cards_build(cards, &rng, b.weapons, b.n_weapons, levels);
+      for (int i = 0; i < HF_CARD_CHOICES; i++) {
+        if (cards[i].kind == HF_CARD_WEAPON_MOD) seen = true;
+      }
+    }
+    check(seen, "mod cards: an elemental mod turns up among the offers");
+  }
+
+  // Every gun at the top of one mod: that card stops being offered, and the
+  // others do not. A card that can do nothing is a wasted level.
+  {
+    hf_weapon fit[HF_WEAPON_SLOTS];
+    for (int i = 0; i < 2; i++) {
+      hf_weapon_init(&fit[i], HF_WPN_AUTOCANNON);
+      for (int l = 0; l < HF_WMOD_MAX_LEVEL; l++) hf_weapon_add_mod(&fit[i], HF_WMOD_SHRAPNEL);
+    }
+    uint8_t levels[HF_PAS_COUNT] = {0};
+    hf_rng rng;
+    hf_rng_seed(&rng, 11, 0x78);
+    bool maxed_offered = false, other_offered = false;
+    for (int t = 0; t < 400; t++) {
+      hf_card cards[HF_CARD_CHOICES];
+      hf_cards_build(cards, &rng, fit, 2, levels);
+      for (int i = 0; i < HF_CARD_CHOICES; i++) {
+        if (cards[i].kind != HF_CARD_WEAPON_MOD) continue;
+        if (cards[i].id == HF_WMOD_SHRAPNEL) maxed_offered = true;
+        if (cards[i].id == HF_WMOD_ELECTRIC) other_offered = true;
+      }
+    }
+    check(!maxed_offered, "mod cards: a mod every gun has maxed is no longer offered");
+    check(other_offered, "mod cards: and the ones with room left still are");
+  }
+
+  // Taking the card: the picker comes up, and nothing is fitted until a gun is
+  // pointed at. This is the whole of "upgrades on a weapon of my choosing".
+  const uint8_t before = first->mods[HF_WMOD_INCENDIARY];
+  b.cards[0] = (hf_card){HF_CARD_WEAPON_MOD, HF_WMOD_INCENDIARY, 1, 0};
+  b.choosing = true;
+  b.pending_levels = 1;
+  hf_battle_choose(&b, 0);
+  check(b.open_choosing && !b.choosing, "mod cards: taking one opens the mount picker and closes the cards");
+  check(first->mods[HF_WMOD_INCENDIARY] == before && second->mods[HF_WMOD_INCENDIARY] == before,
+        "mod cards: nothing is fitted until a gun is picked");
+
+  hf_battle_place_weapon(&b, 1);
+  check(!b.open_choosing, "mod cards: answering the picker closes it");
+  check(first->mods[HF_WMOD_INCENDIARY] == before, "mod cards: the gun that was not picked is untouched");
+  check(second->mods[HF_WMOD_INCENDIARY] == before + 1, "mod cards: and the one that was picked carries it");
+
+  // An empty row of the picker is not a reason for the fit to grow: a mod goes
+  // on a gun that exists, and the last one in the fit is what the player is
+  // pointing at when they click below their guns.
+  b.cards[0] = (hf_card){HF_CARD_WEAPON_MOD, HF_WMOD_MINI_BLAST, 1, 0};
+  b.choosing = true;
+  b.pending_levels = 1;
+  hf_battle_choose(&b, 0);
+  const int fit_before = b.n_weapons;
+  hf_battle_place_weapon(&b, HF_WEAPON_SLOTS - 1);
+  check(b.n_weapons == fit_before, "mod cards: a mod never grows the fit");
+  check(b.weapons[b.n_weapons - 1].mods[HF_WMOD_MINI_BLAST] == 1,
+        "mod cards: an empty row means the last gun in the fit");
+
+  // Refusing: the mod is put down and the fit is exactly as it was.
+  b.cards[0] = (hf_card){HF_CARD_WEAPON_MOD, HF_WMOD_ELECTRIC, 1, 0};
+  b.choosing = true;
+  b.pending_levels = 1;
+  hf_battle_choose(&b, 0);
+  const uint16_t mods_before = hf_weapon_all_mods(second);
+  hf_battle_decline(&b);
+  check(!b.open_choosing && b.pending_mod >= HF_WMOD_COUNT, "mod cards: refusing puts the mod down");
+  check(hf_weapon_all_mods(second) == mods_before, "mod cards: and changes nothing on the fit");
+
+  hf_battle_free(&b, g->ren);
 }
 
 // Elemental mods, fitted to one gun.
@@ -6346,6 +6489,7 @@ static int run_selftest(void) {
   test_fire(&g);
   test_kinetic_family(&g);
   test_weapon_mods(&g);
+  test_mod_cards(&g);
   test_bridge_decides(&g);
   test_yard_hull(&g);
   test_orbits_circle(&g);

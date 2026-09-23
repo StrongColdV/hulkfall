@@ -1341,6 +1341,14 @@ int main(int argc, char **argv) {
     for (int k = 0; k < n_tries && !completed; k++) {
       tried++;
       fuse_stats cur;
+      // The fit this run is flown with: not the bot's own random build. The
+      // claim under test is that a hull which is breaking up reports its fuse
+      // through the snapshot all the way down, and whether a bot's chance
+      // assortment of cards reaches a capital is a different question that this
+      // check was quietly answering instead — the answer came down to one seed
+      // in twelve, and adding one card to the upgrade pool moved that seed.
+      // HF_FUSE_FIT raises the starting guns for the run; see hf_battle_init.
+      SDL_setenv_unsafe("HF_FUSE_FIT", "6", 1);
       if (!fuse_run(tries[k].seed, tries[k].bot, tries[k].seconds, &cur, f32, i32)) {
         fuse_bad += cur.bad + cur.mismatched;
         printf("  fuse          seed %llu %s: no hull reached its fuse in %.0fs\n", (unsigned long long)tries[k].seed,
@@ -1392,6 +1400,10 @@ int main(int argc, char **argv) {
       fuse_bad++;
     }
   }
+  // Back to the game as it ships: the determinism check below, and anything
+  // added after it, measures the real starting fit rather than the one this
+  // guard asked for.
+  SDL_setenv_unsafe("HF_FUSE_FIT", "0", 1);
 
   // ── the same seed twice, without a renderer ───────────────────────────────
   //

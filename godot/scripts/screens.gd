@@ -22,7 +22,7 @@ const RARITY := [
 ]
 const RARITY_NAME := ["COMMON", "IMPROVED", "RARE", "EXCEPTIONAL"]
 
-const CARD_KIND := ["NEW WEAPON", "WEAPON UPGRADE", "SYSTEM UPGRADE"]
+const CARD_KIND := ["NEW WEAPON", "WEAPON UPGRADE", "SYSTEM UPGRADE", "ELEMENTAL MOD"]
 
 # A card is 340 wide, and the icon takes a little over a third of its height.
 # Big enough that the silhouette is the first thing read and the name is the
@@ -328,7 +328,10 @@ func _name_for(i: int) -> String:
 # left to be discovered.
 
 const FIT_HEADER := 9
-const FIT_STRIDE := 8
+const FIT_STRIDE := 9
+# The card kind that says the picker is asking about an elemental mod rather than
+# a weapon (hf_card_kind: 0 new weapon, 1 weapon up, 2 passive, 3 elemental mod).
+const CARD_WEAPON_MOD := 3
 
 const MOUNT_W := 330.0
 const MOUNT_H := 186.0
@@ -374,10 +377,19 @@ func _draw_install() -> void:
 	var n_mounts := int(fit_buf[4])
 	var n_weapons := int(fit_buf[3])
 	var accent := Color(fit_buf[5] / 255.0, fit_buf[6] / 255.0, fit_buf[7] / 255.0)
+	# The same screen asks two questions — where does this gun go, and which gun
+	# gets this mod — so the words, the icon and the last line of every mount card
+	# come off which of the two is waiting.
+	var mod := _pending_mod()
 
-	_text_centred(cx, 84, "INSTALL MODULE", Color(1.0, 0.69, 0.25), 40)
-	_text_centred(cx, 114, "choose the mount the new weapon goes on — an occupied one is replaced",
-			Color(0.66, 0.69, 0.75), 16)
+	if mod >= 0:
+		_text_centred(cx, 84, "FIT ELEMENTAL MOD", Color(1.0, 0.69, 0.25), 40)
+		_text_centred(cx, 114, "choose the gun that gets it — nothing is replaced, and each gun keeps its own",
+				Color(0.66, 0.69, 0.75), 16)
+	else:
+		_text_centred(cx, 84, "INSTALL MODULE", Color(1.0, 0.69, 0.25), 40)
+		_text_centred(cx, 114, "choose the mount the new weapon goes on — an occupied one is replaced",
+				Color(0.66, 0.69, 0.75), 16)
 
 	# What is being installed. Big, because it is the thing the player just won
 	# and the thing every mount below is being compared against.
@@ -386,13 +398,15 @@ func _draw_install() -> void:
 	draw_rect(banner, Color(accent.r, accent.g, accent.b, 0.75), false, 2.0)
 	draw_rect(Rect2(banner.position + Vector2(1, 1), Vector2(banner.size.x - 2, 4)), accent, true)
 	ICONS.draw_module(self, Vector2(banner.position.x + 88.0, banner.position.y + 86.0), 96.0,
-			0, pending, accent, clampi(fit_buf[8], 0, 3))
-	_text_left_fitted(Vector2(banner.position.x + 156.0, banner.position.y + 66.0), _weapon_name(pending),
-			Color(0.95, 0.96, 0.99), 34, 640.0)
-	_text_left_fitted(Vector2(banner.position.x + 156.0, banner.position.y + 100.0), _weapon_desc(pending),
-			Color(0.62, 0.65, 0.70), 18, 640.0)
+			CARD_WEAPON_MOD if mod >= 0 else 0, pending, accent, clampi(fit_buf[8], 0, 3))
+	_text_left_fitted(Vector2(banner.position.x + 156.0, banner.position.y + 66.0),
+			_mod_name(pending) if mod >= 0 else _weapon_name(pending), Color(0.95, 0.96, 0.99), 34, 640.0)
+	_text_left_fitted(Vector2(banner.position.x + 156.0, banner.position.y + 100.0),
+			_mod_desc(pending) if mod >= 0 else _weapon_desc(pending), Color(0.62, 0.65, 0.70), 18, 640.0)
 	_text_left_fitted(Vector2(banner.position.x + 156.0, banner.position.y + 132.0),
-			"your fit holds %d of %d mounts" % [n_weapons, n_mounts], Color(0.55, 0.58, 0.64), 15, 640.0)
+			"a mod goes on one gun and stays there" if mod >= 0
+					else "your fit holds %d of %d mounts" % [n_weapons, n_mounts],
+			Color(0.55, 0.58, 0.64), 15, 640.0)
 
 	_draw_hull_panel(Rect2(56.0, GRID_Y, 420.0, 392.0))
 
@@ -400,7 +414,34 @@ func _draw_install() -> void:
 		_draw_mount_card(i)
 
 	_text_centred(cx, GRID_Y + 2.0 * (MOUNT_H + MOUNT_GAP) + 34.0,
-			"[1]–[%d] or click a mount — [0] refuses the weapon" % n_mounts, Color(0.55, 0.58, 0.64), 17)
+			("[1]–[%d] or click a gun — [0] refuses the mod" % n_mounts) if mod >= 0
+					else ("[1]–[%d] or click a mount — [0] refuses the weapon" % n_mounts),
+			Color(0.55, 0.58, 0.64), 17)
+
+# The elemental mod the picker is asking about, or -1 when it is asking about a
+# weapon. The header carries which of the two it is: the screen is one screen.
+func _pending_mod() -> int:
+	if int(fit_buf[2]) != CARD_WEAPON_MOD:
+		return -1
+	return int(fit_buf[1])
+
+# A mod's name and what it does, asked of the simulation and cached for the same
+# reason a weapon's is: the call crosses into C.
+func _mod_name(id: int) -> String:
+	var key := "mn%d" % id
+	if not shown_weapons.has(key):
+		shown_weapons[key] = battle.sim.mod_name(id)
+		if shown_weapons.size() > 128:
+			shown_weapons.clear()
+	return shown_weapons[key]
+
+func _mod_desc(id: int) -> String:
+	var key := "md%d" % id
+	if not shown_weapons.has(key):
+		shown_weapons[key] = battle.sim.mod_desc(id)
+		if shown_weapons.size() > 128:
+			shown_weapons.clear()
+	return shown_weapons[key]
 
 func _draw_hull_panel(r: Rect2) -> void:
 	draw_rect(r, Color(0.030, 0.034, 0.046, 0.85), true)
@@ -476,7 +517,17 @@ func _draw_mount_card(i: int) -> void:
 		var filled := p < level
 		draw_rect(pr, accent if filled else Color(0.16, 0.17, 0.21), true)
 	_text(r.position + Vector2(20.0, 156.0), "LEVEL %d" % level, accent, 14)
-	_text(r.position + Vector2(20.0, 176.0), "replaced", Color(1.0, 0.55, 0.42, 0.9), 14)
+	# With a mod waiting, the line that matters is not what picking this mount
+	# costs but what the gun already carries: the whole question is which of two
+	# guns should get the fourth level of incendiary.
+	var mod := _pending_mod()
+	if mod >= 0:
+		var have := (int(fit_buf[b + 8]) >> (2 * mod)) & 3
+		_text_left_fitted(r.position + Vector2(20.0, 176.0),
+				("has %s %d/%d" % [_mod_name(mod), have, 3]) if have > 0 else ("no %s" % _mod_name(mod)),
+				Color(0.72, 0.86, 1.0, 0.9), 14, r.size.x - 40.0)
+	else:
+		_text(r.position + Vector2(20.0, 176.0), "replaced", Color(1.0, 0.55, 0.42, 0.9), 14)
 
 # The player's hull, from the snapshot: the sprite handle, how many world units a
 # sprite pixel is worth, and how long the hull is. Nothing here invents a ship.

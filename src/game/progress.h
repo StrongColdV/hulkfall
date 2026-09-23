@@ -92,6 +92,12 @@ typedef enum {
   HF_CARD_WEAPON_NEW = 0, // a weapon the player does not have yet
   HF_CARD_WEAPON_UP,      // another level in one they do
   HF_CARD_PASSIVE,        // a passive module
+  // An elemental mod, and the one card that is not an answer in itself: the
+  // player asked for upgrades that go on a *specific* weapon of their choosing,
+  // so taking this one opens the mount picker and the gun they point at is the
+  // gun that gets it. Appended rather than inserted: the kind travels through
+  // the snapshot as a number.
+  HF_CARD_WEAPON_MOD,
 } hf_card_kind;
 
 typedef struct {
@@ -107,6 +113,12 @@ typedef struct {
 // same choices a player would be shown.
 void hf_cards_build(hf_card out[HF_CARD_CHOICES], hf_rng *rng, const hf_weapon *weapons, int n_weapons,
                     const uint8_t *passive_levels);
+
+// How far the card's subject can go: eight levels for a weapon, the passive's
+// own maximum, three for an elemental mod. One function because the card screen
+// draws a row of pips from it and the three screens that show cards each used to
+// assume "a weapon".
+uint8_t hf_card_max_level(const hf_card *c);
 
 
 // ── chests ───────────────────────────────────────────────────────────────────

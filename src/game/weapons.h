@@ -270,6 +270,18 @@ typedef enum {
 #define HF_WMOD_PACK(w, mod) ((uint8_t)((w)->mods[(mod)] << HF_WMOD_SHIFT(mod)))
 #define HF_WMOD_LEVEL(mask, mod) ((uint8_t)(((mask) >> HF_WMOD_SHIFT(mod)) & 0x3u))
 
+// What a mod is called and what it does, for the card that offers it and for the
+// screen that then asks which gun gets it. In a table rather than at the call
+// sites, because otherwise the names of these five are written once in C, once
+// in the bridge and once in GDScript, and the three drift.
+typedef struct {
+  const char *name;
+  const char *desc;
+  int rgb[3];
+} hf_wmod_def;
+
+extern const hf_wmod_def HF_WMODS[HF_WMOD_COUNT];
+
 typedef struct {
   uint8_t id;
   uint8_t level;
@@ -296,6 +308,11 @@ typedef struct {
 // Fits one level of a mod, saturating at HF_WMOD_MAX_LEVEL. Returns true when
 // something changed, so a card can tell whether it did anything.
 bool hf_weapon_add_mod(hf_weapon *w, uint8_t mod);
+
+// Every mod level on the gun, two bits each, in enum order. The mount picker
+// reads this to say which of the guns already carry the mod being fitted —
+// which is the whole question when the player is choosing between two of them.
+uint16_t hf_weapon_all_mods(const hf_weapon *w);
 // The bits a round from this gun should carry, for the collision layer.
 uint8_t hf_weapon_mod_mask(const hf_weapon *w);
 

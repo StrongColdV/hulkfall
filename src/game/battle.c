@@ -269,6 +269,9 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   memset(b, 0, sizeof *b);
   b->seed = seed;
   b->bot = bot ? bot : "idle";
+  // Nothing is waiting for a mount. Zero is a real mod (`MINI BLAST`) and a real
+  // weapon (`AUTOCANNON`), so "none" has to be said out loud.
+  b->pending_mod = HF_WMOD_COUNT;
   hf_rng_seed(&b->rng, seed, 0xba771e);
   // The cosmetic stream. A different constant, so the two do not walk in step
   // and a burst of sparks cannot correlate with a burst of damage rolls.
@@ -355,6 +358,24 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     if (b->n_weapons == 0) {
       hf_weapon_init(&b->weapons[b->n_weapons], HF_WPN_AUTOCANNON);
       b->n_weapons = 1;
+    }
+    // A bench hook, not a feature, and nothing in the game sets it: the fuse
+    // guard in hf_bridge_check needs an enemy capital to come apart inside a
+    // run, and whether a bot's *random* build gets there is a lottery —
+    // measured, one seed in twelve, and adding one card to the pool moved it.
+    // The guard's claim is about a hull breaking up, not about the bot's luck,
+    // so it asks for a fit that can reach a capital. It is also the switch that
+    // answers "does the build matter at all" from the other side.
+    {
+      // Read every time rather than cached: a bench run sets it between runs,
+      // and a value cached at the first battle of the process is a value the
+      // harness set after that battle had already started.
+      const char *e = SDL_getenv("HF_FUSE_FIT");
+      int fuse_fit = (e && e[0]) ? atoi(e) : 0;
+      if (fuse_fit > HF_WEAPON_MAX_LEVEL) fuse_fit = HF_WEAPON_MAX_LEVEL;
+      if (fuse_fit > 1) {
+        for (int i = 0; i < b->n_weapons; i++) b->weapons[i].level = (uint8_t)fuse_fit;
+      }
     }
   }
 
@@ -1535,6 +1556,23 @@ static void apply_stats(hf_battle *b);
 // two different implementations of one decision.
 static void offer_weapon(hf_battle *b, hf_weapon_id id) {
   b->pending_weapon = (uint8_t)id;
+  b->pending_mod = HF_WMOD_COUNT;
+  b->open_choosing = true;
+  b->mounts_offered++;
+}
+
+// An elemental mod needs a gun the same way a weapon needs a mount, and the
+// answer is the same screen: the fit is on it, with the levels of the mod in
+// question on every gun, and the player points at the one they mean.
+//
+// This is what "upgrades that go on a specific weapon of my choosing" means in
+// practice. A mod applied to the whole fit is a stat; applied to one gun it is a
+// decision, and the two guns the player is choosing between are usually not
+// alike — a rotary that has already spun up, a main gun that fires once a
+// second, a flak mount that is there for the aircraft.
+static void offer_mod(hf_battle *b, uint8_t mod) {
+  b->pending_mod = mod;
+  b->pending_weapon = HF_WPN_COUNT;
   b->open_choosing = true;
   b->mounts_offered++;
 }
@@ -1553,6 +1591,12 @@ static void apply_chest_item(hf_battle *b, const hf_card *c) {
         if (b->weapons[i].level < HF_WEAPON_MAX_LEVEL) b->weapons[i].level++;
         break;
       }
+      break;
+    case HF_CARD_WEAPON_MOD:
+      // Chests roll weapons and passives and do not hand out mods, but the
+      // switch is total on purpose: a mod card that reached this path would
+      // otherwise fall into the default and increment a *passive* by a mod id.
+      offer_mod(b, c->id);
       break;
     case HF_CARD_PASSIVE:
     default:
@@ -1593,6 +1637,16 @@ static void place_pending_weapon(hf_battle *b, int slot) {
 // guns at random is a bot whose build is noise, and the balance numbers are
 // read off these runs. Deterministic, so the same seed still gives the same run.
 static int bot_mount_choice(const hf_battle *b) {
+  // A mod goes on a gun that exists, and the sensible gun is the one that has
+  // the least of it: pointing a bot at the mount with the least upgraded weapon
+  // would spend a level of incendiary on a gun that already has three.
+  if (b->pending_mod < HF_WMOD_COUNT && b->n_weapons > 0) {
+    int best = 0;
+    for (int i = 1; i < b->n_weapons; i++) {
+      if (b->weapons[i].mods[b->pending_mod] < b->weapons[best].mods[b->pending_mod]) best = i;
+    }
+    return best;
+  }
   for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
     if (i >= b->n_weapons) return i;
   }
@@ -1629,12 +1683,29 @@ void hf_battle_open_chest(hf_battle *b, int chest_index) {
   hf_snd_play(HF_SND_LEVEL_UP);
 }
 
+// The picker's answer when what is waiting is a mod: the gun that gets it.
+//
+// Only a gun that exists can carry one — a mod is not a reason for the fit to
+// grow — so a click on an empty row of the picker means the last gun in the fit,
+// which is what a player pointing below their guns is pointing at. Nothing is
+// silently lost either way: the mod lands on a gun or on the one next to it.
+static void place_pending_mod(hf_battle *b, int slot) {
+  const uint8_t mod = b->pending_mod;
+  b->pending_mod = HF_WMOD_COUNT;
+  if (mod >= HF_WMOD_COUNT || b->n_weapons <= 0) return;
+  if (slot < 0) slot = 0;
+  if (slot >= b->n_weapons) slot = b->n_weapons - 1;
+  hf_weapon_add_mod(&b->weapons[slot], mod);
+  if (b->weapons[slot].id == HF_WPN_DRONES) ensure_drones(b, &b->weapons[slot]);
+}
+
 // The picker's answer: the mount the player chose for the weapon that is
 // waiting. One entry point for both routes into the picker — a chest item and a
 // level-up card — because it is one screen, and it was two half-screens.
 void hf_battle_place_weapon(hf_battle *b, int slot) {
   if (!b->open_choosing) return;
-  place_pending_weapon(b, slot);
+  if (b->pending_mod < HF_WMOD_COUNT) place_pending_mod(b, slot);
+  else place_pending_weapon(b, slot);
   b->open_choosing = false;
   hf_snd_play(HF_SND_UI_CLICK);
 }
@@ -1658,6 +1729,7 @@ void hf_battle_decline(hf_battle *b) {
     // that one item was — and its clock is left exactly where the picker froze
     // it, so the next item still gets its own spin.
     b->pending_weapon = HF_WPN_COUNT;
+    b->pending_mod = HF_WMOD_COUNT;
     b->open_choosing = false;
     hf_snd_play(HF_SND_UI_CLICK);
     return;
@@ -1814,6 +1886,9 @@ void hf_battle_choose(hf_battle *b, int card_index) {
       if (b->passives[c.id] < HF_PASSIVES[c.id].max_level) b->passives[c.id]++;
       hf_stats_recompute(&b->stats, b->passives);
       apply_stats(b);
+      break;
+    case HF_CARD_WEAPON_MOD:
+      offer_mod(b, c.id);
       break;
   }
 
@@ -2811,7 +2886,32 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
         b->choosing = false;
         continue;
       }
-      hf_battle_choose(b, hf_rng_int(&b->rng, 0, HF_CARD_CHOICES - 1));
+      // A bot has no build to spend a mod on: pointing one at a gun is a decision
+      // about what the *fit* is for, and the bot's fit is whatever the cards
+      // happened to hand it.
+      //
+      // The pick stays random over the three offers, exactly as it was before
+      // mods existed. A bot that refused mod cards outright was tried and
+      // measured: it moved the duel bot's build enough that no capital broke up
+      // in twelve runs any more (the fuse guard in hf_bridge_check), which is a
+      // statement about the bot rather than about the mods. HF_BOT_MODS=1 forces
+      // the other extreme — a run that takes every mod it is offered — which is
+      // how the mods themselves get measured.
+      static int bot_mods = -1;
+      if (bot_mods < 0) {
+        const char *e = SDL_getenv("HF_BOT_MODS");
+        bot_mods = (e && e[0] == '1') ? 1 : 0;
+      }
+      int pick = hf_rng_int(&b->rng, 0, HF_CARD_CHOICES - 1);
+      if (bot_mods) {
+        for (int i = 0; i < HF_CARD_CHOICES; i++) {
+          if (b->cards[i].kind == HF_CARD_WEAPON_MOD) {
+            pick = i;
+            break;
+          }
+        }
+      }
+      hf_battle_choose(b, pick);
     }
   }
 

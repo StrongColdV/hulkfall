@@ -314,6 +314,10 @@ typedef struct {
   int open_slot;      // which slot the player is choosing, when choosing
   bool open_choosing; // the weapon needs a home and there is a choice to make
   uint8_t pending_weapon;
+  // The elemental mod waiting for a gun, or HF_WMOD_COUNT when what the picker
+  // is asking about is a weapon. One picker, two questions: which mount does
+  // this gun go on, and which gun does this mod go on.
+  uint8_t pending_mod;
   // What the picker has done this run. A headless run answers its own picker,
   // so these are the only evidence that the path runs at all in a bench run —
   // and a fit with a hole in it (a mount below `n_weapons` with nothing in it)

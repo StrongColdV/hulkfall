@@ -36,10 +36,12 @@ extends RefCounted
 const CARD_WEAPON_NEW := 0
 const CARD_WEAPON_UP := 1
 const CARD_PASSIVE := 2
+const CARD_WEAPON_MOD := 3
 
 const WPN_BASE := 12 # ids at and above this are evolved forms, parent = id - 12
 const N_WEAPONS := 24
 const N_PASSIVES := 9
+const N_MODS := 5
 
 const RARITY := [
 	Color(0.62, 0.65, 0.70), # common — steel
@@ -63,6 +65,11 @@ static func draw_module(c: CanvasItem, centre: Vector2, size: float, kind: int, 
 	if kind == CARD_PASSIVE:
 		if id >= 0 and id < N_PASSIVES:
 			_passive(c, id, col)
+		else:
+			_unknown(c, col)
+	elif kind == CARD_WEAPON_MOD:
+		if id >= 0 and id < N_MODS:
+			_mod(c, id, col)
 		else:
 			_unknown(c, col)
 	elif id >= 0 and id < N_WEAPONS:
@@ -617,6 +624,57 @@ static func _p_fortune(c: CanvasItem, col: Color, dark: Color, mid: Color, hot: 
 		_dot(c, p[0], p[1], 3.6, hot)
 	_sparkle(c, -34, -30, 9.0, Color(1.0, 0.98, 0.85, 0.9))
 	_sparkle(c, 34, 30, 6.5, Color(1.0, 0.98, 0.85, 0.7))
+
+# ── elemental mods ───────────────────────────────────────────────────────────
+#
+# Five glyphs for five mods, all from the same two ideas: the round the gun fires
+# and what happens to it. It bursts, it passes through, it burns, it breaks up,
+# and it carries a current.
+static func _mod(c: CanvasItem, id: int, col: Color) -> void:
+	var dark := Color(col.r * 0.45, col.g * 0.45, col.b * 0.45, 1.0)
+	var hot := Color(1.0, 0.96, 0.88, 0.95)
+	match id:
+		0: _m_blast(c, col, hot)
+		1: _m_penetrator(c, col, dark, hot)
+		2: _m_incendiary(c, col, dark, hot)
+		3: _m_shrapnel(c, col, dark, hot)
+		4: _m_electric(c, col, dark, hot)
+		_: _unknown(c, col)
+
+static func _m_blast(c: CanvasItem, col: Color, hot: Color) -> void:
+	c.draw_circle(Vector2(0, 0), 7.0, hot)
+	_ring(c, 0.0, 0.0, 14.0, col, 3.0)
+	for i in 8:
+		var a := TAU * float(i) / 8.0
+		_line(c, cos(a) * 22.0, sin(a) * 22.0, cos(a) * 36.0, sin(a) * 36.0, col, 3.0)
+
+static func _m_penetrator(c: CanvasItem, col: Color, dark: Color, hot: Color) -> void:
+	# Two plates and the round through both of them, trail and all.
+	_rect(c, -34, -30, -22, 30, dark)
+	_rect(c, 12, -30, 24, 30, dark)
+	_line(c, -46, 0, 30, 0, col, 5.0)
+	_poly(c, [Vector2(36, 0), Vector2(20, -12), Vector2(20, 12)], hot)
+
+static func _m_incendiary(c: CanvasItem, col: Color, dark: Color, hot: Color) -> void:
+	# A flame with the round still inside it.
+	_poly(c, [Vector2(0, -42), Vector2(22, -6), Vector2(15, 26), Vector2(-15, 26), Vector2(-22, -6)], col)
+	_poly(c, [Vector2(0, -16), Vector2(11, 6), Vector2(7, 24), Vector2(-7, 24), Vector2(-11, 6)], dark)
+	c.draw_circle(Vector2(0, 9), 7.0, hot)
+
+static func _m_shrapnel(c: CanvasItem, col: Color, dark: Color, hot: Color) -> void:
+	c.draw_circle(Vector2(0, 0), 9.0, hot)
+	_ring(c, 0.0, 0.0, 15.0, dark, 2.0)
+	for i in 10:
+		var a := TAU * float(i) / 10.0 + 0.3
+		var r1 := 38.0 if i % 2 == 0 else 28.0
+		_line(c, cos(a) * 17.0, sin(a) * 17.0, cos(a) * r1, sin(a) * r1, col, 3.0)
+
+static func _m_electric(c: CanvasItem, col: Color, dark: Color, hot: Color) -> void:
+	# One bolt, drawn twice: a bright core inside a wider sheath.
+	var bolt := PackedVector2Array([Vector2(-6, -46), Vector2(10, -14), Vector2(-4, -8), Vector2(16, 22)])
+	c.draw_polyline(bolt, col, 8.0, true)
+	c.draw_polyline(bolt, hot, 3.0, true)
+	_ring(c, 0.0, 0.0, 30.0, dark, 2.0)
 
 # An id the table does not know. Should not happen — the bridge only ever hands
 # over rows from its own table — but a card with no icon is worse than a card

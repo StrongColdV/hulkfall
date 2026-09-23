@@ -1538,9 +1538,15 @@ static void draw_chest_screen(hf_gfx *g, const hf_battle *b) {
 
   // ── the prompt
   if (b->open_choosing) {
-    hf_text_center(ren, g->font_big, (float)W * 0.5f, (float)H - 96.0f, "FIT IT WHERE?", HF_AMBER_F);
-    hf_text_center(ren, g->font, (float)W * 0.5f, (float)H - 72.0f, "PRESS 1-6 TO PICK A HARDPOINT",
-                   hf_with_alpha(HF_WHITE_F, 0.7f));
+    const bool mod = b->pending_mod < HF_WMOD_COUNT;
+    hf_text_center(ren, g->font_big, (float)W * 0.5f, (float)H - 96.0f,
+                   mod ? "WHICH GUN GETS IT?" : "FIT IT WHERE?", HF_AMBER_F);
+    if (mod) {
+      snprintf(buf, sizeof buf, "%s — PRESS 1-6 TO PICK A HARDPOINT", HF_WMODS[b->pending_mod].name);
+    } else {
+      snprintf(buf, sizeof buf, "PRESS 1-6 TO PICK A HARDPOINT");
+    }
+    hf_text_center(ren, g->font, (float)W * 0.5f, (float)H - 72.0f, buf, hf_with_alpha(HF_WHITE_F, 0.7f));
   } else if (b->open_done) {
     hf_text_center(ren, g->font, (float)W * 0.5f, (float)H - 84.0f, "SPACE TO CONTINUE",
                    hf_with_alpha(HF_AMBER_F, 0.8f));
@@ -1602,6 +1608,17 @@ static void draw_card_screen(hf_gfx *g, const hf_battle *b) {
         desc = "more damage, faster cycle";
         break;
       }
+      case HF_CARD_WEAPON_MOD: {
+        // The one card that is not an answer by itself: taking it opens the
+        // picker, so the card says "a gun of your choosing" instead of pretending
+        // to be about the whole ship.
+        const hf_wmod_def *d = &HF_WMODS[c->id];
+        title = d->name;
+        sub = "ELEMENTAL MOD";
+        accent = hf_rgb(d->rgb[0], d->rgb[1], d->rgb[2]);
+        desc = d->desc;
+        break;
+      }
       default: {
         const hf_passive_def *d = &HF_PASSIVES[c->id];
         title = d->name;
@@ -1632,8 +1649,11 @@ static void draw_card_screen(hf_gfx *g, const hf_battle *b) {
     snprintf(buf, sizeof buf, "TO LEVEL %d", c->level);
     hf_text(ren, g->font, r.x + 14, r.y + 86, buf, hf_with_alpha(HF_WHITE_F, 0.7f));
 
-    // A row of pips so the current progression is readable at a glance.
-    for (int p = 0; p < HF_WEAPON_MAX_LEVEL; p++) {
+    // A row of pips so the current progression is readable at a glance. How many
+    // there are is the subject's own ceiling — eight for a gun, three for an
+    // elemental mod, the passive's own maximum — and it used to be eight for
+    // everything, which drew a mod as a gun that was barely started.
+    for (int p = 0; p < hf_card_max_level(c); p++) {
       const bool on = p < c->level;
       const float px = r.x + 14 + (float)p * 13.0f;
       hf_fill_rect(ren, (SDL_FRect){px, r.y + 100, 9, 6}, on ? accent : hf_rgba(60, 66, 80, 160));

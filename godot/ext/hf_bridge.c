@@ -774,17 +774,20 @@ int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap) {
   const hf_battle *b = &br->battle;
   if (cap < HF_UI_FIT_CAP) return 0;
 
+  const bool mod = b->open_choosing && b->pending_mod < HF_WMOD_COUNT;
   const bool waiting = b->open_choosing && b->pending_weapon < HF_WPN_COUNT;
   const hf_weapon_def *pending = waiting ? &HF_WEAPONS[b->pending_weapon] : NULL;
+  const hf_wmod_def *pending_mod = mod ? &HF_WMODS[b->pending_mod] : NULL;
+  const int *pending_rgb = pending ? pending->rgb : (pending_mod ? pending_mod->rgb : NULL);
 
   out[0] = b->open_choosing ? 1 : 0;
-  out[1] = waiting ? (int32_t)b->pending_weapon : -1;
-  out[2] = HF_CARD_WEAPON_NEW;
+  out[1] = waiting ? (int32_t)b->pending_weapon : (mod ? (int32_t)b->pending_mod : -1);
+  out[2] = mod ? HF_CARD_WEAPON_MOD : HF_CARD_WEAPON_NEW;
   out[3] = b->n_weapons;
   out[4] = HF_WEAPON_SLOTS;
-  out[5] = pending ? pending->rgb[0] : 200;
-  out[6] = pending ? pending->rgb[1] : 200;
-  out[7] = pending ? pending->rgb[2] : 200;
+  out[5] = pending_rgb ? pending_rgb[0] : 200;
+  out[6] = pending_rgb ? pending_rgb[1] : 200;
+  out[7] = pending_rgb ? pending_rgb[2] : 200;
   out[8] = pending ? (int32_t)pending->rarity : 0;
 
   for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
@@ -805,6 +808,7 @@ int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap) {
     r[5] = d ? d->rgb[1] : 200;
     r[6] = d ? d->rgb[2] : 200;
     r[7] = d ? (int32_t)d->rarity : 0;
+    r[8] = (int32_t)hf_weapon_all_mods(w);
   }
   return HF_UI_FIT_CAP;
 }
@@ -916,6 +920,9 @@ static void card_record(const hf_card *c, int32_t *out) {
       rgb = HF_PASSIVES[c->id].rgb;
       max_level = HF_PASSIVES[c->id].max_level;
     }
+  } else if (c->kind == HF_CARD_WEAPON_MOD) {
+    if (c->id < HF_WMOD_COUNT) rgb = HF_WMODS[c->id].rgb;
+    max_level = hf_card_max_level(c);
   } else {
     if (c->id < HF_WPN_COUNT) {
       rgb = HF_WEAPONS[c->id].rgb;
@@ -974,6 +981,9 @@ int hf_bridge_card_name(hf_bridge *br, int index, char *out, int cap) {
   if (c->kind == HF_CARD_PASSIVE) {
     return c->id < HF_PAS_COUNT ? copy_out(HF_PASSIVES[c->id].name, out, cap) : -1;
   }
+  if (c->kind == HF_CARD_WEAPON_MOD) {
+    return c->id < HF_WMOD_COUNT ? copy_out(HF_WMODS[c->id].name, out, cap) : -1;
+  }
   return c->id < HF_WPN_COUNT ? copy_out(HF_WEAPONS[c->id].name, out, cap) : -1;
 }
 
@@ -984,7 +994,23 @@ int hf_bridge_card_desc(hf_bridge *br, int index, char *out, int cap) {
   if (c->kind == HF_CARD_PASSIVE) {
     return c->id < HF_PAS_COUNT ? copy_out(HF_PASSIVES[c->id].desc, out, cap) : -1;
   }
+  if (c->kind == HF_CARD_WEAPON_MOD) {
+    return c->id < HF_WMOD_COUNT ? copy_out(HF_WMODS[c->id].desc, out, cap) : -1;
+  }
   return c->id < HF_WPN_COUNT ? copy_out(HF_WEAPONS[c->id].short_name, out, cap) : -1;
+}
+
+// The mod that the picker is asking about, by name and by what it does. The
+// picker is the same screen whether a weapon or a mod is waiting, so it asks the
+// same questions of a different table.
+int hf_bridge_mod_name(int id, char *out, int cap) {
+  if (id < 0 || id >= HF_WMOD_COUNT) return -1;
+  return copy_out(HF_WMODS[id].name, out, cap);
+}
+
+int hf_bridge_mod_desc(int id, char *out, int cap) {
+  if (id < 0 || id >= HF_WMOD_COUNT) return -1;
+  return copy_out(HF_WMODS[id].desc, out, cap);
 }
 
 int hf_bridge_chest_state(hf_bridge *br, float *fo, int fcap, int32_t *io, int icap) {
