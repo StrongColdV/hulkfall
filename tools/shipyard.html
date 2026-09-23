@@ -77,6 +77,7 @@
   <label class="hint"><input id="mirror" type="checkbox" checked> зеркало</label>
   <label class="hint"><input id="showHull" type="checkbox" checked> корпус</label>
   <label class="hint"><input id="showMask" type="checkbox" checked> секции</label>
+  <label class="hint"><input id="showCells" type="checkbox"> нарезка</label>
 </div>
 
 <div id="main">
@@ -105,6 +106,12 @@
     </div>
     <div class="row"><button id="symRight" class="wide">правая половина = левая</button></div>
     <div class="row"><button id="clearMask" class="wide">очистить разметку</button></div>
+    <div class="row">
+      <button id="autoOutline">обвести бронёй</button>
+      <button id="autoFill">залить нутро</button>
+    </div>
+    <div class="row"><button id="validate" class="wide">проверить корабль</button></div>
+    <div id="check" class="hint"></div>
 
     <h3>Секции</h3>
     <div id="palette"></div>
@@ -364,6 +371,7 @@ function draw() {
     ctx.stroke();
     ctx.restore();
   }
+  if (document.getElementById("showCells").checked) drawCells(ctx);
   if (state.drag && state.drag.preview) state.drag.preview(ctx);
   for (const m of state.marks) {
     const colour = m.type === "engine" ? "#3f8f5a" : "#c2503c";
@@ -715,6 +723,180 @@ function autosave() {
     }
   }, 1500);
 }
+
+// ── the grid the game will cut the hull into ─────────────────────────────────
+//
+// Sixteen pixels is one module: the simulation works on that grid, damage is
+// counted per module, and a section boundary that does not land on it is a
+// boundary the game cannot honour. This is what makes authoring honest — the
+// author sees the cells the ship will actually be made of, instead of assuming
+// the game reads pixels.
+const CELL = 16;
+
+// Which cells are ship. The game takes a cell as solid when the artwork has
+// something in it, so this samples the hull's own alpha at the cell's centre and
+// at its four quarter points and calls it solid if any of them is hull.
+function solidCells() {
+  const cols = Math.ceil(cv.width / CELL), rows = Math.ceil(cv.height / CELL);
+  const solid = new Uint8Array(cols * rows);
+  if (!state.hullAlpha) return { solid, cols, rows };
+  const a = state.hullAlpha;
+  const opaque = (x, y) => {
+    if (x < 0 || y < 0 || x >= cv.width || y >= cv.height) return false;
+    return a[(y * cv.width + x) * 4 + 3] > 24;
+  };
+  for (let cy = 0; cy < rows; cy++) {
+    for (let cx = 0; cx < cols; cx++) {
+      const x0 = cx * CELL, y0 = cy * CELL;
+      const xm = Math.min(cv.width - 1, x0 + CELL / 2), ym = Math.min(cv.height - 1, y0 + CELL / 2);
+      const q = CELL / 4;
+      if (opaque(xm, ym) || opaque(x0 + q, y0 + q) || opaque(x0 + 3 * q, y0 + q) ||
+          opaque(x0 + q, y0 + 3 * q) || opaque(x0 + 3 * q, y0 + 3 * q)) solid[cy * cols + cx] = 1;
+    }
+  }
+  return { solid, cols, rows };
+}
+
+function drawCells(c) {
+  const { solid, cols, rows } = solidCells();
+  c.save();
+  c.lineWidth = 1;
+  for (let cy = 0; cy < rows; cy++) {
+    for (let cx = 0; cx < cols; cx++) {
+      const on = solid[cy * cols + cx];
+      c.strokeStyle = on ? "rgba(255,180,84,0.45)" : "rgba(120,130,150,0.16)";
+      c.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
+      if (on) {
+        c.fillStyle = "rgba(255,180,84,0.07)";
+        c.fillRect(cx * CELL + 1, cy * CELL + 1, CELL - 2, CELL - 2);
+      }
+    }
+  }
+  c.restore();
+}
+
+// ── two clicks that save an hour ─────────────────────────────────────────────
+//
+// Outlining the silhouette with armour and filling the inside with frame is the
+// same job on every hull, and it is also the job that has to agree with the grid
+// exactly. Both work in whole cells for that reason: a section edge that lands
+// mid-cell is an edge the simulation cannot cut along.
+function paintCell(cx, cy, mode) {
+  const colour = mode === "outline" ? BY_KEY["armor"][1] : BY_KEY["structure"][1];
+  const xs = state.mirror ? [cx, Math.floor(maskCv.width / CELL) - 1 - cx] : [cx];
+  maskCtx.save();
+  maskCtx.globalCompositeOperation = "source-over";
+  maskCtx.fillStyle = colour;
+  for (const x of xs) maskCtx.fillRect(x * CELL, cy * CELL, CELL, CELL);
+  maskCtx.restore();
+}
+
+function autoOutline() {
+  if (!state.hull) { note("сначала загрузи корпус"); return; }
+  snapshot();
+  const { solid, cols, rows } = solidCells();
+  for (let cy = 0; cy < rows; cy++) {
+    for (let cx = 0; cx < cols; cx++) {
+      if (!solid[cy * cols + cx]) continue;
+      let edge = false;
+      for (let dy = -1; dy <= 1 && !edge; dy++) {
+        for (let dx = -1; dx <= 1 && !edge; dx++) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) { edge = true; break; }
+          if (!solid[ny * cols + nx]) edge = true;
+        }
+      }
+      if (edge) paintCell(cx, cy, "outline");
+    }
+  }
+  draw();
+  note("контур обведён бронёй по клеткам — внутренность залей каркасом");
+  autosave();
+}
+
+function autoFill() {
+  if (!state.hull) { note("сначала загрузи корпус"); return; }
+  snapshot();
+  const { solid, cols, rows } = solidCells();
+  for (let cy = 0; cy < rows; cy++) {
+    for (let cx = 0; cx < cols; cx++) {
+      if (!solid[cy * cols + cx]) continue;
+      // Everything not already part of the outline: the fill goes under the
+      // author's markings rather than over them, so reactors and bridges that
+      // are already painted stay where they are.
+      const px = cx * CELL + CELL / 2, py = cy * CELL + CELL / 2;
+      const d = maskCtx.getImageData(px, py, 1, 1).data;
+      if (d[3] > 8) continue;
+      paintCell(cx, cy, "fill");
+    }
+  }
+  draw();
+  note("внутренность залита каркасом — перекрывай реактором, мостиком и ангаром");
+  autosave();
+}
+
+// ── the check ────────────────────────────────────────────────────────────────
+//
+// A hull without a bridge silently falls back to the old "any core" rule, a hull
+// with no engine module does not move, and mounts outside the silhouette never
+// fire: all of it discoverable in the editor, none of it obvious in a battle.
+function validate() {
+  const out = [];
+  if (!state.hull) { out.push(["bad", "нет корпуса — загрузи PNG"]); return out; }
+  const w = maskCv.width, h = maskCv.height;
+  const img = maskCtx.getImageData(0, 0, w, h).data;
+  const counts = {};
+  for (let i = 0; i < img.length; i += 4) {
+    if (img[i + 3] < 128) continue;
+    const hex = "#" + [img[i], img[i + 1], img[i + 2]].map(v => v.toString(16).padStart(2, "0")).join("");
+    for (const k of KINDS) if (k[1].toLowerCase() === hex) { counts[k[0]] = (counts[k[0]] || 0) + 1; break; }
+  }
+  const total = Object.keys(counts).reduce((a, k) => a + counts[k], 0);
+  const has = k => (counts[k] || 0) > 0;
+
+  out.push(has("bridge") ? ["ok", "мостик есть (" + counts["bridge"] + " px) — его потеря повергает корабль"]
+                         : ["bad", "НЕТ МОСТИКА: корабль уйдёт на старое правило «все ядра» и перестанет быть поверженным от командной секции"]);
+  out.push(has("reactor") ? ["ok", "реактор есть"] : ["warn", "нет реактора: корабль не взорвётся от потери ядра"]);
+  out.push(has("engine") ? ["ok", "двигатели есть"] : ["bad", "НЕТ ДВИГАТЕЛЯ: корабль не полетит"]);
+  out.push(has("weapon") ? ["ok", "орудия есть"] : ["warn", "нет орудий: корабль не сможет стрелять"]);
+  out.push(has("spar") ? ["ok", "лонжероны есть (" + counts["spar"] + " px) — от них зависит раскол на части"]
+                       : ["warn", "нет лонжеронов: крупный корабль не развалится по секциям"]);
+  out.push(has("armor") || has("armor_heavy") ? ["ok", "обшивка есть"]
+                                              : ["warn", "нет брони: попадания сразу пойдут в нутро"]);
+
+  const nEng = state.marks.filter(m => m.type === "engine").length;
+  const nGun = state.marks.filter(m => m.type === "gun").length;
+  out.push(nEng > 0 ? ["ok", "сопел: " + nEng] : ["warn", "нет точек сопел — выхлоп негде рисовать"]);
+  out.push(nGun > 0 ? ["ok", "гнёзд: " + nGun] : ["warn", "нет гнёзд орудий — стволы негде рисовать"]);
+
+  const { solid, cols, rows } = solidCells();
+  let nSolid = 0;
+  for (let i = 0; i < solid.length; i++) nSolid += solid[i];
+  // Nose up: the aft half is the lower half of the picture.
+  const aftNose = state.marks.filter(m => m.type === "engine" && m.y < h * 0.35).length;
+  if (aftNose > 0) out.push(["bad", "сопло в носовой части: двигатели ставят в корме (низ картинки)"]);
+  out.push(["info", "клеток-модулей: " + nSolid + " (" + cols + "×" + rows + " сетка, " + (w * h > 0 ? Math.round(100 * total / (nSolid * CELL * CELL)) : 0) + "% разметки от корпуса)"]);
+
+  if (w % CELL !== 0 || h % CELL !== 0)
+    out.push(["warn", "размер " + w + "×" + h + " не кратен " + CELL + ": границы секций не совпадут с модулями"]);
+  if (total < nSolid * CELL * CELL * 0.25)
+    out.push(["warn", "размечено меньше четверти корпуса: остальное игра достроит по-своему"]);
+
+  return out;
+}
+
+document.getElementById("validate").onclick = () => {
+  const rowsOut = validate();
+  const box = document.getElementById("check");
+  box.innerHTML = rowsOut.map(([kind, text]) => {
+    const colour = kind === "ok" ? "#7fd18a" : kind === "warn" ? "#ffb454" : kind === "bad" ? "#ff7a6a" : "#8a8f9e";
+    return '<div style="color:' + colour + '">' + (kind === "ok" ? "✓ " : kind === "warn" ? "! " : kind === "bad" ? "✗ " : "· ") + text + "</div>";
+  }).join("");
+  const bad = rowsOut.filter(r => r[0] === "bad").length;
+  note(bad ? "проверка: " + bad + " ошибок — смотри список справа" : "проверка пройдена, замечаний нет");
+};
+document.getElementById("autoOutline").onclick = autoOutline;
+document.getElementById("autoFill").onclick = autoFill;
 
 fit();
 sync();
