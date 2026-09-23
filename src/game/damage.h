@@ -263,6 +263,9 @@ float hf_ship_manoeuvre(const hf_ship *s);
 void hf_ship_attach(hf_ship *s, const hf_ship_design *d, float x, float y, float rot);
 void hf_ship_detach(hf_ship *s);
 // Restores full durability, keeping the design, the position and the velocity.
+// Test seam: see damage.c. Kills one module and rebuilds, no damage model.
+void hf_ship_kill_module_for_test(hf_ship *s, SDL_Renderer *ren, int idx);
+
 void hf_ship_heal(hf_ship *s);
 
 // Seconds of quiet before a shield starts coming back. Long enough that losing

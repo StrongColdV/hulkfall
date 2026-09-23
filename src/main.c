@@ -594,6 +594,92 @@ static void test_args(void) {
 // rim of it, so a hull that had genuinely lost a third of itself came out
 // fractionally *larger*. What actually has to grow when modules die is the
 // void, so that is what gets measured.
+// The eight grid directions, in the same order the module neighbour table uses.
+// Named here because the skin test needs to know which way a module's vacuum is.
+static const float NX8[8] = {-0.7071f, 0.0f, 0.7071f, -1.0f, 1.0f, -0.7071f, 0.0f, 0.7071f};
+static const float NY8[8] = {-0.7071f, -1.0f, -0.7071f, 0.0f, 0.0f, 0.7071f, 1.0f, 0.7071f};
+
+// Pixels one sprite erased that the other still has, inside one rectangle, and
+// where their centre is.
+//
+// Measured against the pristine artwork rather than against "transparent": a
+// hull's own baked sprite has transparent gaps in it — between a spar and a pod,
+// under a nacelle — and counting those would report void where nothing was ever
+// damaged. Only pixels that were hull and are now space count.
+typedef struct {
+  int n;
+  float cx, cy;
+} void_in_rect;
+
+static SDL_Surface *sprite_to_argb(SDL_Renderer *ren, const hf_sprite *sp) {
+  if (!sp) return NULL;
+  SDL_Texture *prev = SDL_GetRenderTarget(ren);
+  if (!SDL_SetRenderTarget(ren, sp->tex)) return NULL;
+  SDL_Surface *shot = SDL_RenderReadPixels(ren, NULL);
+  SDL_SetRenderTarget(ren, prev);
+  if (!shot) return NULL;
+  SDL_Surface *argb = SDL_ConvertSurface(shot, SDL_PIXELFORMAT_ARGB8888);
+  SDL_DestroySurface(shot);
+  return argb;
+}
+
+static void_in_rect measure_erased(SDL_Renderer *ren, const hf_sprite *before, const hf_sprite *after, int x0,
+                                   int y0, int w, int h) {
+  void_in_rect out = {0, 0.0f, 0.0f};
+  SDL_Surface *a = sprite_to_argb(ren, before);
+  SDL_Surface *b = sprite_to_argb(ren, after);
+  if (!a || !b) {
+    if (a) SDL_DestroySurface(a);
+    if (b) SDL_DestroySurface(b);
+    return out;
+  }
+
+  double sx = 0.0, sy = 0.0;
+  const uint8_t *pa = (const uint8_t *)a->pixels;
+  const uint8_t *pb = (const uint8_t *)b->pixels;
+  for (int y = y0; y < y0 + h; y++) {
+    if (y < 0 || y >= a->h || y >= b->h) continue;
+    const uint8_t *ra = pa + (size_t)y * (size_t)a->pitch;
+    const uint8_t *rb = pb + (size_t)y * (size_t)b->pitch;
+    for (int x = x0; x < x0 + w; x++) {
+      if (x < 0 || x >= a->w || x >= b->w) continue;
+      if (ra[x * 4 + 3] <= 8) continue; // was not hull
+      if (rb[x * 4 + 3] > 8) continue;  // still hull
+      out.n++;
+      sx += (double)x;
+      sy += (double)y;
+    }
+  }
+  if (out.n > 0) {
+    out.cx = (float)(sx / (double)out.n);
+    out.cy = (float)(sy / (double)out.n);
+  }
+  SDL_DestroySurface(a);
+  SDL_DestroySurface(b);
+  return out;
+}
+
+// Writes a sprite to a PNG, alpha and all. Development only, reached through
+// HF_SKIN_PNG: see the skin test for why a picture of a hull has to be taken
+// without going anywhere near a window.
+static void dump_sprite_rgba(SDL_Renderer *ren, const hf_sprite *sp, const char *path) {
+  if (!sp) return;
+  SDL_Texture *prev = SDL_GetRenderTarget(ren);
+  if (!SDL_SetRenderTarget(ren, sp->tex)) return;
+  SDL_Surface *shot = SDL_RenderReadPixels(ren, NULL);
+  SDL_SetRenderTarget(ren, prev);
+  if (!shot) return;
+  SDL_Surface *argb = SDL_ConvertSurface(shot, SDL_PIXELFORMAT_ARGB8888);
+  SDL_DestroySurface(shot);
+  if (!argb) return;
+  // ARGB8888 is BGRA in memory on this machine; RGBA32 is what the writer wants.
+  SDL_Surface *rgba = SDL_ConvertSurface(argb, SDL_PIXELFORMAT_RGBA32);
+  SDL_DestroySurface(argb);
+  if (!rgba) return;
+  if (hf_png_save_rgba(path, rgba)) printf("      (wrote %s)\n", path);
+  SDL_DestroySurface(rgba);
+}
+
 static int count_void(SDL_Renderer *ren, const hf_sprite *sp) {
   if (!sp) return 0;
   SDL_Texture *prev = SDL_GetRenderTarget(ren);
@@ -3231,6 +3317,241 @@ static void test_section_split(hf_gfx *g) {
   hf_battle_free(&b, g->ren);
 }
 
+// Damage belongs on the plating.
+//
+// "Может сделать повреждение и откол модулей по обшивке, но не внутри?" — that is
+// the rule now, and this is what checks it: a module buried under living plating
+// dies as a burnt crater and erases nothing, while a module on the silhouette
+// opens a hole — and that hole leans toward the open side rather than sitting in
+// the middle of its cell.
+//
+// Candidates are searched, not picked. A hit that sets off a magazine takes a
+// neighbour with it, and that measurement is of a demolition rather than of a
+// hole, so the test walks the hull until it finds a module that dies alone.
+static bool module_is_buried(const hf_ship_design *d, int idx) {
+  for (int k = 0; k < 8; k++) {
+    if (d->mods[idx].nbr[k] == HF_MOD_NONE) return false;
+  }
+  return true;
+}
+
+static void test_damage_follows_the_skin(hf_gfx *g) {
+  hf_rng rng;
+  hf_rng_seed(&rng, 4242, 0xd1);
+  hf_ship_design d;
+  if (!hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER)) {
+    check(false, "skin: a test hull is generated");
+    return;
+  }
+
+  int void_buried = -1, void_plating = -1;
+  int buried_rect_idx = 0, skin_rect_idx = 0;
+  float lean = 0.0f;
+  int skipped = 0;
+
+  for (int pass = 0; pass < 2; pass++) {
+    for (int idx = 0; idx < d.n_mods; idx++) {
+      const bool buried = module_is_buried(&d, idx);
+      if (pass == 0 ? !buried : buried) continue;
+      if (d.mods[idx].flags & HF_MODF_CORE) continue;
+
+      hf_ship s;
+      hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+      int alive_before = 0;
+      for (int i = 0; i < d.n_mods; i++) {
+        if (s.alive[i]) alive_before++;
+      }
+      // One module, killed on its own, through the test seam: a hit big enough
+      // to kill a plate takes its neighbours with it, and that would measure a
+      // demolition rather than a hole.
+      hf_ship_kill_module_for_test(&s, g->ren, idx);
+      int alive_after = 0;
+      for (int i = 0; i < d.n_mods; i++) {
+        if (s.alive[i]) alive_after++;
+      }
+      if (alive_after != alive_before - 1) {
+        skipped++;
+        hf_ship_detach(&s);
+        continue;
+      }
+
+      const hf_module *m = &d.mods[idx];
+      // A cell wider on every side: the hole leans towards the vacuum, so part
+      // of it lies outside the module's own rectangle, and a window that cut it
+      // off would report a smaller lean than the hole actually has.
+      const void_in_rect v = measure_erased(g->ren, d.sprite, hf_ship_sprite(&s), m->px - HF_PX_PER_CELL,
+                                            m->py - HF_PX_PER_CELL, m->pw + 2 * HF_PX_PER_CELL,
+                                            m->ph + 2 * HF_PX_PER_CELL);
+      if (pass == 0) {
+        void_buried = v.n;
+        buried_rect_idx = idx;
+      } else {
+        skin_rect_idx = idx;
+        void_plating = v.n;
+        float ox = 0.0f, oy = 0.0f;
+        for (int k = 0; k < 8; k++) {
+          if (d.mods[idx].nbr[k] != HF_MOD_NONE) continue;
+          ox += NX8[k];
+          oy += NY8[k];
+        }
+        const float l = sqrtf(ox * ox + oy * oy) + 1e-4f;
+        const float cx = (float)m->px + (float)m->pw * 0.5f;
+        const float cy = (float)m->py + (float)m->ph * 0.5f;
+        if (v.n > 0) {
+          // Projected on the direction of the vacuum the module faces: positive
+          // means the hole moved towards the open side.
+          lean = ((v.cx - cx) * (ox / l) + (v.cy - cy) * (oy / l)) / (float)HF_PX_PER_CELL;
+        }
+      }
+      // A picture, on request, and never by default: `HF_SKIN_PNG=.tmp/skin
+      // ./hulkfall --selftest` writes one PNG per case. It exists because the
+      // only other way to see a damaged hull is `--shot`, which opens a window
+      // and takes the keyboard from whoever is playing.
+      const char *dump = getenv("HF_SKIN_PNG");
+      if (dump && dump[0]) {
+        char path[512];
+        snprintf(path, sizeof path, "%s-%s.png", dump, pass == 0 ? "buried" : "skin");
+        dump_sprite_rgba(g->ren, hf_ship_sprite(&s), path);
+      }
+      hf_ship_detach(&s);
+      break; // this pass is measured
+    }
+  }
+
+  check(void_buried >= 0, "skin: a buried module can be killed on its own to measure");
+  check(void_plating >= 0, "skin: and so can one on the silhouette");
+  check(void_buried == 0, "skin: a buried module leaves no hole, only a crater");
+  check(void_plating > 0, "skin: a module on the silhouette opens a hole");
+  check(lean > 0.08f, "skin: and the hole leans out towards the vacuum it faces");
+  printf("      (skin: buried module %d erased pixels, silhouette module %d, hole leans %.2f cells outward, "
+         "%d hit(s) skipped; killed rects %d,%d %dx%d and %d,%d %dx%d)\n",
+         void_buried, void_plating, (double)lean, skipped, d.mods[buried_rect_idx].px, d.mods[buried_rect_idx].py,
+         d.mods[buried_rect_idx].pw, d.mods[buried_rect_idx].ph, d.mods[skin_rect_idx].px, d.mods[skin_rect_idx].py,
+         d.mods[skin_rect_idx].pw, d.mods[skin_rect_idx].ph);
+}
+
+// The hull painter is deterministic, and it paints the whole hull.
+//
+// Two claims, and both of them have to hold or the game breaks in a way nobody
+// would trace back to the artwork. Determinism: the same seed has to give the
+// same sprite to the byte, because a hull that looked different between two runs
+// of the same seed would make every visual comparison in this project worthless.
+// Coverage: the painted alpha has to reach the silhouette the *grid* describes —
+// the damage model erases pixels by module rectangle, and artwork that stops
+// short of a module leaves a hit with nothing to cut, so a plate that was shot
+// off would still be there to look at.
+//
+// Also measured: the lighting surface, which is baked from the same height field
+// and is what the renderer lights the ship with. A flat map lights a hull like a
+// sheet of paper, and it is the kind of mistake that looks like a shader bug.
+static void test_hull_paint(hf_gfx *g) {
+  hf_ship_design a, b;
+  hf_rng ra, rb;
+  hf_rng_seed(&ra, 4242, 0x77);
+  hf_rng_seed(&rb, 4242, 0x77);
+  check(hf_ship_generate(&a, g->ren, &ra, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER), "paint: a hull is generated");
+  check(hf_ship_generate(&b, g->ren, &rb, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER), "paint: and again, same seed");
+
+  // Same seed, same pixels: read both back and compare.
+  SDL_Surface *sa = sprite_to_argb(g->ren, a.sprite);
+  SDL_Surface *sb = sprite_to_argb(g->ren, b.sprite);
+  check(sa && sb && sa->w == sb->w && sa->h == sb->h, "paint: both hulls read back at the same size");
+  int diff = 0, painted = 0;
+  if (sa && sb && sa->w == sb->w && sa->h == sb->h) {
+    for (int y = 0; y < sa->h; y++) {
+      const uint32_t *pa = (const uint32_t *)((const uint8_t *)sa->pixels + (size_t)y * sa->pitch);
+      const uint32_t *pb = (const uint32_t *)((const uint8_t *)sb->pixels + (size_t)y * sb->pitch);
+      for (int x = 0; x < sa->w; x++) {
+        if (pa[x] != pb[x]) diff++;
+        if ((pa[x] >> 24) > 128) painted++;
+      }
+    }
+  }
+  check(diff == 0, "paint: the same seed bakes a byte-identical sprite");
+  check(painted > 0, "paint: and the sprite has a hull in it");
+
+  // Every solid cell has artwork under it. Sampled at the centre of each module:
+  // a module whose centre is transparent is a module the damage model can shoot
+  // off without anything changing on screen.
+  int bare = 0, sampled = 0;
+  if (sa) {
+    for (int i = 0; i < a.n_mods; i++) {
+      const hf_module *m = &a.mods[i];
+      const int x = m->px + m->pw / 2, y = m->py + m->ph / 2;
+      if (x < 0 || y < 0 || x >= sa->w || y >= sa->h) continue;
+      sampled++;
+      const uint32_t *row = (const uint32_t *)((const uint8_t *)sa->pixels + (size_t)y * sa->pitch);
+      if ((row[x] >> 24) < 128) bare++;
+    }
+  }
+  check(sampled > 0, "paint: the hull has modules to check");
+  check(bare == 0, "paint: every module has artwork under it");
+
+  // The lighting surface exists, and is not flat.
+  SDL_Surface *nrm = a.normal ? sprite_to_argb(g->ren, a.normal) : NULL;
+  check(nrm != NULL, "paint: the hull bakes a lighting surface");
+  int varied = 0;
+  if (nrm) {
+    for (int y = 0; y < nrm->h; y += 3) {
+      const uint8_t *row = (const uint8_t *)nrm->pixels + (size_t)y * nrm->pitch;
+      for (int x = 0; x < nrm->w; x += 3) {
+        const uint8_t *p = row + (size_t)x * 4;
+        if (p[3] > 128 && (abs((int)p[0] - 128) > 12 || abs((int)p[1] - 128) > 12)) varied++;
+      }
+    }
+  }
+  check(varied > 40, "paint: and it has relief in it, not one flat normal");
+
+  // A grown hull is painted too, and its palette is not the metal one: the whole
+  // point of the swarm is that it does not look like a ship somebody built.
+  hf_ship_design flesh;
+  hf_rng rf;
+  hf_rng_seed(&rf, 99, 0x11);
+  if (hf_ship_generate(&flesh, g->ren, &rf, HF_FACTION_SWARM, HF_SIZE_FRIGATE)) {
+    SDL_Surface *fs = sprite_to_argb(g->ren, flesh.sprite);
+    // The mean of red minus blue over the painted pixels, not a count of warm
+    // ones: a hull is warm or it is not, and a per-pixel threshold on a single
+    // channel is a measurement of the shading rather than of the palette. The
+    // grey hulls sit near zero here; a swarm frigate measures about +23.
+    // Read through SDL_GetRGBA rather than off the bytes: the surface is
+    // ARGB8888, which on this machine is B,G,R,A in memory, and indexing it as
+    // if it were RGBA turns a warm hull into a cold one. The first version of
+    // this check did exactly that and reported a swarm frigate at minus
+    // twenty-one.
+    int warmth = 0, counted = 0;
+    if (fs) {
+      const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(fs->format);
+      for (int y = 0; y < fs->h; y += 2) {
+        const uint32_t *row = (const uint32_t *)((const uint8_t *)fs->pixels + (size_t)y * fs->pitch);
+        for (int x = 0; x < fs->w; x += 2) {
+          uint8_t r = 0, g = 0, b = 0, a = 0;
+          SDL_GetRGBA(row[x], fmt, NULL, &r, &g, &b, &a);
+          if (a > 200) {
+            warmth += (int)r - (int)b;
+            counted++;
+          }
+        }
+      }
+    }
+    {
+      char msg[128];
+      snprintf(msg, sizeof msg, "paint: a grown hull is painted warm (mean r-b %d over %d px)",
+               counted > 0 ? warmth / counted : 0, counted);
+      check(counted > 100 && warmth / (counted > 0 ? counted : 1) > 10, msg);
+    }
+    if (fs) SDL_DestroySurface(fs);
+    hf_ship_design_free(&flesh);
+  } else {
+    check(false, "paint: a swarm frigate is generated");
+  }
+
+  if (sa) SDL_DestroySurface(sa);
+  if (sb) SDL_DestroySurface(sb);
+  if (nrm) SDL_DestroySurface(nrm);
+  hf_ship_design_free(&a);
+  hf_ship_design_free(&b);
+}
+
 // Wreckage does not outrun the fight it came from.
 //
 // "Остовы врагов слишком быстро летают" — a section used to take the whole of
@@ -5112,6 +5433,8 @@ static int run_selftest(void) {
   test_abandon_run(&g);
   test_wreck_speed(&g);
   test_section_split(&g);
+  test_damage_follows_the_skin(&g);
+  test_hull_paint(&g);
   test_sound();
   test_ship_growth(&g);
   test_rarity_and_luck();

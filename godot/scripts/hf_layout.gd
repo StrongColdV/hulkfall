@@ -297,6 +297,7 @@ const HF_FX_FLARE_MIN := 60.0
 const HF_FX_FLASH := 3
 const HF_FX_ICHOR := 5
 const HF_FX_INT_STRIDE := 1
+const HF_FX_KIND_COUNT := 7
 const HF_FX_SMOKE := 1
 const HF_FX_SPARK := 0
 

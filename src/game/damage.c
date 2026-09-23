@@ -204,28 +204,99 @@ static bool pixel_is_living_hull(const hf_ship *s, float x, float y) {
 // switches per dead module, and since every rebuild redraws every hole, the
 // cost of a hit grew with the number of holes already in the ship: 380
 // microseconds a hit, and rising as the fight went on.
-static void bore_geometry(const hf_ship *s, int idx, SDL_FPoint *bore, SDL_FPoint *charred, int seg) {
+//
+// Returns false when this module's death does **not** open a hole. That is the
+// answer to "может сделать повреждение и откол модулей по обшивке, но не
+// внутри?": a module buried under living plating dies as a burnt crater, and the
+// cavity only opens where the module is exposed — to vacuum, or to a cavity a
+// neighbouring hit already opened. The caller draws the charred disc either way
+// and erases only when this says there is something to erase.
+static bool bore_geometry(const hf_ship *s, int idx, SDL_FPoint *bore, SDL_FPoint *charred, int seg) {
   const hf_ship_design *d = s->design;
   const hf_module *m = &d->mods[idx];
   const float cx = (float)m->px + (float)m->pw * 0.5f;
   const float cy = (float)m->py + (float)m->ph * 0.5f;
 
-  // How much of this module's neighbourhood is gone.
+  // How much of this module's neighbourhood is gone, and which way it is gone.
   //
-  // A fixed bore gave every destroyed cell its own round hole, which read as a
-  // honeycomb: a wreck looked like it had been drilled rather than torn open.
-  // Opening the bore up as more neighbours die lets a cluster of kills merge
-  // into one ragged cavity, while an isolated hit stays a neat puncture and
-  // does not chew into the intact hull around it.
-  int dead_nbrs = 0, live_nbrs = 0;
+  // Two different things count, and they are what decides whether the hole is
+  // on the skin or inside the hull:
+  //
+  //   * a vacuum neighbour — the module is plating, and its hole is a bite out
+  //     of the silhouette, which is the one edge the eye reads at any zoom;
+  //   * a dead neighbour — the module is the lip of a cavity that is already
+  //     open, so it opens into that cavity and the two become one.
+  //
+  // A module with neither is buried, and buries its damage with it.
+  static const float NX[8] = {-0.7071f, 0.0f, 0.7071f, -1.0f, 1.0f, -0.7071f, 0.0f, 0.7071f};
+  static const float NY[8] = {-0.7071f, -1.0f, -0.7071f, 0.0f, 0.0f, 0.7071f, 1.0f, 0.7071f};
+  int dead_nbrs = 0, live_nbrs = 0, void_nbrs = 0;
+  float ox = 0.0f, oy = 0.0f;
   for (int k = 0; k < 8; k++) {
     const uint8_t nb = m->nbr[k];
-    if (nb == HF_MOD_NONE) continue;
-    if (s->alive[nb]) live_nbrs++;
-    else dead_nbrs++;
+    if (nb == HF_MOD_NONE) {
+      void_nbrs++;
+      ox += NX[k];
+      oy += NY[k];
+      continue;
+    }
+    if (s->alive[nb]) {
+      live_nbrs++;
+      continue;
+    }
+    dead_nbrs++;
+    // Weaker than vacuum: a cavity beside the module is a way out, but the
+    // silhouette is still the direction the hole wants to open in.
+    ox += NX[k] * 0.7f;
+    oy += NY[k] * 0.7f;
   }
-  const int total_nbrs = dead_nbrs + live_nbrs;
-  const float openness = total_nbrs > 0 ? (float)dead_nbrs / (float)total_nbrs : 0.0f;
+  const int total_nbrs = dead_nbrs + live_nbrs + void_nbrs;
+  const int exposed_nbrs = dead_nbrs + void_nbrs;
+  const float openness = total_nbrs > 0 ? (float)exposed_nbrs / (float)total_nbrs : 0.0f;
+
+  if (exposed_nbrs == 0) {
+    // Buried plate. What the player sees is a plate that has burned out, not a
+    // window into the deck: a small dark crater, and no hole at all. It is also
+    // why a penetrating hit under the skin does not leave a floating ring of
+    // metal around a hole — there is nothing to erase where there is nothing
+    // exposed.
+    const float r = (float)m->pw * 0.24f;
+    for (int i = 0; i < seg; i++) {
+      const float a = 6.2831853f * (float)i / (float)seg;
+      const uint32_t n = hf_mod_hash(d->seed ^ 0x51ed2701ULL, idx * 31 + i);
+      const float k = 0.86f + 0.28f * (float)(n % 256u) / 255.0f;
+      // The crater sits on the module's own centre — there is no exposed side
+      // to lean it towards — and the rim collapses onto it where it would fall
+      // on vacuum, exactly as a through-hole's rim does.
+      const float rx = cx + cosf(a) * r * k;
+      const float ry = cy + sinf(a) * r * k;
+      bore[i] = (SDL_FPoint){rx, ry};
+      charred[i] = pixel_is_living_hull(s, rx, ry) ? (SDL_FPoint){rx, ry} : (SDL_FPoint){cx, cy};
+    }
+    return false;
+  }
+
+  // Open: the hole leans toward the way out, so plating tears at the skin and a
+  // cavity grows from the side it already opened. Without this a module's hole
+  // was always centred in its cell, which is what put round punctures in the
+  // middle of a deck.
+  // Applied as an offset of the centre, so the rim and the bore move together
+  // and the charred lip stays on the metal side of the tear.
+  {
+    const float l = sqrtf(ox * ox + oy * oy);
+    if (l > 1e-4f) {
+      ox /= l;
+      oy /= l;
+    } else {
+      ox = oy = 0.0f;
+    }
+  }
+  // How far towards the opening the hole's centre moves, in cells. A module
+  // with the vacuum on one side of it tears right at the skin; one that only
+  // faces a small cavity leans less, because it is opening into a hole rather
+  // than off the edge of the ship.
+  const float lean = (float)m->pw * (0.14f + 0.22f * openness);
+  const float hx = cx + ox * lean, hy = cy + oy * lean;
 
   for (int i = 0; i < seg; i++) {
     const float a = 6.2831853f * (float)i / (float)seg;
@@ -248,15 +319,16 @@ static void bore_geometry(const hf_ship *s, int idx, SDL_FPoint *bore, SDL_FPoin
     const float square_r = (float)m->pw * 0.54f / fmaxf(fabsf(ca), fabsf(sa));
     const float r = circle_r + (square_r - circle_r) * openness;
     const float rc = r + HF_BORE_RIM_PX;
-    const float rcx = cx + ca * rc, rcy = cy + sa * rc;
+    const float rcx = hx + ca * rc, rcy = hy + sa * rc;
 
-    bore[i] = (SDL_FPoint){cx + ca * r, cy + sa * r};
+    bore[i] = (SDL_FPoint){hx + ca * r, hy + sa * r};
     // Scorch goes on metal, not on vacuum. Where the rim lands on hull the
     // cavity gets a burnt edge; where it faces open space the rim collapses
     // back onto the bore rather than smearing soot over the starfield. A
     // cluster of hits therefore reads as one cavity with a charred lip.
     charred[i] = pixel_is_living_hull(s, rcx, rcy) ? (SDL_FPoint){rcx, rcy} : bore[i];
   }
+  return true;
 }
 
 // ── visible damage on the modules that are still alive ───────────────────────
@@ -671,6 +743,9 @@ static bool rebuild_artwork(hf_ship *s, SDL_Renderer *ren) {
   // ones that have lost plating both get one, because both leave a torn edge.
   for (int i = 0; i < d->n_mods; i++) {
     if (s->alive[i]) continue;
+    // The crater is drawn whether or not it opens: a buried plate leaves a
+    // burnt mark on the deck, and that mark is the whole of what its death
+    // looks like until the hull around it is opened too.
     bore_geometry(s, i, bore, charred, SEG);
     hf_fan(ren, charred, NULL, SEG, hf_rgba(24, 18, 14, 195));
   }
@@ -689,7 +764,8 @@ static bool rebuild_artwork(hf_ship *s, SDL_Renderer *ren) {
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
   for (int i = 0; i < d->n_mods; i++) {
     if (s->alive[i]) continue;
-    bore_geometry(s, i, bore, charred, SEG);
+    // Erase only where there is a way out. See bore_geometry.
+    if (!bore_geometry(s, i, bore, charred, SEG)) continue;
     hf_fan(ren, bore, NULL, SEG, hf_rgba(0, 0, 0, 0));
   }
   for (int b = 0; b < n_bites; b++) hf_fan(ren, s_bites[b].bite, NULL, BSEG, hf_rgba(0, 0, 0, 0));
@@ -1485,6 +1561,21 @@ hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng
     emit_burn(s, fx, rng, dt, 1.0f);
   }
   return r;
+}
+
+// Test seam: kill one module and rebuild the artwork, with none of the damage
+// model in the way.
+//
+// The skin test has to look at exactly one hole, and every route through the
+// damage model brings a splash with it — a hit big enough to kill a plate kills
+// its neighbours too, which is right in a fight and useless in a measurement.
+// Same reason hf_battle_configure_enemy_for_test exists.
+void hf_ship_kill_module_for_test(hf_ship *s, SDL_Renderer *ren, int idx) {
+  if (!s || !s->design || idx < 0 || idx >= s->design->n_mods || !s->alive[idx]) return;
+  s->alive[idx] = 0;
+  s->n_alive--;
+  s->dirty = true;
+  rebuild_artwork(s, ren);
 }
 
 void hf_ship_remove_chunks(hf_ship *s, SDL_Renderer *ren, const hf_hit_result *r) {
