@@ -2,117 +2,154 @@
 <!--
   shipyard.html — draw a hull, mark its sections, describe it, export it.
 
-  Ships in hulkfall are artwork plus a small sidecar: the PNG *is* the ship, its
-  alpha is the silhouette, and the sidecar says where the engines and the guns
-  are and what class it is. Everything else the game used to guess — where the
-  reactor is, which plates are armour, where the flight deck goes. This tool is
-  where the author says it instead: paint the sections over the art, put the
-  nozzles and the mounts where they belong, fill in the numbers, and the export
-  drops straight into assets/ships/<faction>/.
+  One file, no server, no build, no dependencies. Send it to anyone: they open
+  it in a browser and they have the same tool, with the same ship format.
 
-  No server, no build, no dependencies: open the file, or serve it with
-  `python3 -m http.server` if the browser refuses local file reads for images.
+  A ship in hulkfall is artwork plus a description: the PNG *is* the ship, its
+  alpha is the silhouette, and the description says which part is the bridge,
+  where the engines are, what class it is. Everything else the game used to
+  guess. This is where the author says it instead.
 
-  What it writes:
-    NAME.png            the hull, pixel for pixel, exactly as imported
-    NAME.sections.png   the section mask, one flat colour per kind
-    NAME.json           class, faction, length, qualities, mounts, legend
+  Two ways out, and both matter:
+    «Выгрузить корабль»     three files the game reads: NAME.png,
+                            NAME.sections.png, NAME.json
+    «Сохранить проект»      one .hfyard file with everything in it — the hull,
+                            the sections, the notes, the mounts — so a project
+                            can be reopened later or sent to someone else
 -->
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <title>hulkfall — верфь</title>
 <style>
-  :root { --bg:#12141c; --panel:#1b1e28; --ink:#e8e6df; --dim:#8a8f9e; --hot:#ffb454; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink);
-         font:13px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; display:flex; height:100vh; }
-  #left { flex:1; display:flex; flex-direction:column; min-width:0; }
-  #bar { display:flex; gap:6px; flex-wrap:wrap; padding:8px; background:var(--panel); align-items:center; }
-  #stage { flex:1; overflow:auto; padding:12px; background:
+  :root { --bg:#12141c; --panel:#1b1e28; --line:#2b3140; --ink:#e8e6df; --dim:#8a8f9e; --hot:#ffb454; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--ink); display:flex; flex-direction:column;
+         font:13px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; overflow:hidden; }
+  #top { display:flex; gap:6px; flex-wrap:wrap; padding:7px 9px; background:var(--panel);
+         border-bottom:1px solid var(--line); align-items:center; }
+  #main { flex:1; display:flex; min-height:0; }
+  #stage { flex:1; overflow:auto; padding:14px; background:
            repeating-conic-gradient(#181b24 0% 25%, #14161e 0% 50%) 50% / 24px 24px; }
-  canvas { image-rendering: pixelated; cursor:crosshair; box-shadow:0 0 0 1px #000; }
-  #side { width:330px; background:var(--panel); padding:10px; overflow:auto; }
-  h3 { margin:12px 0 6px; font-size:12px; color:var(--hot); text-transform:uppercase; letter-spacing:.08em; }
-  button, label, select, input { font:inherit; }
-  button { background:#252a36; color:var(--ink); border:1px solid #333a4a; border-radius:4px; padding:3px 8px; cursor:pointer; }
+  #side { width:340px; background:var(--panel); border-left:1px solid var(--line); padding:10px; overflow:auto; }
+  canvas { image-rendering:pixelated; box-shadow:0 0 0 1px #000; touch-action:none; }
+  h3 { margin:14px 0 6px; font-size:12px; color:var(--hot); text-transform:uppercase; letter-spacing:.08em; }
+  h3:first-child { margin-top:2px; }
+  button, input, select, textarea { font:inherit; }
+  button { background:#252a36; color:var(--ink); border:1px solid #333a4a; border-radius:4px;
+           padding:3px 8px; cursor:pointer; }
   button:hover { border-color:var(--hot); }
   button.on { background:var(--hot); color:#12141c; border-color:var(--hot); }
-  .sw { display:flex; align-items:center; gap:6px; margin:2px 0; }
-  .sw i { width:14px; height:14px; display:inline-block; border:1px solid #000; }
-  .sw span { color:var(--dim); }
+  button.wide { width:100%; text-align:left; }
+  .sw { display:flex; align-items:center; gap:6px; margin:2px 0; cursor:pointer; border-radius:4px; padding:1px 3px; }
+  .sw:hover { background:#232836; }
+  .sw i { width:13px; height:13px; border:1px solid #000; flex:0 0 auto; }
+  .sw b { flex:0 0 92px; }
+  .sw span { color:var(--dim); font-size:12px; }
   .row { display:flex; gap:6px; align-items:center; margin:3px 0; }
-  .row label { flex:0 0 118px; color:var(--dim); }
+  .row label { flex:0 0 112px; color:var(--dim); }
   .row input, .row select, .row textarea { flex:1; background:#101219; color:var(--ink);
        border:1px solid #333a4a; border-radius:4px; padding:3px 5px; min-width:0; }
-  textarea { height:52px; resize:vertical; }
-  #note { color:var(--dim); font-size:12px; }
-  #marks { font-size:12px; color:var(--dim); }
-  #marks div { display:flex; justify-content:space-between; gap:6px; }
+  textarea { height:54px; resize:vertical; }
+  #note { color:var(--dim); padding:6px 9px; border-top:1px solid var(--line); background:var(--panel); }
+  #marks { font-size:12px; }
+  #marks div { display:flex; justify-content:space-between; gap:6px; align-items:center; }
+  #marks button { padding:0 6px; }
+  .hint { color:var(--dim); font-size:12px; }
+  kbd { background:#101219; border:1px solid var(--line); border-radius:3px; padding:0 3px; }
+  hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
 </style>
 </head>
 <body>
-<div id="left">
-  <div id="bar">
-    <button id="tBrush" class="on">кисть</button>
-    <button id="tLine">линия</button>
-    <button id="tRect">прямоугольник</button>
-    <button id="tEllipse">эллипс</button>
-    <button id="tFill">заливка</button>
-    <button id="tErase">ластик</button>
-    <button id="tPick">пипетка</button>
-    <button id="tEngine">сопла</button>
-    <button id="tGun">гнёзда</button>
-    <label style="color:var(--dim)"><input id="filled" type="checkbox" checked> залитый</label>
-    <label style="color:var(--dim)"><input id="mirror" type="checkbox" checked> зеркало</label>
-    <span style="color:var(--dim)">кисть</span>
-    <input id="brush" type="range" min="1" max="60" value="11" style="width:110px">
-    <span id="brushVal" style="color:var(--dim)">11</span>
-    <button id="undo">отменить</button>
-    <span style="flex:1"></span>
-    <label style="color:var(--dim)">корпус PNG <input id="hull" type="file" accept="image/png" style="width:170px"></label>
-  </div>
+
+<div id="top">
+  <label class="hint">корпус <input id="hull" type="file" accept="image/png" style="width:150px"></label>
+  <button id="openProject">открыть проект</button>
+  <input id="proj" type="file" accept=".hfyard,application/json" style="display:none">
+  <button id="saveProject">сохранить проект</button>
+  <button id="export">выгрузить корабль</button>
+  <span style="flex:1"></span>
+  <button id="zoomOut">−</button><span id="zoomVal" class="hint">100%</span><button id="zoomIn">+</button>
+  <button id="zoomFit">вписать</button>
+  <label class="hint"><input id="grid" type="checkbox"> сетка 16</label>
+  <label class="hint"><input id="snap" type="checkbox" checked> прилипать</label>
+  <label class="hint"><input id="mirror" type="checkbox" checked> зеркало</label>
+  <label class="hint"><input id="showHull" type="checkbox" checked> корпус</label>
+  <label class="hint"><input id="showMask" type="checkbox" checked> секции</label>
+</div>
+
+<div id="main">
   <div id="stage"><canvas id="cv" width="420" height="560"></canvas></div>
-  <div id="bar">
-    <label style="color:var(--dim)">проект JSON <input id="proj" type="file" accept="application/json" style="width:200px"></label>
-    <button id="export">выгрузить корабль</button>
-    <span id="note">левая кнопка — краска, правая — стирание. Фон-корпус виден всегда, секции — поверх.</span>
+
+  <div id="side">
+    <h3>Инструмент</h3>
+    <div class="row" style="flex-wrap:wrap">
+      <button id="tBrush" class="on">кисть B</button>
+      <button id="tLine">линия L</button>
+      <button id="tRect">прямоуг. R</button>
+      <button id="tEllipse">эллипс E</button>
+      <button id="tFill">заливка F</button>
+      <button id="tErase">ластик X</button>
+      <button id="tPick">пипетка P</button>
+      <button id="tEngine">сопла</button>
+      <button id="tGun">гнёзда</button>
+    </div>
+    <div class="row"><label>размер</label>
+      <input id="brush" type="range" min="1" max="60" value="11"><span id="brushVal" class="hint">11</span></div>
+    <div class="row"><label>фигуры</label>
+      <label class="hint"><input id="filled" type="checkbox" checked> залитые</label></div>
+    <div class="row">
+      <button id="undo">отменить Ctrl+Z</button>
+      <button id="redo">вернуть Ctrl+Y</button>
+    </div>
+    <div class="row"><button id="symRight" class="wide">правая половина = левая</button></div>
+    <div class="row"><button id="clearMask" class="wide">очистить разметку</button></div>
+
+    <h3>Секции</h3>
+    <div id="palette"></div>
+
+    <h3>Качества</h3>
+    <div class="row"><label>имя</label><input id="fName" value="NEW HULL"></div>
+    <div class="row"><label>класс</label><select id="fClass">
+      <option value="fighter">истребитель</option>
+      <option value="frigate" selected>фрегат</option>
+      <option value="destroyer">эсминец</option>
+      <option value="cruiser">крейсер</option>
+      <option value="capital">столица</option>
+    </select></div>
+    <div class="row"><label>фракция</label><select id="fFaction">
+      <option value="pirate" selected>пираты</option>
+      <option value="hegemony">гегемония</option>
+      <option value="tri">tri-tachyon</option>
+      <option value="ludd">ладд</option>
+      <option value="remnant">реликт</option>
+      <option value="swarm">рой</option>
+    </select></div>
+    <div class="row"><label>длина, ед.</label><input id="fLength" type="number" value="60" step="0.1"></div>
+    <div class="row"><label>прочность ×</label><input id="fHp" type="number" value="1.0" step="0.05"></div>
+    <div class="row"><label>скорость ×</label><input id="fSpeed" type="number" value="1.0" step="0.05"></div>
+    <div class="row"><label>поворот ×</label><input id="fTurn" type="number" value="1.0" step="0.05"></div>
+    <div class="row"><label>описание</label><textarea id="fDesc"
+      placeholder="пара строк о том, что это за корабль и чем он воюет"></textarea></div>
+
+    <h3>Точки</h3>
+    <div id="marks"></div>
+
+    <hr>
+    <h3>Как работать</h3>
+    <div class="hint">
+      <p>1. Загрузи корпус PNG — он ложится фоном и не портится. Размер холста берётся из картинки.</p>
+      <p>2. Обведи силуэт бронёй, внутри разметь каркас и лонжероны — от них зависит, на какие части корабль развалится.</p>
+      <p>3. Поставь мостик (его потеря повергает корабль) и реактор (его потеря убивает), орудийные гнёзда и сопла.</p>
+      <p>4. «Выгрузить корабль» — три файла для игры. «Сохранить проект» — один файл, чтобы вернуться к работе или передать другому.</p>
+      <p class="hint">Сетка 16 — это сетка модулей игры: если рисовать по ней, границы секций совпадут с тем, как корабль разбирается на части.</p>
+      <p class="hint">Колесо мыши — масштаб, средняя кнопка — сдвиг. Правая кнопка — стирание любым инструментом.</p>
+    </div>
   </div>
 </div>
 
-<div id="side">
-  <h3>Секции</h3>
-  <div id="palette"></div>
-  <h3>Качества</h3>
-  <div class="row"><label>имя</label><input id="fName" value="NEW HULL"></div>
-  <div class="row"><label>класс</label><select id="fClass">
-    <option value="fighter">истребитель</option>
-    <option value="frigate" selected>фрегат</option>
-    <option value="destroyer">эсминец</option>
-    <option value="cruiser">крейсер</option>
-    <option value="capital">столица</option>
-  </select></div>
-  <div class="row"><label>фракция</label><select id="fFaction">
-    <option value="pirate" selected>пираты</option>
-    <option value="hegemony">гегемония</option>
-    <option value="tri">tri-tachyon</option>
-    <option value="ludd">ладд</option>
-    <option value="remnant">реликт</option>
-    <option value="swarm">рой</option>
-  </select></div>
-  <div class="row"><label>длина, ед.</label><input id="fLength" type="number" value="60" step="0.1"></div>
-  <div class="row"><label>прочность ×</label><input id="fHp" type="number" value="1.0" step="0.05"></div>
-  <div class="row"><label>скорость ×</label><input id="fSpeed" type="number" value="1.0" step="0.05"></div>
-  <div class="row"><label>поворот ×</label><input id="fTurn" type="number" value="1.0" step="0.05"></div>
-  <div class="row"><label>описание</label><textarea id="fDesc" placeholder="пара строк о том, что это за корабль"></textarea></div>
-
-  <h3>Точки</h3>
-  <div id="marks"></div>
-
-  <h3>Что это значит в игре</h3>
-  <div id="help" style="color:var(--dim); font-size:12px"></div>
-</div>
-
+<div id="note">Загрузи корпус PNG, чтобы начать. Всё считается в браузере — ничего никуда не отправляется.</div>
 <script>
 "use strict";
 
@@ -134,81 +171,71 @@ const KINDS = [
   ["sensor",       "#59a6a0", "сенсор — обзор и наведение"],
   ["rcs",          "#8a8f9e", "рсу — маневровые: потеряв их, корабль плохо поворачивает"],
 ];
-const BY_KEY = {};
-for (const k of KINDS) BY_KEY[k[0]] = k;
+const BY_KEY = {}, RGB = {};
+for (const k of KINDS) {
+  BY_KEY[k[0]] = k;
+  RGB[k[0]] = [parseInt(k[1].slice(1, 3), 16), parseInt(k[1].slice(3, 5), 16), parseInt(k[1].slice(5, 7), 16)];
+}
 
 const cv = document.getElementById("cv");
 const ctx = cv.getContext("2d");
 const stage = document.getElementById("stage");
 
-// The sections live on their own canvas, never on the visible one. That is not
-// tidiness: the visible canvas carries the hull as a backdrop, and anything that
-// redraws it — a marker, an undo, a resize — would take the author's section
-// work with it. Two layers, one composite.
+// Sections live on their own canvas, never on the visible one: the visible
+// canvas carries the hull as a backdrop, and anything that redraws it — a
+// marker, an undo, a zoom — would take the author's section work with it.
 const maskCv = document.createElement("canvas");
 const maskCtx = maskCv.getContext("2d", { willReadFrequently: true });
 
-let tool = "brush";        // brush | line | rect | ellipse | fill | erase | pick | engine | gun
-let kind = "armor";
-let brush = 11;
-let filledShape = true;
-let mirror = true;
-let hull = null;
-let hullAlpha = null;      // the hull's own alpha, so a fill cannot run off the ship
-let marks = [];
-let undoStack = [];
-let drag = null;           // the stroke in progress, for previews
+const state = {
+  tool: "brush", kind: "armor", brush: 11, filled: true, mirror: true, grid: false, snap: true,
+  zoom: 1, hull: null, hullAlpha: null, marks: [], undo: [], redo: [], drag: null, cursor: null,
+};
 
 const palette = document.getElementById("palette");
 for (const [key, colour, what] of KINDS) {
   const row = document.createElement("div");
   row.className = "sw";
   row.innerHTML = '<i style="background:' + colour + '"></i><b>' + key + '</b> <span>' + what + '</span>';
-  row.style.cursor = "pointer";
-  row.onclick = () => { kind = key; mode = "paint"; sync(); };
+  row.onclick = () => { state.kind = key; if (state.tool === "pick" || state.tool === "erase") state.tool = "brush"; sync(); };
   row.dataset.key = key;
   palette.appendChild(row);
 }
-document.getElementById("help").innerHTML = KINDS.map(k => "<div><b>" + k[0] + "</b> — " + k[2] + "</div>").join("");
 
-const TOOL_BUTTONS = { brush:"tBrush", line:"tLine", rect:"tRect", ellipse:"tEllipse",
-                       fill:"tFill", erase:"tErase", pick:"tPick", engine:"tEngine", gun:"tGun" };
+const TOOL_BUTTONS = { brush:"tBrush", line:"tLine", rect:"tRect", ellipse:"tEllipse", fill:"tFill",
+                       erase:"tErase", pick:"tPick", engine:"tEngine", gun:"tGun" };
 function sync() {
-  const painting = tool !== "engine" && tool !== "gun" && tool !== "pick";
-  for (const row of palette.children) row.style.opacity = (painting && row.dataset.key === kind) ? "1" : "0.55";
+  const painting = state.tool !== "engine" && state.tool !== "gun" && state.tool !== "pick";
+  for (const row of palette.children) row.style.opacity = (painting && row.dataset.key === state.kind) ? "1" : "0.5";
   for (const t in TOOL_BUTTONS) {
     const el = document.getElementById(TOOL_BUTTONS[t]);
-    if (el) el.classList.toggle("on", tool === t);
+    if (el) el.classList.toggle("on", state.tool === t);
   }
   draw();
 }
 
-function pushUndo() {
-  undoStack.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
-  if (undoStack.length > 24) undoStack.shift();
+function snapshot() {
+  state.undo.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
+  if (state.undo.length > 40) state.undo.shift();
+  state.redo.length = 0;
+}
+function undo() {
+  const prev = state.undo.pop();
+  if (!prev) return;
+  state.redo.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
+  maskCtx.putImageData(prev, 0, 0);
+  draw();
+}
+function redo() {
+  const next = state.redo.pop();
+  if (!next) return;
+  state.undo.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
+  maskCtx.putImageData(next, 0, 0);
+  draw();
 }
 
-// hull at the bottom, sections over it at a bit over half strength so the art
-// still reads through, mounts on top.
-function draw() {
-  ctx.clearRect(0, 0, cv.width, cv.height);
-  if (hull) ctx.drawImage(hull, 0, 0);
-  ctx.globalAlpha = 0.58;
-  ctx.drawImage(maskCv, 0, 0);
-  ctx.globalAlpha = 1;
-  if (drag && drag.preview) drag.preview(ctx);
-  for (const m of marks) {
-    const colour = m.type === "engine" ? "#3f8f5a" : "#c2503c";
-    ctx.beginPath();
-    ctx.arc(m.x, m.y, Math.max(2, m.r), 0, Math.PI * 2);
-    ctx.strokeStyle = colour; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = colour; ctx.font = "11px monospace"; ctx.fillText(m.id, m.x + 5, m.y - 5);
-  }
-}
-
-// A dab of the current colour, and the same dab mirrored if symmetry is on.
 function dab(c, x, y, r, erase, colour) {
-  for (const px of mirror ? [x, c.canvas.width - x] : [x]) {
+  for (const px of state.mirror ? [x, c.canvas.width - x] : [x]) {
     c.save();
     c.globalCompositeOperation = erase ? "destination-out" : "source-over";
     c.beginPath();
@@ -219,138 +246,224 @@ function dab(c, x, y, r, erase, colour) {
   }
 }
 
-// A stroke, not a dab per mouse event. The first version painted one circle
-// wherever the pointer happened to be sampled, so a quick drag left a dotted
-// line — the user's "the painting is crooked" — and the gaps were worse the
-// faster the hand moved.
-function strokeTo(c, x0, y0, x1, y1, r, erase, colour) {
+// A stroke, not a dab per mouse event: a quick drag used to leave a dotted line,
+// which is what "the painting is crooked" was.
+function strokeTo(x0, y0, x1, y1, erase) {
   const dx = x1 - x0, dy = y1 - y0;
-  const len = Math.hypot(dx, dy);
-  const step = Math.max(1, r * 0.35);
-  const n = Math.max(1, Math.ceil(len / step));
-  for (let i = 0; i <= n; i++) dab(c, x0 + dx * i / n, y0 + dy * i / n, r, erase, colour);
+  const step = Math.max(1, state.brush * 0.35);
+  const n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / step));
+  for (let i = 0; i <= n; i++) {
+    dab(maskCtx, x0 + dx * i / n, y0 + dy * i / n, state.brush / 2, erase, BY_KEY[state.kind][1]);
+  }
 }
 
 function shapePath(c, x0, y0, x1, y1, ellipse) {
   c.beginPath();
-  if (ellipse) {
-    c.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
-  } else {
-    c.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
-  }
+  if (ellipse) c.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
+  else c.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
 }
 
-// Commits one shape (or one brush segment) to the mask, with the mirror.
 function commitShape(x0, y0, x1, y1, erase) {
-  const colour = BY_KEY[kind][1];
-  const xs = mirror ? [x0, maskCv.width - x0] : [x0];
-  const xe = mirror ? [x1, maskCv.width - x1] : [x1];
+  const colour = BY_KEY[state.kind][1];
+  const xs = state.mirror ? [x0, maskCv.width - x0] : [x0];
+  const xe = state.mirror ? [x1, maskCv.width - x1] : [x1];
   maskCtx.save();
   maskCtx.globalCompositeOperation = erase ? "destination-out" : "source-over";
   maskCtx.fillStyle = colour;
   maskCtx.strokeStyle = colour;
-  maskCtx.lineWidth = Math.max(1, brush);
+  maskCtx.lineWidth = Math.max(1, state.brush);
   maskCtx.lineJoin = "round";
   maskCtx.lineCap = "round";
   for (let i = 0; i < xs.length; i++) {
-    if (tool === "line") {
+    if (state.tool === "line") {
       maskCtx.beginPath();
       maskCtx.moveTo(xs[i], y0);
       maskCtx.lineTo(xe[i], y1);
       maskCtx.stroke();
     } else {
-      shapePath(maskCtx, xs[i], y0, xe[i], y1, tool === "ellipse");
-      if (filledShape) maskCtx.fill(); else maskCtx.stroke();
+      shapePath(maskCtx, xs[i], y0, xe[i], y1, state.tool === "ellipse");
+      if (state.filled) maskCtx.fill(); else maskCtx.stroke();
     }
   }
   maskCtx.restore();
 }
 
-// Flood inside the hull: bounded by the artwork's own alpha, because a fill
-// that runs out into the transparent margin would paint the starfield.
+// Flood inside the hull, bounded by the artwork's own alpha: a fill that runs
+// out into the margin would paint the starfield.
 function floodFill(x, y, erase) {
   const w = maskCv.width, h = maskCv.height;
   if (x < 0 || y < 0 || x >= w || y >= h) return;
-  if (hullAlpha && hullAlpha[(y * w + x) * 4 + 3] < 8) return;
+  if (!erase && state.hullAlpha && state.hullAlpha[(y * w + x) * 4 + 3] < 8) return;
   const img = maskCtx.getImageData(0, 0, w, h);
   const d = img.data;
-  const at = (px, py) => (py * w + px) * 4;
-  const target = [d[at(x, y)], d[at(x, y) + 1], d[at(x, y) + 2], d[at(x, y) + 3]];
-  const want = erase ? [0, 0, 0, 0]
-                     : [parseInt(BY_KEY[kind][1].slice(1, 3), 16), parseInt(BY_KEY[kind][1].slice(3, 5), 16),
-                        parseInt(BY_KEY[kind][1].slice(5, 7), 16), 255];
+  const i0 = (y * w + x) * 4;
+  const target = [d[i0], d[i0 + 1], d[i0 + 2], d[i0 + 3]];
+  const want = erase ? [0, 0, 0, 0] : [RGB[state.kind][0], RGB[state.kind][1], RGB[state.kind][2], 255];
+  if (target[0] === want[0] && target[1] === want[1] && target[2] === want[2] && target[3] === want[3]) return;
   const same = (px, py) => {
-    const i = at(px, py);
+    const i = (py * w + px) * 4;
     return d[i] === target[0] && d[i + 1] === target[1] && d[i + 2] === target[2] && d[i + 3] === target[3];
   };
-  if (same(x, y) && target[0] === want[0] && target[1] === want[1] && target[2] === want[2] && target[3] === want[3]) return;
-  const stack = [[x, y]];
+  const stack = [x, y];
   while (stack.length) {
-    const [px, py] = stack.pop();
+    const py = stack.pop(), px = stack.pop();
     if (px < 0 || py < 0 || px >= w || py >= h) continue;
     if (!same(px, py)) continue;
-    if (hullAlpha && hullAlpha[at(px, py) + 3] < 8 && !erase) continue;
-    const i = at(px, py);
+    if (!erase && state.hullAlpha && state.hullAlpha[(py * w + px) * 4 + 3] < 8) continue;
+    const i = (py * w + px) * 4;
     d[i] = want[0]; d[i + 1] = want[1]; d[i + 2] = want[2]; d[i + 3] = want[3];
-    stack.push([px + 1, py], [px - 1, py], [px, py + 1], [px, py - 1]);
+    stack.push(px + 1, py, px - 1, py, px, py + 1, px, py - 1);
   }
   maskCtx.putImageData(img, 0, 0);
 }
 
-let drawing = false;
+// Copy the left half onto the right, mirrored: how a hull drawn with the mirror
+// off is brought back into line without redrawing it.
+function mirrorLeftToRight() {
+  snapshot();
+  const w = maskCv.width, h = maskCv.height;
+  const img = maskCtx.getImageData(0, 0, w, h);
+  const out = maskCtx.getImageData(0, 0, w, h);
+  const mid = Math.floor(w / 2);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < mid; x++) {
+      const src = (y * w + x) * 4, dst = (y * w + (w - 1 - x)) * 4;
+      out.data[dst] = img.data[src]; out.data[dst + 1] = img.data[src + 1];
+      out.data[dst + 2] = img.data[src + 2]; out.data[dst + 3] = img.data[src + 3];
+    }
+  }
+  maskCtx.putImageData(out, 0, 0);
+  draw();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = "#0b0d13";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  if (state.hull && document.getElementById("showHull").checked) ctx.drawImage(state.hull, 0, 0);
+  if (document.getElementById("showMask").checked) {
+    ctx.globalAlpha = 0.58;
+    ctx.drawImage(maskCv, 0, 0);
+    ctx.globalAlpha = 1;
+  }
+  if (state.grid) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,180,84,0.20)";
+    ctx.lineWidth = 1;
+    for (let x = 16; x < cv.width; x += 16) { ctx.beginPath(); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, cv.height); ctx.stroke(); }
+    for (let y = 16; y < cv.height; y += 16) { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(cv.width, y + 0.5); ctx.stroke(); }
+    ctx.restore();
+  }
+  if (state.mirror) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,180,84,0.55)";
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(cv.width / 2 + 0.5, 0);
+    ctx.lineTo(cv.width / 2 + 0.5, cv.height);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (state.drag && state.drag.preview) state.drag.preview(ctx);
+  for (const m of state.marks) {
+    const colour = m.type === "engine" ? "#3f8f5a" : "#c2503c";
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, Math.max(2, m.r), 0, Math.PI * 2);
+    ctx.strokeStyle = colour; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = colour; ctx.font = "11px monospace"; ctx.fillText(m.id, m.x + 5, m.y - 5);
+  }
+  // The brush as a circle under the pointer: without it the only way to know the
+  // size is to paint and look.
+  if (state.cursor && (state.tool === "brush" || state.tool === "erase")) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,0.75)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(state.cursor.x, state.cursor.y, state.brush / 2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 function pos(e) {
   const r = cv.getBoundingClientRect();
-  return { x: Math.round((e.clientX - r.left) * cv.width / r.width),
-           y: Math.round((e.clientY - r.top) * cv.height / r.height) };
+  let x = (e.clientX - r.left) * cv.width / r.width;
+  let y = (e.clientY - r.top) * cv.height / r.height;
+  if (state.snap && state.tool !== "engine" && state.tool !== "gun") {
+    x = Math.round(x / 16) * 16;
+    y = Math.round(y / 16) * 16;
+  }
+  return { x: Math.round(x), y: Math.round(y) };
 }
+function setZoom(z) {
+  state.zoom = Math.max(0.1, Math.min(8, z));
+  cv.style.width = Math.round(cv.width * state.zoom) + "px";
+  cv.style.height = Math.round(cv.height * state.zoom) + "px";
+  document.getElementById("zoomVal").textContent = Math.round(state.zoom * 100) + "%";
+}
+function fit() {
+  const pad = 28;
+  setZoom(Math.min((stage.clientWidth - pad) / cv.width, (stage.clientHeight - pad) / cv.height));
+}
+
+let panStart = null;
 cv.addEventListener("contextmenu", e => e.preventDefault());
 cv.addEventListener("pointerdown", e => {
+  if (e.button === 1) { panStart = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop }; return; }
   const p = pos(e);
-  if (tool === "engine" || tool === "gun") {
-    const n = marks.filter(m => m.type === mode).length + 1;
-    marks.push({ type: mode, x: p.x, y: p.y, r: mode === "engine" ? 6 : 9,
-                 id: (mode === "engine" ? "E" : "G") + n });
-    renderMarks(); draw(); return;
+  if (state.tool === "engine" || state.tool === "gun") {
+    const n = state.marks.filter(m => m.type === state.tool).length + 1;
+    state.marks.push({ type: state.tool, x: p.x, y: p.y, r: state.tool === "engine" ? 6 : 9,
+                       id: (state.tool === "engine" ? "E" : "G") + n });
+    renderMarks(); draw(); autosave(); return;
   }
-  if (tool === "pick") {
-    const d = maskCtx.getImageData(p.x, p.y, 1, 1).data;
+  if (state.tool === "pick") {
+    const d = maskCtx.getImageData(Math.max(0, Math.min(maskCv.width - 1, p.x)),
+                                   Math.max(0, Math.min(maskCv.height - 1, p.y)), 1, 1).data;
     if (d[3] === 0) return;
     const hex = "#" + [d[0], d[1], d[2]].map(v => v.toString(16).padStart(2, "0")).join("");
-    for (const k of KINDS) if (k[1].toLowerCase() === hex) { kind = k[0]; tool = "brush"; sync(); return; }
+    for (const k of KINDS) if (k[1].toLowerCase() === hex) { state.kind = k[0]; state.tool = "brush"; sync(); return; }
     return;
   }
-  if (tool === "fill") { pushUndo(); floodFill(p.x, p.y, e.button === 2); draw(); return; }
-  pushUndo();
-  drawing = true;
-  drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, erase: e.button === 2, last: p };
-  if (tool === "brush" || tool === "erase") {
-    strokeTo(maskCtx, p.x, p.y, p.x, p.y, brush / 2, tool === "erase" || e.button === 2, BY_KEY[kind][1]);
-  }
+  if (state.tool === "fill") { snapshot(); floodFill(p.x, p.y, e.button === 2); draw(); autosave(); return; }
+  snapshot();
+  const erase = e.button === 2 || state.tool === "erase";
+  state.drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, erase, last: p, moved: false };
+  if (state.tool === "brush" || state.tool === "erase") strokeTo(p.x, p.y, p.x, p.y, erase);
   draw();
 });
 cv.addEventListener("pointermove", e => {
-  if (!drawing || !drag) return;
   const p = pos(e);
-  drag.x1 = p.x; drag.y1 = p.y;
-  if (tool === "brush" || tool === "erase") {
-    strokeTo(maskCtx, drag.last.x, drag.last.y, p.x, p.y, brush / 2, tool === "erase" || drag.erase, BY_KEY[kind][1]);
-    drag.last = p;
+  state.cursor = p;
+  if (panStart) {
+    stage.scrollLeft = panStart.sl - (e.clientX - panStart.x);
+    stage.scrollTop = panStart.st - (e.clientY - panStart.y);
+    return;
+  }
+  if (!state.drag) { draw(); return; }
+  state.drag.moved = true;
+  state.drag.x1 = p.x; state.drag.y1 = p.y;
+  if (state.tool === "brush" || state.tool === "erase") {
+    strokeTo(state.drag.last.x, state.drag.last.y, p.x, p.y, state.drag.erase);
+    state.drag.last = p;
   } else {
-    // Shapes are previewed, not committed, until the button comes up: a
-    // rectangle that is painted as it is dragged cannot be adjusted.
-    drag.preview = (c) => {
+    // Shapes are previewed until the button comes up: a rectangle painted as it
+    // is dragged cannot be adjusted.
+    state.drag.preview = (c) => {
       c.save();
-      c.globalAlpha = 0.5;
-      c.strokeStyle = BY_KEY[kind][1];
-      c.fillStyle = BY_KEY[kind][1];
-      c.lineWidth = Math.max(1, brush);
-      const xs = mirror ? [drag.x0, c.canvas.width - drag.x0] : [drag.x0];
-      const xe = mirror ? [drag.x1, c.canvas.width - drag.x1] : [drag.x1];
+      c.globalAlpha = 0.55;
+      c.strokeStyle = BY_KEY[state.kind][1];
+      c.fillStyle = BY_KEY[state.kind][1];
+      c.lineWidth = Math.max(1, state.brush);
+      const xs = state.mirror ? [state.drag.x0, c.canvas.width - state.drag.x0] : [state.drag.x0];
+      const xe = state.mirror ? [state.drag.x1, c.canvas.width - state.drag.x1] : [state.drag.x1];
       for (let i = 0; i < xs.length; i++) {
-        c.beginPath();
-        c.moveTo(xs[i], drag.y0);
-        c.lineTo(xe[i], drag.y1);
-        c.stroke();
+        if (state.tool === "line") {
+          c.beginPath(); c.moveTo(xs[i], state.drag.y0); c.lineTo(xe[i], state.drag.y1); c.stroke();
+        } else {
+          shapePath(c, xs[i], state.drag.y0, xe[i], state.drag.y1, state.tool === "ellipse");
+          if (state.filled) c.fill(); else c.stroke();
+        }
       }
       c.restore();
     };
@@ -358,25 +471,30 @@ cv.addEventListener("pointermove", e => {
   draw();
 });
 window.addEventListener("pointerup", () => {
-  if (drawing && drag && (tool === "line" || tool === "rect" || tool === "ellipse")) {
-    commitShape(drag.x0, drag.y0, drag.x1, drag.y1, drag.erase);
+  panStart = null;
+  if (state.drag && state.drag.moved && ["line", "rect", "ellipse"].indexOf(state.tool) >= 0) {
+    commitShape(state.drag.x0, state.drag.y0, state.drag.x1, state.drag.y1, state.drag.erase);
   }
-  drawing = false;
-  drag = null;
+  state.drag = null;
+  autosave();
   draw();
 });
+cv.addEventListener("pointerleave", () => { state.cursor = null; draw(); });
+stage.addEventListener("wheel", e => {
+  if (!e.ctrlKey && !e.shiftKey) { e.preventDefault(); setZoom(state.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }
+}, { passive: false });
 
 function renderMarks() {
   const box = document.getElementById("marks");
   box.innerHTML = "";
   let e2 = 0, g2 = 0;
-  for (const m of marks) m.id = (m.type === "engine" ? "E" + (++e2) : "G" + (++g2));
-  marks.forEach((m, i) => {
+  for (const m of state.marks) m.id = (m.type === "engine" ? "E" + (++e2) : "G" + (++g2));
+  state.marks.forEach((m, i) => {
     const row = document.createElement("div");
     row.innerHTML = "<span>" + m.id + " — " + m.type + " (" + m.x + "," + m.y + ") r" + m.r + "</span>";
     const del = document.createElement("button");
     del.textContent = "×";
-    del.onclick = () => { marks.splice(i, 1); renderMarks(); draw(); };
+    del.onclick = () => { state.marks.splice(i, 1); renderMarks(); draw(); autosave(); };
     row.appendChild(del);
     box.appendChild(row);
   });
@@ -385,50 +503,79 @@ renderMarks();
 
 for (const t in TOOL_BUTTONS) {
   const el = document.getElementById(TOOL_BUTTONS[t]);
-  if (el) el.onclick = () => { tool = t; sync(); };
+  if (el) el.onclick = () => { state.tool = t; sync(); };
 }
-document.getElementById("filled").onchange = e => { filledShape = e.target.checked; };
-document.getElementById("mirror").onchange = e => { mirror = e.target.checked; };
-document.getElementById("brush").oninput = e => { brush = +e.target.value; document.getElementById("brushVal").textContent = brush; };
-document.getElementById("undo").onclick = () => {
-  const prev = undoStack.pop();
-  if (prev) maskCtx.putImageData(prev, 0, 0);
+document.getElementById("brush").oninput = e => {
+  state.brush = +e.target.value;
+  document.getElementById("brushVal").textContent = state.brush;
   draw();
 };
+document.getElementById("filled").onchange = e => { state.filled = e.target.checked; };
+document.getElementById("mirror").onchange = e => { state.mirror = e.target.checked; draw(); };
+document.getElementById("grid").onchange = e => { state.grid = e.target.checked; draw(); };
+document.getElementById("snap").onchange = e => { state.snap = e.target.checked; };
+document.getElementById("showHull").onchange = draw;
+document.getElementById("showMask").onchange = draw;
+document.getElementById("undo").onclick = undo;
+document.getElementById("redo").onclick = redo;
+document.getElementById("symRight").onclick = mirrorLeftToRight;
+document.getElementById("clearMask").onclick = () => {
+  if (!confirm("Стереть всю разметку секций?")) return;
+  snapshot();
+  maskCtx.clearRect(0, 0, maskCv.width, maskCv.height);
+  draw();
+};
+document.getElementById("zoomIn").onclick = () => setZoom(state.zoom * 1.25);
+document.getElementById("zoomOut").onclick = () => setZoom(state.zoom / 1.25);
+document.getElementById("zoomFit").onclick = fit;
 
+window.addEventListener("keydown", e => {
+  const typing = ["INPUT", "TEXTAREA", "SELECT"].indexOf(document.activeElement.tagName) >= 0;
+  if (typing) return;
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey || e.metaKey) {
+    if (k === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
+    else if (k === "y") { e.preventDefault(); redo(); }
+    else if (k === "s") { e.preventDefault(); saveProject(); }
+    return;
+  }
+  const map = { b:"brush", l:"line", r:"rect", e:"ellipse", f:"fill", x:"erase", p:"pick" };
+  if (map[k]) { state.tool = map[k]; sync(); }
+  if (k === "g") { const el = document.getElementById("grid"); el.checked = !el.checked; state.grid = el.checked; draw(); }
+  if (k === "m") { const el = document.getElementById("mirror"); el.checked = !el.checked; state.mirror = el.checked; draw(); }
+  if (k === "[") { state.brush = Math.max(1, state.brush - 2); document.getElementById("brush").value = state.brush; document.getElementById("brushVal").textContent = state.brush; draw(); }
+  if (k === "]") { state.brush = Math.min(60, state.brush + 2); document.getElementById("brush").value = state.brush; document.getElementById("brushVal").textContent = state.brush; draw(); }
+});
+
+function setHull(img) {
+  state.hull = img;
+  cv.width = img.width; cv.height = img.height;
+  maskCv.width = img.width; maskCv.height = img.height;
+  const scratch = document.createElement("canvas");
+  scratch.width = img.width; scratch.height = img.height;
+  const sc = scratch.getContext("2d", { willReadFrequently: true });
+  sc.drawImage(img, 0, 0);
+  state.hullAlpha = sc.getImageData(0, 0, img.width, img.height).data;
+  state.undo.length = 0; state.redo.length = 0;
+  fit();
+  draw();
+}
 document.getElementById("hull").onchange = e => {
   const f = e.target.files[0];
   if (!f) return;
   const img = new Image();
   img.onload = () => {
-    hull = img;
-    cv.width = img.width; cv.height = img.height;
-    maskCv.width = img.width; maskCv.height = img.height;
-    // The hull's alpha, kept aside for the flood fill: it must not run off the
-    // ship into the transparent margin.
-    const scratch = document.createElement("canvas");
-    scratch.width = img.width; scratch.height = img.height;
-    const sc = scratch.getContext("2d", { willReadFrequently: true });
-    sc.drawImage(img, 0, 0);
-    hullAlpha = sc.getImageData(0, 0, img.width, img.height).data;
-    undoStack = [];
-    draw();
-    stage.scrollLeft = 0; stage.scrollTop = 0;
-    document.getElementById("note").textContent =
-      "корпус " + img.width + "×" + img.height + " загружен — рисуй секции поверх";
+    setHull(img);
+    note("корпус " + img.width + "×" + img.height + " загружен — размечай секции");
+    autosave();
   };
   img.src = URL.createObjectURL(f);
 };
 
-// The mask as the game reads it: flat colours, one per kind, and nothing else.
-// The canvas paints them at full strength already, so this is a copy with the
-// stray anti-aliased edge pixels dropped — a brush edge is a colour between two
-// kinds, and the loader must not have to guess which.
 function buildMask() {
   const src = maskCtx.getImageData(0, 0, maskCv.width, maskCv.height);
   const out = maskCtx.createImageData(maskCv.width, maskCv.height);
-  const table = KINDS.map(k => [parseInt(k[1].slice(1, 3), 16), parseInt(k[1].slice(3, 5), 16),
-                                parseInt(k[1].slice(5, 7), 16)]);
+  const table = KINDS.map(k => RGB[k[0]]);
   for (let i = 0; i < src.data.length; i += 4) {
     if (src.data[i + 3] < 128) continue;
     let best = 0, bestD = 1e9;
@@ -442,32 +589,40 @@ function buildMask() {
   }
   return out;
 }
-
+function maskDataURL() {
+  const mc = document.createElement("canvas");
+  mc.width = maskCv.width; mc.height = maskCv.height;
+  mc.getContext("2d").putImageData(buildMask(), 0, 0);
+  return mc.toDataURL("image/png");
+}
+function hullDataURL() {
+  const c = document.createElement("canvas");
+  c.width = cv.width; c.height = cv.height;
+  c.getContext("2d").drawImage(state.hull, 0, 0);
+  return c.toDataURL("image/png");
+}
+function dataURLtoBlob(url) {
+  const parts = url.split(",");
+  const mime = parts[0].match(/:(.*?);/)[1];
+  const bin = atob(parts[1]);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: mime });
+}
 function download(name, blob) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = name;
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
-
-document.getElementById("export").onclick = () => {
-  const name = (document.getElementById("fName").value || "NEW_HULL").trim().replace(/\s+/g, "_").toUpperCase();
-  if (!hull) { document.getElementById("note").textContent = "сначала загрузи корпус PNG"; return; }
-
-  const c = document.createElement("canvas");
-  c.width = hull.width; c.height = hull.height;
-  c.getContext("2d").drawImage(hull, 0, 0);
-  c.toBlob(b => download(name + ".png", b), "image/png");
-
-  const mc = document.createElement("canvas");
-  mc.width = maskCv.width; mc.height = maskCv.height;
-  mc.getContext("2d").putImageData(buildMask(), 0, 0);
-  mc.toBlob(b => download(name + ".sections.png", b), "image/png");
-
-  const ship = {
-    format: "hulkfall-ship/1",
-    name: name,
+function note(text) { document.getElementById("note").textContent = text; }
+function shipName() {
+  return (document.getElementById("fName").value || "NEW_HULL").trim().replace(/\s+/g, "_").toUpperCase();
+}
+function stats() {
+  return {
+    name: shipName(),
     class: document.getElementById("fClass").value,
     faction: document.getElementById("fFaction").value,
     length: parseFloat(document.getElementById("fLength").value),
@@ -475,41 +630,95 @@ document.getElementById("export").onclick = () => {
     speed_mul: parseFloat(document.getElementById("fSpeed").value),
     turn_mul: parseFloat(document.getElementById("fTurn").value),
     description: document.getElementById("fDesc").value,
+  };
+}
+function applyStats(s) {
+  document.getElementById("fName").value = s.name || "NEW_HULL";
+  document.getElementById("fClass").value = s.class || "frigate";
+  document.getElementById("fFaction").value = s.faction || "pirate";
+  document.getElementById("fLength").value = s.length || 60;
+  document.getElementById("fHp").value = s.hp_mul || 1;
+  document.getElementById("fSpeed").value = s.speed_mul || 1;
+  document.getElementById("fTurn").value = s.turn_mul || 1;
+  document.getElementById("fDesc").value = s.description || "";
+}
+
+document.getElementById("export").onclick = () => {
+  if (!state.hull) { note("сначала загрузи корпус PNG"); return; }
+  const name = shipName();
+  download(name + ".png", dataURLtoBlob(hullDataURL()));
+  download(name + ".sections.png", dataURLtoBlob(maskDataURL()));
+  const ship = Object.assign({ format: "hulkfall-ship/1" }, stats(), {
     size: { w: maskCv.width, h: maskCv.height },
     sections: KINDS.map(k => ({ kind: k[0], rgb: k[1] })),
-    mounts: marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r })),
-  };
+    mounts: state.marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r })),
+  });
   download(name + ".json", new Blob([JSON.stringify(ship, null, 2)], { type: "application/json" }));
-  document.getElementById("note").textContent = "выгружено: " + name + ".png, .sections.png, .json";
+  note("выгружено: " + name + ".png, " + name + ".sections.png, " + name + ".json — эти три файла и нужны игре");
 };
 
+function projectJSON() {
+  return JSON.stringify(Object.assign({ format: "hulkfall-shipyard/1" }, stats(), {
+    hull: hullDataURL(),
+    sections: maskDataURL(),
+    mounts: state.marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r })),
+  }));
+}
+function saveProject() {
+  if (!state.hull) { note("нечего сохранять: сначала загрузи корпус"); return; }
+  download(shipName() + ".hfyard", new Blob([projectJSON()], { type: "application/json" }));
+  note("проект сохранён: " + shipName() + ".hfyard — один файл со всем внутри");
+}
+document.getElementById("saveProject").onclick = saveProject;
+document.getElementById("openProject").onclick = () => document.getElementById("proj").click();
 document.getElementById("proj").onchange = e => {
   const f = e.target.files[0];
   if (!f) return;
   const r = new FileReader();
   r.onload = () => {
-    try {
-      const s = JSON.parse(r.result);
-      document.getElementById("fName").value = s.name || "";
-      document.getElementById("fClass").value = s.class || "frigate";
-      document.getElementById("fFaction").value = s.faction || "pirate";
-      document.getElementById("fLength").value = s.length || 60;
-      document.getElementById("fHp").value = s.hp_mul || 1;
-      document.getElementById("fSpeed").value = s.speed_mul || 1;
-      document.getElementById("fTurn").value = s.turn_mul || 1;
-      document.getElementById("fDesc").value = s.description || "";
-      marks = (s.mounts || []).map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r, id: "" }));
-      renderMarks(); draw();
-      document.getElementById("note").textContent =
-        "проект загружен. Маску рисуй заново поверх " + s.name + ".png — или пришли мне, и я соберу сам";
-    } catch (err) {
-      document.getElementById("note").textContent = "не разобрал JSON: " + err.message;
-    }
+    try { loadProject(JSON.parse(r.result)); }
+    catch (err) { note("не разобрал файл проекта: " + err.message); }
   };
   r.readAsText(f);
 };
+function loadProject(p) {
+  applyStats(p);
+  if (!p.hull) { note("в проекте нет картинки корпуса"); return; }
+  const img = new Image();
+  img.onload = () => {
+    setHull(img);
+    if (p.sections) {
+      const m = new Image();
+      m.onload = () => {
+        maskCtx.clearRect(0, 0, maskCv.width, maskCv.height);
+        maskCtx.drawImage(m, 0, 0);
+        state.marks = (p.mounts || []).map(x => ({ type: x.type, x: x.x, y: x.y, r: x.r, id: "" }));
+        renderMarks(); draw();
+        note("проект открыт: " + (p.name || "") + " — можно продолжать");
+      };
+      m.src = p.sections;
+    }
+  };
+  img.src = p.hull;
+}
 
+let autosaveTimer = 0;
+function autosave() {
+  if (!state.hull) return;
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem("hulkfall.shipyard.autosave", projectJSON());
+      note("автосохранение в браузере (Ctrl+S — файл проекта)");
+    } catch (err) {
+      note("автосохранение не влезло в память браузера — сохрани файл проекта (Ctrl+S)");
+    }
+  }, 1500);
+}
+
+fit();
 sync();
+note("Загрузи корпус PNG, чтобы начать. Всё считается в браузере — ничего никуда не отправляется.");
 </script>
 </body>
 </html>
