@@ -207,6 +207,11 @@ const SF_B := L.HF_SF_B
 const SF_A := L.HF_SF_A
 const SF_SIZE := L.HF_SF_SIZE
 const SF_LIFE := L.HF_SF_LIFE
+# Seconds this particle lives, and how much its radius changes over that life.
+# Sent because a fraction alone cannot tell a spark from a cloud: see the note
+# on HF_SF_LIFE_MAX in hf_bridge.h.
+const SF_LIFE_MAX := L.HF_SF_LIFE_MAX
+const SF_GROWTH := L.HF_SF_GROWTH
 const SFI_KIND := L.HF_SFI_KIND
 const SFI_STRIDE := L.HF_FX_INT_STRIDE
 const FX_SPARK := L.HF_FX_SPARK

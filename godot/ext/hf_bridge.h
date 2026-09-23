@@ -39,7 +39,7 @@
 
 // Bumped whenever the layout below changes, so a stale script fails loudly
 // instead of reading floats as if they were something else.
-#define HF_SNAP_VERSION 9
+#define HF_SNAP_VERSION 10
 
 // The float buffer is written in this order, and the reader walks it in the
 // same order: header, camera, stats, ships (count in the header), shots, fx,
@@ -54,7 +54,7 @@
 #define HF_SNAP_STATS 16
 #define HF_SNAP_SHIP 24
 #define HF_SNAP_SHOT 14
-#define HF_SNAP_FX 10
+#define HF_SNAP_FX 12
 #define HF_SNAP_DEBRIS 9
 #define HF_SNAP_SHOCK 8
 #define HF_SNAP_SHOTFX 10
@@ -249,6 +249,18 @@ enum {
   HF_SF_A,
   HF_SF_SIZE,
   HF_SF_LIFE, // 1 at birth, 0 at death
+  // How long the particle actually lives, in seconds, and how much its radius
+  // changes over that life.
+  //
+  // `life` alone says how far through it is and not how fast, and the two
+  // renders cannot both get away with that. A spark lives a fifth of a second
+  // and an explosion's smoke two and a half; drawn on the fraction alone, the
+  // spark fades over the same stretch as the smoke and the blast loses the
+  // snap that makes it read as a blast. `growth` is what turns a puff into a
+  // cloud: its radius at age t is size + growth × (1 - life/life_max), worked
+  // out in the simulation and sent rather than guessed at from the fraction.
+  HF_SF_LIFE_MAX,
+  HF_SF_GROWTH,
 };
 #define HF_FX_INT_STRIDE 1
 enum { HF_SFI_KIND = 0 };

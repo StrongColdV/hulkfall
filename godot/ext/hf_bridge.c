@@ -546,6 +546,10 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
     wcol(&w, p->color);
     wf(&w, p->size);
     wf(&w, p->life_max > 0.0f ? p->life / p->life_max : 0.0f);
+    // Seconds and radius-per-life, so a renderer can tell a spark from a cloud
+    // without owning a copy of the emission table. See the note on HF_SF_LIFE_MAX.
+    wf(&w, p->life_max);
+    wf(&w, p->growth);
     wi(&w, (int32_t)p->kind);
     n_fx++;
   }

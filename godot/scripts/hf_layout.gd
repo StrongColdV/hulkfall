@@ -18,7 +18,7 @@ const HF_SNAP_CAMERA := 8
 const HF_SNAP_DEBRIS := 9
 const HF_SNAP_DRONE := 6
 const HF_SNAP_FLASH := 12
-const HF_SNAP_FX := 10
+const HF_SNAP_FX := 12
 const HF_SNAP_HEADER := 18
 const HF_SNAP_LOOT := 5
 const HF_SNAP_MAX_FLASH := 40
@@ -31,7 +31,7 @@ const HF_SNAP_SHOTFX := 10
 const HF_SNAP_STATS := 16
 const HF_SNAP_STRIKE := 8
 const HF_SNAP_STRIKE_INT_STRIDE := 2
-const HF_SNAP_VERSION := 9
+const HF_SNAP_VERSION := 10
 
 # HF_SH
 const HF_SH_BOSS_ALIVE := 14
@@ -144,7 +144,9 @@ const HF_SPI_STYLE := 3
 const HF_SF_A := 7
 const HF_SF_B := 6
 const HF_SF_G := 5
+const HF_SF_GROWTH := 11
 const HF_SF_LIFE := 9
+const HF_SF_LIFE_MAX := 10
 const HF_SF_R := 4
 const HF_SF_SIZE := 8
 const HF_SF_VX := 2

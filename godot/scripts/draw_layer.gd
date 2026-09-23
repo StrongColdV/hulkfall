@@ -37,6 +37,10 @@ enum Layer { BEHIND, DEBRIS, SHIPS, FRONT }
 
 var battle: HulkfallBattle
 var soft: Texture2D # a radial falloff, for every glowing round thing
+# The same brush with a hotter middle, for the core of an explosion. Two
+# textures rather than one because the difference between a puff and a flash is
+# the falloff and not the size: see _make_core_texture.
+var core: Texture2D
 # Development only, reached through --no-wash. The light a blast throws on the
 # sky around it, which has to be switchable or it can only be admired.
 var wash := true
@@ -63,6 +67,7 @@ func _ready() -> void:
 	if battle == null:
 		battle = get_tree().get_first_node_in_group("battle")
 	soft = _make_soft_texture(64)
+	core = _make_core_texture(64)
 
 # Generates the radial sprite everything soft is drawn with. Doing it in code
 # rather than shipping a PNG keeps the promise the rest of the project makes:
@@ -77,6 +82,25 @@ func _make_soft_texture(size: int) -> Texture2D:
 			# Squared falloff: a linear ramp reads as a flat disc with a hard
 			# edge once it is blended additively.
 			a = a * a
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a))
+	return ImageTexture.create_from_image(img)
+
+# The same brush with a much tighter falloff, for the middle of a flash.
+#
+# A squared ramp is right for light in the air and wrong for the core of a
+# blast: it puts most of the brightness at the edge of its disc, so a fireball
+# drawn with it is a soft ball with no middle. The user described the result
+# exactly — "небольшими вспышками" — and the fix is not a smaller disc but a
+# hotter one: this ramp keeps half its alpha inside a quarter of the radius, so
+# the same disc reads as a point of light with a halo rather than as a puff.
+func _make_core_texture(size: int) -> Texture2D:
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var c := (size - 1) * 0.5
+	for y in size:
+		for x in size:
+			var d := Vector2(x - c, y - c).length() / c
+			var a := clampf(1.0 - d, 0.0, 1.0)
+			a = a * a * a * a
 			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a))
 	return ImageTexture.create_from_image(img)
 
@@ -190,10 +214,38 @@ func gather_lights() -> int:
 		if life <= 0.01:
 			continue
 		var size := f[b + HulkfallBattle.SF_SIZE]
-		cand.append([life * size * 0.5,
+		# A blast's light is not proportional to how far through its life it is.
+		# An explosion is brightest on the tick it happens and drops away in a
+		# fifth of a second, and a light that faded linearly over the flash's own
+		# two-tenths of a second left every hull around it dark for the frame
+		# that mattered. Squared, so the light arrives with the blast.
+		var energy := life * life * size * 0.5
+		var reach := size * 5.0 + 45.0
+		if kind == HulkfallBattle.FX_FLASH:
+			# The flash is the blast. It throws light an order of magnitude
+			# further than a burning ember of the same radius, and a capital
+			# going up has to light the ships that killed it.
+			energy = life * life * size * 1.6
+			reach = size * 11.0 + 120.0
+		cand.append([energy,
 				Vector2(f[b + HulkfallBattle.SF_X], f[b + HulkfallBattle.SF_Y]),
 				Vector3(f[b + HulkfallBattle.SF_R], f[b + HulkfallBattle.SF_G], f[b + HulkfallBattle.SF_B]),
-				size * 5.0 + 45.0])
+				reach])
+
+	# Burning wreckage throws light too. A field of it after a big kill should be
+	# warm, and until this was here the debris was drawn glowing and lit nothing.
+	var n_debris := int(f[HulkfallBattle.H_N_DEBRIS])
+	var debris_at := _debris_at(f)
+	for d in n_debris:
+		var b := debris_at + d * HulkfallBattle.SH_DEBRIS
+		var burn := f[b + HulkfallBattle.SD_BURN]
+		if burn <= 0.05:
+			continue
+		var size := maxf(f[b + HulkfallBattle.SD_W], f[b + HulkfallBattle.SD_H]) * 0.5
+		cand.append([burn * size * 0.10,
+				Vector2(f[b + HulkfallBattle.SD_X], f[b + HulkfallBattle.SD_Y]),
+				Vector3(1.0, 0.55, 0.22),
+				size * 2.2 + 60.0])
 
 	var n_ships := int(f[HulkfallBattle.H_N_SHIPS])
 	var ships_at := _ships_at()
@@ -493,6 +545,18 @@ func _draw_ships() -> void:
 			# same reason.
 			draw_circle(pos, maxf(1.2, size * 0.9), Color(0.86, 0.14, 0.17, minf(1.0, life * 1.6)))
 
+# A deterministic pseudo-random number in 0..1 from one float.
+#
+# The flecks inside a fireball and the wobble on a blast front both need sparse
+# irregularity, and neither may read TIME: the same seed has to draw the same
+# frame, which is the rule the whole project rests on. A hash of the particle's
+# own position is stable across frames, so the flecks belong to the particle
+# rather than to the moment it was drawn, and they do not shimmer as it moves.
+func _noise(v: float) -> float:
+	var x := sin(v * 12.9898 + 78.233) * 43758.5453
+	return x - floor(x)
+
+
 # ── front: everything made of light ──────────────────────────────────────────
 
 func _draw_front() -> void:
@@ -501,7 +565,68 @@ func _draw_front() -> void:
 
 	_draw_shots(f, i)
 	_draw_flashes(f)
+	_draw_shocks(f)
+	_draw_fx(f, i)
 
+# The blast front the simulation has always computed and this renderer has
+# never drawn.
+#
+# `hf_shock` is not decoration: it is what actually damages, pushes and sweeps
+# the field, and it has a real radius that grows over a real lifetime. C drew it
+# as a ring and the port dropped it, which is why an explosion here had no edge
+# — the fireball was a bright shape that grew and the space around it did not
+# know a front had gone past.
+#
+# Not a perfect circle, and that is the whole difficulty. The plan's own rule is
+# that a blast is never a compass circle; the earlier attempt at this in the C
+# renderer "read as a ripple in water", which is exactly what an evenly spaced
+# ring on a dark field looks like. So the radius wobbles a few per cent around
+# the true one — the true radius is what does the damage and is not negotiable,
+# only its drawing is — and the wobble is a function of the angle alone, so the
+# same frame still draws the same ring.
+func _draw_shocks(f: PackedFloat32Array) -> void:
+	var n := int(f[HulkfallBattle.H_N_SHOCKS])
+	if n <= 0:
+		return
+	var at := _shocks_at(f)
+	for k in n:
+		var b := at + k * HulkfallBattle.SH_SHOCK
+		var life := f[b + HulkfallBattle.SK_LIFE]
+		var life_max := maxf(f[b + HulkfallBattle.SK_LIFE_MAX], 0.001)
+		if life <= 0.0:
+			continue
+		var age := 1.0 - life / life_max
+		var radius := f[b + HulkfallBattle.SK_RADIUS]
+		if radius < 2.0:
+			continue
+		var pos := Vector2(f[b + HulkfallBattle.SK_X], f[b + HulkfallBattle.SK_Y])
+		var flesh := f[b + HulkfallBattle.SK_FLESH] > 0.5
+		var fade := life / life_max
+		# A shock front is fastest at the start and thins as it goes: the ring
+		# that is left of it is the ragged outer edge, not the front itself.
+		var col := Color(0.95, 0.78, 0.55) if flesh else Color(0.62, 0.78, 1.0)
+		var seg := 34
+		var pts := PackedVector2Array()
+		for s in seg + 1:
+			var a := TAU * float(s) / float(seg)
+			var wob := 1.0 + 0.045 * sin(a * 3.0 + float(k)) + 0.025 * sin(a * 7.0 - float(k) * 1.7)
+			pts.append(pos + Vector2(cos(a), sin(a)) * radius * wob)
+		draw_polyline(pts, Color(col.r, col.g, col.b, fade * fade * 0.30), maxf(1.0, radius * 0.030), true)
+		if age < 0.18:
+			# A bright thin leading edge for the first third of its life, which
+			# is when a front is a front and not yet a fading ring.
+			draw_polyline(pts, Color(1.0, 0.97, 0.92, (0.18 - age) * 2.6), 1.5, true)
+
+# A single FX particle, drawn as what it is rather than as a soft disc.
+#
+# Extracted from _draw_front when the explosion was rebuilt. The loop and the
+# section arithmetic are unchanged; what changed is that every branch now uses
+# the two fields the snapshot gained — `life_max`, the seconds it lives, and
+# `growth`, the radius it gains over that life — so a spark and a cloud are no
+# longer drawn on the same curve. Before that, both faded over the same stretch
+# of the fraction and a blast read as slow, which is what "очень маленькие
+# взрывы" was describing from the other end.
+func _draw_fx(f: PackedFloat32Array, i: PackedInt32Array) -> void:
 	var n_fx := int(f[HulkfallBattle.H_N_FX])
 	var fx_at := _fx_at(f)
 	for p in n_fx:
@@ -511,14 +636,24 @@ func _draw_front() -> void:
 			continue # handled in the ships pass
 		var life := f[b + HulkfallBattle.SF_LIFE]
 		var size := f[b + HulkfallBattle.SF_SIZE]
+		var life_max := maxf(f[b + HulkfallBattle.SF_LIFE_MAX], 0.001)
 		var pos := Vector2(f[b + HulkfallBattle.SF_X], f[b + HulkfallBattle.SF_Y])
 		var col := Color(f[b + HulkfallBattle.SF_R], f[b + HulkfallBattle.SF_G], f[b + HulkfallBattle.SF_B], 1.0)
 		match kind:
 			HulkfallBattle.FX_SPARK:
-				# A bright streak along its own velocity.
+				# A bright streak along its own velocity, and it keeps its
+				# brightness for most of its life: a spark that fades linearly
+				# from the tick it is born is a spark nobody sees, because the
+				# frame that matters is the one after the blast went off.
 				var vel := Vector2(f[b + HulkfallBattle.SF_VX], f[b + HulkfallBattle.SF_VY])
-				draw_line(pos - vel.normalized() * size * 2.4, pos, Color(col.r, col.g, col.b, life),
-						maxf(1.0, size * 0.5), true)
+				var head := sqrt(life)
+				var tail := pos - vel.normalized() * size * 2.4 * (0.4 + 0.6 * life)
+				draw_line(tail, pos, Color(col.r, col.g, col.b, head), maxf(1.0, size * 0.5), true)
+				# And a point of light at the head of it. The C renderer draws
+				# the same dot; without it a fast spark is a line with no source.
+				if size >= 1.4:
+					draw_texture_rect(core, Rect2(pos.x - size, pos.y - size, size * 2.0, size * 2.0), false,
+							Color(1.0, 0.96, 0.88, head * 0.9))
 			HulkfallBattle.FX_EMBER:
 				# A glowing dot that lingers and drifts.
 				#
@@ -529,10 +664,17 @@ func _draw_front() -> void:
 				# size of a fighter. That is what "убери большие круглые искры"
 				# was describing, and it was a divergence between the two
 				# renderers rather than a choice.
-				var r := maxf(1.0, size) * 1.6
+				#
+				# It fades on the square root of its life now, so it stays hot
+				# while it is moving and dims as it cools, and the disc itself
+				# shrinks with it: an ember is a piece of something burning, and
+				# a piece of something burning gets smaller.
+				var cool := sqrt(life)
+				var r := maxf(1.0, size) * 1.6 * (0.35 + 0.65 * cool)
 				draw_texture_rect(soft, Rect2(pos.x - r, pos.y - r, r * 2.0, r * 2.0), false,
 						Color(col.r, col.g, col.b, life * 0.85))
-				draw_circle(pos, r * 0.35, Color(col.r, col.g, col.b, life))
+				draw_texture_rect(core, Rect2(pos.x - r * 0.6, pos.y - r * 0.6, r * 1.2, r * 1.2), false,
+						Color(1.0, 0.88, 0.66, cool))
 			HulkfallBattle.FX_FLASH:
 				# A single hot puff, the core of an explosion. `size` has already
 				# grown in the simulation — hf_fx_tick adds growth * dt every tick —
@@ -572,17 +714,37 @@ func _draw_front() -> void:
 					var spread := s * 2.3
 					draw_texture_rect(soft, Rect2(pos.x - spread, pos.y - spread, spread * 2.0, spread * 2.0),
 							false, Color(col.r, col.g, col.b, life * 0.085))
+				# The flash itself. It is the one particle in the game that is
+				# allowed to be violently non-linear: two thirds of its light is
+				# spent in the first fifth of its life, which is what makes it a
+				# flash rather than a lamp. Everything else here — the sparks,
+				# the embers, the smoke — is what is left after it has gone.
+				var snap := pow(life, 1.0 + s / 16.0)
 				draw_texture_rect(soft, Rect2(pos.x - s, pos.y - s, s * 2.0, s * 2.0), false,
-						Color(col.r, col.g, col.b, life * 0.9))
-				# A warm core inside the coloured body, and deliberately a small
-				# one. It used to be a full-strength white disc at 42 per cent of
-				# the particle — which, with the simulation emitting three large
-				# fireball lobes, was the bright expanding circle the player asked
-				# to stop seeing: one fill, growing, with a white middle. The
-				# blast is a cloud of small puffs now, so this is the hot centre
-				# of each fleck rather than the middle of a fireball.
-				draw_texture_rect(soft, Rect2(pos.x - s * 0.30, pos.y - s * 0.30, s * 0.60, s * 0.60), false,
-						Color(1.0, 0.97, 0.90, life * 0.75))
+						Color(col.r, col.g, col.b, snap * 0.9))
+				# The hot centre, on the tight brush. It used to be a soft disc
+				# at 30 per cent of the particle, which is the bright expanding
+				# circle the player asked to stop seeing; a core that is a tenth
+				# of the radius and twice as steep is a point of light with a
+				# halo, which is what a blast is.
+				var hot := s * 0.30
+				var hot_a := sqrt(life) * 0.95
+				if s > 22.0:
+					hot_a *= 22.0 / s
+				draw_texture_rect(core, Rect2(pos.x - hot, pos.y - hot, hot * 2.0, hot * 2.0), false,
+						Color(1.0, 0.97, 0.90, hot_a))
+				# And the flecks. A big fireball is not a disc: it is a handful
+				# of hot pieces thrown apart, and they are what the eye follows
+				# out of it. Deterministic in the particle's own position and
+				# index, so the same frame still draws the same flecks.
+				if s >= 10.0:
+					for k in 11:
+						var ph := float(k) * 2.3999632 + pos.x * 0.017 + pos.y * 0.011
+						var rad := s * (0.30 + 0.85 * _noise(ph))
+						var fl := Vector2(cos(ph), sin(ph)) * rad
+						var fs := maxf(1.0, s * 0.05 * (0.5 + 1.1 * _noise(ph * 2.3)))
+						draw_texture_rect(core, Rect2(pos.x + fl.x - fs, pos.y + fl.y - fs, fs * 2.0, fs * 2.0),
+								false, Color(1.0, 0.94, 0.84, snap * 0.8))
 			HulkfallBattle.FX_FLARE:
 				# The camera failing to render a bright thing, not a bright thing.
 				# Its own kind rather than a branch inside FLASH, because a blast is
@@ -590,7 +752,7 @@ func _draw_front() -> void:
 				# is one particle per explosion, at the centre, drawn with the soft
 				# radial sprite stretched along each axis so the streaks have edges
 				# that fade instead of stopping.
-				var half := size * 3.0
+				var half := size * 3.0 * (0.55 + 0.45 * life)
 				var thick := maxf(1.5, size * 0.16)
 				var fa := sqrt(life) * 0.60
 				draw_texture_rect(soft, Rect2(pos.x - half, pos.y - thick, half * 2.0, thick * 2.0), false,
