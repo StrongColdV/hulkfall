@@ -844,12 +844,27 @@ static bool rebuild_artwork(hf_ship *s, SDL_Renderer *ren) {
   // drawn, a hole is the one thing the eye cannot mistake for shading: there
   // is space where the hull was.
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+  // How a hull loses a piece depends on how many pieces it has.
+  //
+  // A cruiser is a grid of sixty modules and a ragged hole bored into one of
+  // them reads as damage. A fighter is thirteen modules, one of them its whole
+  // nose: the same hole is a third of the ship gone in a shape that matches
+  // nothing, which is what the player has been reporting as crooked small
+  // enemies since the beginning. At that size the grid *is* the panel layout, so
+  // a module that dies takes its whole panel with it — a clean piece off, the
+  // way a small craft actually comes apart.
+  const bool whole_panels = d->size < HF_SIZE_DESTROYER;
   for (int i = 0; i < d->n_mods; i++) {
     if (s->alive[i] || !open[i]) continue;
     // Erase only where there is a way out — and "a way out" now means a path to
     // vacuum, not merely a dead neighbour. See the flood above.
     if (!bore_geometry(s, i, bore, charred, SEG)) continue;
-    hf_fan(ren, bore, NULL, SEG, hf_rgba(0, 0, 0, 0));
+    if (whole_panels) {
+      const hf_module *m = &d->mods[i];
+      hf_fill_rect(ren, (SDL_FRect){(float)m->px, (float)m->py, (float)m->pw, (float)m->ph}, hf_rgba(0, 0, 0, 0));
+    } else {
+      hf_fan(ren, bore, NULL, SEG, hf_rgba(0, 0, 0, 0));
+    }
   }
   for (int b = 0; b < n_bites; b++) hf_fan(ren, s_bites[b].bite, NULL, BSEG, hf_rgba(0, 0, 0, 0));
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
