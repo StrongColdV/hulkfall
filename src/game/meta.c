@@ -58,8 +58,12 @@ const hf_player_ship HF_PLAYER_SHIPS[] = {
     // The author's own cruiser: six heavy barbettes a side, autocannons forward
     // and four point-defence mounts, drawn in the shipyard and flown here.
     // Unlocked from the start on purpose — it is the hull being tested.
+    // Three heavy twin turrets to start: the six barbettes on the drawing are
+    // what the hull is built around, and a starting kit that did not use them
+    // would make the cruiser fly like a fat scout. The other three arrive as
+    // cards, like everything else.
     {"K-03_BROADSIDE", "broadside cruiser: six heavy turrets, drawn by hand", HF_FACTION_PIRATE, HF_SIZE_CAPITAL,
-     {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_MISSILES}, 3, 0, "K-03_BROADSIDE"},
+     {HF_WPN_TWIN_HEAVY, HF_WPN_TWIN_HEAVY, HF_WPN_TWIN_HEAVY}, 3, 0, "K-03_BROADSIDE"},
 };
 
 const int HF_PLAYER_SHIPS_N = (int)(sizeof HF_PLAYER_SHIPS / sizeof HF_PLAYER_SHIPS[0]);
