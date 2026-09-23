@@ -337,11 +337,16 @@ static bool bore_geometry(const hf_ship *s, int idx, SDL_FPoint *bore, SDL_FPoin
     const float rcx = hx + ca * rc, rcy = hy + sa * rc;
 
     bore[i] = (SDL_FPoint){hx + ca * r, hy + sa * r};
-    // Scorch goes on metal, not on vacuum. Where the rim lands on hull the
-    // cavity gets a burnt edge; where it faces open space the rim collapses
-    // back onto the bore rather than smearing soot over the starfield. A
-    // cluster of hits therefore reads as one cavity with a charred lip.
-    charred[i] = pixel_is_living_hull(s, rcx, rcy) ? (SDL_FPoint){rcx, rcy} : bore[i];
+    // The rim collapses onto the bore: a hole is a hole. It used to sit a pixel
+    // and a half outside it and be filled dark, which drew a contour around
+    // every opening — and the user's report was exactly that, contours left
+    // behind by the knocked-out pieces. What should read as torn metal was
+    // reading as a line drawing of torn metal. The ragged shape is still there
+    // — it is the bore's own radius, squared off by how open the cavity is —
+    // and the scorching now comes from the module's own damage tier.
+    charred[i] = bore[i];
+    (void)rcx;
+    (void)rcy;
   }
   return true;
 }
@@ -995,6 +1000,22 @@ void hf_ship_refresh_armor(hf_ship *s) {
 // A hull is alive while it has a core. Used by the fire path, which can kill a
 // module without anyone pulling a trigger.
 static bool any_core_alive(const hf_ship *s) {
+  // Same rule as the damage path: the bridge is what has to be alive, and a
+  // hull that has none falls back to any core at all.
+  bool has_bridge = false;
+  for (int i = 0; i < s->design->n_mods; i++) {
+    if (!(s->design->mods[i].flags & HF_MODF_CORE)) continue;
+    if (s->design->mods[i].kind == HF_CELL_BRIDGE) {
+      has_bridge = true;
+      if (s->alive[i]) return true;
+      continue;
+    }
+    if (!has_bridge && s->alive[i]) {
+      // Remembered rather than returned: a bridge further down the list decides.
+      // Two passes would be clearer, but this is a hot path.
+    }
+  }
+  if (has_bridge) return false;
   for (int i = 0; i < s->design->n_mods; i++) {
     if (s->alive[i] && (s->design->mods[i].flags & HF_MODF_CORE)) return true;
   }
@@ -1725,14 +1746,40 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
     // reactor and the bridge are redundant on purpose: losing either one is a
     // crisis, losing both is the end, and that distinction is what makes
     // aiming at a capital ship's vitals a decision rather than a formality.
-    bool any_core = false;
+    // Who is in command decides it. A hull used to die only when *every* core
+    // was gone, which meant a reactor could keep fighting with the bridge gone
+    // and the player could shoot half a ship away before it stopped: the user's
+    // words were that a ship missing half of itself looks strange. Losing the
+    // bridge now ends the fight, and the reactor is what keeps the lights on
+    // until it does.
+    //
+    // A hull with no bridge module at all — some generated hulls have none —
+    // falls back to the old rule rather than becoming unkillable.
+    bool any_core = false, bridge_alive = false, has_bridge = false;
     for (int i = 0; i < s->design->n_mods; i++) {
-      if (s->alive[i] && (s->design->mods[i].flags & HF_MODF_CORE)) {
-        any_core = true;
-        break;
+      if (!(s->design->mods[i].flags & HF_MODF_CORE)) continue;
+      const bool alive = s->alive[i] != 0;
+      if (alive) any_core = true;
+      if (s->design->mods[i].kind == HF_CELL_BRIDGE) {
+        has_bridge = true;
+        if (alive) bridge_alive = true;
       }
     }
-    s->destroyed = !any_core;
+    const bool command_lost = has_bridge ? !bridge_alive : !any_core;
+    // A large hull does not vanish when its bridge goes: it stops fighting and
+    // comes apart, on the same fuse the loss of its spine lights. That is the
+    // difference between a ship being defeated and a ship being deleted, and it
+    // is also what keeps the break-up — the thing this game is for — happening
+    // when the player aims at the command section instead of at the frame.
+    if (command_lost && s->design->size >= HF_SIZE_DESTROYER && !s->destroyed && s->fuse <= 0.0f &&
+        s->breaking == HF_CATA_NONE) {
+      s->breaking = HF_CATA_BREAKUP;
+      s->fuse = HF_BREAK_FUSE;
+      r.fuse_lit = true;
+      s->destroyed = false;
+    } else {
+      s->destroyed = command_lost;
+    }
     if (s->destroyed) {
       r.core_lost = true;
       if (r.n_detonations < HF_MAX_DETONATIONS) {

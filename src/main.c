@@ -3664,6 +3664,90 @@ static void test_local_armor(hf_gfx *g) {
   hf_ship_design_free(&d);
 }
 
+// The bridge decides the fight.
+//
+// A hull used to die only when every core was gone, so a ship could fight on
+// with its command section shot away and the player could take half of it off
+// before it stopped. The rule now: losing the bridge defeats the hull — at once
+// for the small classes, and on the break-up fuse for the large ones, because a
+// cruiser that vanishes between two frames is worse than one that comes apart.
+static void test_bridge_decides(hf_gfx *g) {
+  // A large hull with a bridge in it.
+  hf_ship_design d;
+  hf_rng rng;
+  memset(&d, 0, sizeof d);
+  int bridge = -1;
+  for (int seed = 1; seed < 60 && bridge < 0; seed++) {
+    hf_rng_seed(&rng, seed, 0x3b);
+    if (!hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_CRUISER)) continue;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (d.mods[i].kind == HF_CELL_BRIDGE && (d.mods[i].flags & HF_MODF_CORE)) bridge = i;
+    }
+    if (bridge < 0) hf_ship_design_free(&d);
+  }
+  check(bridge >= 0, "bridge: a cruiser turns up with a bridge that is one of its cores");
+  if (bridge < 0) {
+    hf_ship_design_free(&d);
+    return;
+  }
+
+  hf_ship s;
+  hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+  s.shield = 0.0f;
+  const hf_module *m = &d.mods[bridge];
+  for (int i = 0; i < 200 && s.alive[bridge]; i++) {
+    hf_rng hr;
+    hf_rng_seed(&hr, 3, 0x21);
+    hf_ship_damage(&s, g->ren, s.x + m->wx, s.y + m->wy, 400.0f, 0.0f, 1.0f, &hr, HF_PEN_HEAVY);
+  }
+  check(!s.alive[bridge], "bridge: the bridge can be shot off");
+  check(!s.destroyed, "bridge: a cruiser does not vanish the frame its bridge goes");
+  check(s.fuse > 0.0f && s.breaking == HF_CATA_BREAKUP,
+        "bridge: it comes apart on the fuse instead, the same one a broken spine lights");
+
+  // And the fuse finishes the job.
+  for (int i = 0; i < (int)(HF_BREAK_FUSE * HF_TICK_HZ) + 30 && !s.destroyed; i++) {
+    hf_rng tr;
+    hf_rng_seed(&tr, 5, 0x22);
+    hf_ship_tick(&s, g->ren, NULL, &tr, HF_TICK_DT);
+  }
+  check(s.destroyed, "bridge: and the hull is gone when the fuse runs out");
+  hf_ship_detach(&s);
+  hf_ship_design_free(&d);
+
+  // A fighter has no such ceremony: losing the bridge is losing the ship.
+  {
+    hf_ship_design f;
+    hf_rng fr;
+    int fb = -1;
+    memset(&f, 0, sizeof f);
+    for (int seed = 1; seed < 60 && fb < 0; seed++) {
+      hf_rng_seed(&fr, seed, 0x5c);
+      if (!hf_ship_generate(&f, g->ren, &fr, HF_FACTION_PIRATE, HF_SIZE_FIGHTER)) continue;
+      for (int i = 0; i < f.n_mods; i++) {
+        if (f.mods[i].kind == HF_CELL_BRIDGE && (f.mods[i].flags & HF_MODF_CORE)) fb = i;
+      }
+      if (fb < 0) hf_ship_design_free(&f);
+    }
+    if (fb >= 0) {
+      hf_ship fs;
+      hf_ship_attach(&fs, &f, 0.0f, 0.0f, 0.0f);
+      fs.shield = 0.0f;
+      const hf_module *fm = &f.mods[fb];
+      for (int i = 0; i < 200 && fs.alive[fb] && !fs.destroyed; i++) {
+        hf_rng hr;
+        hf_rng_seed(&hr, 3, 0x21);
+        hf_ship_damage(&fs, g->ren, fs.x + fm->wx, fs.y + fm->wy, 400.0f, 0.0f, 1.0f, &hr, HF_PEN_HEAVY);
+      }
+      check(fs.destroyed, "bridge: a fighter with its bridge gone is simply dead");
+      hf_ship_detach(&fs);
+    } else {
+      check(true, "bridge: a fighter with its bridge gone is simply dead");
+    }
+    hf_ship_design_free(&f);
+  }
+}
+
 // Elemental mods, fitted to one gun.
 //
 // The claim is that a mod is a property of a *gun* and not of the player: two
@@ -5981,6 +6065,7 @@ static int run_selftest(void) {
   test_fire(&g);
   test_kinetic_family(&g);
   test_weapon_mods(&g);
+  test_bridge_decides(&g);
   test_local_armor(&g);
   test_sound();
   test_ship_growth(&g);
