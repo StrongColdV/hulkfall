@@ -1572,6 +1572,117 @@ if (location.hash.indexOf("selftest") >= 0) {
   document.body.appendChild(pre);
   document.title = summary;
 }
+// ── the fixture ──────────────────────────────────────────────────────────────
+//
+// `shipyard.html#fixture` draws one small ship, deterministically, and prints it
+// as the three files the game reads plus a digest of them. tools/shipyard-fixture.sh
+// writes those files out, the C self-test loads the committed copy and checks
+// what the ship's anatomy came out as, and verify.sh regenerates the fixture and
+// compares the digest.
+//
+// This is the only seam in the project between a tool a person draws in and the
+// simulation that flies the result: everything else about the editor is visible
+// on screen, and this is the part that is read weeks later by another program.
+// The digest covers the pixels and the description rather than the PNG bytes, so
+// a browser that encodes PNGs differently from the last one cannot fail a build
+// over nothing.
+function fixtureShip() {
+  const W = 128, H = 192, CELLPX = 16;
+  const hull = document.createElement("canvas");
+  hull.width = W; hull.height = H;
+  const hc = hull.getContext("2d");
+  const mask = document.createElement("canvas");
+  mask.width = W; mask.height = H;
+  const mc = mask.getContext("2d", { willReadFrequently: true });
+
+  const cell = (kind, c, r, w, h) => {
+    mc.fillStyle = BY_KEY[kind][1];
+    mc.fillRect(c * CELLPX, r * CELLPX, (w || 1) * CELLPX, (h || 1) * CELLPX);
+  };
+  // The silhouette, one row per line: first and last column of the hull in that
+  // row. Narrow at the nose, widest amidships, cut off square at the stern.
+  const rows = [[3,4],[2,5],[2,5],[1,6],[1,6],[1,6],[1,6],[1,6],[2,5],[2,5],[2,5],[2,5]];
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = rows[r][0]; c <= rows[r][1]; c++) {
+      const edge = c === rows[r][0] || c === rows[r][1] || r === 0 || r === rows.length - 1;
+      cell(edge ? "armor" : "structure", c, r);
+    }
+  }
+  cell("sensor", 3, 1, 2, 1);
+  cell("hangar", 3, 2, 2, 1);
+  cell("spar", 3, 3, 2, 1);
+  cell("bridge", 3, 4, 2, 1);
+  cell("armor_heavy", 3, 5, 2, 1);
+  cell("weapon", 1, 5, 1, 1);
+  cell("weapon", 6, 5, 1, 1);
+  cell("magazine", 2, 6, 1, 1);
+  cell("magazine", 5, 6, 1, 1);
+  cell("reactor", 3, 7, 2, 1);
+  cell("rcs", 2, 8, 1, 1);
+  cell("rcs", 5, 8, 1, 1);
+  cell("fuel", 3, 9, 2, 1);
+  cell("engine", 2, 10, 4, 2);
+
+  // The artwork: the same shape in steel, so the hull is a ship the loader can
+  // measure rather than a flat rectangle. Its colours are irrelevant to the game
+  // — what it reads here is the alpha, which is the silhouette.
+  const src = mc.getImageData(0, 0, W, H);
+  const art = mc.createImageData(W, H);
+  const counts = {};
+  let hash = 2166136261;
+  const eat = s => {
+    for (let i = 0; i < s.length; i++) { hash ^= s.charCodeAt(i); hash = Math.imul(hash, 16777619) >>> 0; }
+  };
+  for (let i = 0; i < src.data.length; i += 4) {
+    if (src.data[i + 3] < 128) continue;
+    const row = Math.floor(i / 4 / W);
+    const shade = 96 + (row % 24);
+    art.data[i] = Math.round(shade * 0.88);
+    art.data[i + 1] = shade;
+    art.data[i + 2] = Math.round(shade * 1.12);
+    art.data[i + 3] = 255;
+    const key = nearestKind(src.data[i], src.data[i + 1], src.data[i + 2]);
+    counts[key] = (counts[key] || 0) + 1;
+    eat(key + ",");
+  }
+  hc.putImageData(art, 0, 0);
+
+  const mounts = [];
+  for (let c = 2; c <= 5; c++) mounts.push({ type: "engine", x: c * CELLPX + 8, y: 10 * CELLPX + 8, r: 6 });
+  mounts.push({ type: "gun", x: 1 * CELLPX + 8, y: 5 * CELLPX + 8, r: 9 });
+  mounts.push({ type: "gun", x: 6 * CELLPX + 8, y: 5 * CELLPX + 8, r: 9 });
+  mounts.push({ type: "rcs", x: 2 * CELLPX + 8, y: 8 * CELLPX + 8, r: 5 });
+  mounts.push({ type: "rcs", x: 5 * CELLPX + 8, y: 8 * CELLPX + 8, r: 5 });
+
+  const ship = {
+    format: "hulkfall-ship/1",
+    name: "TEST_YARD",
+    class: "frigate",
+    faction: "pirate",
+    length: 60,
+    hp_mul: 1,
+    speed_mul: 1,
+    turn_mul: 1,
+    description: "кораблик самопроверки верфи: на нём проверяется, что выгрузка редактора действительно загружается игрой",
+    size: { w: W, h: H },
+    sections: KINDS.map(k => ({ kind: k[0], rgb: k[1] })),
+    mounts: mounts,
+  };
+  eat(JSON.stringify(ship));
+  const digest = Object.keys(counts).sort().map(k => k + "=" + counts[k]).join(",") +
+                 " hash=" + hash.toString(16).padStart(8, "0");
+  return { ship: ship, hull: hull.toDataURL("image/png"), sections: mask.toDataURL("image/png"), digest: digest };
+}
+
+if (location.hash.indexOf("fixture") >= 0) {
+  testing = true;
+  const f = fixtureShip();
+  const pre = document.createElement("pre");
+  pre.id = "fixture";
+  pre.textContent = JSON.stringify({ ship: f.ship, hull: f.hull, sections: f.sections, digest: f.digest });
+  document.body.appendChild(pre);
+  document.title = "FIXTURE " + f.digest;
+}
 </script>
 </body>
 </html>

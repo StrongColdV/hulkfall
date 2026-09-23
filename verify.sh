@@ -151,8 +151,27 @@ if command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null
   else
     bad "shipyard editor" "$(printf '%s\n' "$shipyard_out" | tr '\n' ' ' | sed 's/  */ /g')"
   fi
+
+  # And the fixture the loader is tested against is drawn by that same editor, so
+  # it can go stale: the export changes, the committed fixture does not, and the
+  # C test keeps passing over the ship the editor used to draw. Regenerating it
+  # and comparing the digest is what closes that loop. The digest covers pixels
+  # and fields rather than PNG bytes, so a browser that encodes files differently
+  # from the last one is not a failure.
+  if fix_out=$("$ROOT/tools/shipyard-fixture.sh" "$ROOT/.verify/yard" 2>&1); then
+    fix_got=$(printf '%s\n' "$fix_out" | sed 's/.*: //')
+    fix_want=$(python3 -c "import json;print(json.load(open('$ROOT/assets/ships/yard/TEST_YARD.json'))['fixture_digest'])" 2>/dev/null)
+    if [ -n "$fix_want" ] && [ "$fix_want" = "$fix_got" ]; then
+      ok "shipyard fixture" "the committed ship is what the editor draws now"
+    else
+      bad "shipyard fixture" "the editor draws a different ship now — run tools/shipyard-fixture.sh"
+    fi
+  else
+    bad "shipyard fixture" "$(printf '%s\n' "$fix_out" | tr '\n' ' ')"
+  fi
 else
   row "shipyard editor" "skipped (no chromium)"
+  row "shipyard fixture" "skipped (no chromium)"
 fi
 
 # ── the Godot build ──────────────────────────────────────────────────────────

@@ -1,0 +1,120 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "TEST_YARD",
+  "class": "frigate",
+  "faction": "pirate",
+  "length": 60,
+  "hp_mul": 1,
+  "speed_mul": 1,
+  "turn_mul": 1,
+  "description": "кораблик самопроверки верфи: на нём проверяется, что выгрузка редактора действительно загружается игрой",
+  "size": {
+    "w": 128,
+    "h": 192
+  },
+  "sections": [
+    {
+      "kind": "armor",
+      "rgb": "#5b6472"
+    },
+    {
+      "kind": "armor_heavy",
+      "rgb": "#39404c"
+    },
+    {
+      "kind": "structure",
+      "rgb": "#7d6a52"
+    },
+    {
+      "kind": "spar",
+      "rgb": "#a2844f"
+    },
+    {
+      "kind": "weapon",
+      "rgb": "#c2503c"
+    },
+    {
+      "kind": "engine",
+      "rgb": "#3f8f5a"
+    },
+    {
+      "kind": "reactor",
+      "rgb": "#c9a227"
+    },
+    {
+      "kind": "bridge",
+      "rgb": "#7a5cc0"
+    },
+    {
+      "kind": "fuel",
+      "rgb": "#b06a2c"
+    },
+    {
+      "kind": "magazine",
+      "rgb": "#8c2f2f"
+    },
+    {
+      "kind": "hangar",
+      "rgb": "#3d7fa8"
+    },
+    {
+      "kind": "sensor",
+      "rgb": "#59a6a0"
+    },
+    {
+      "kind": "rcs",
+      "rgb": "#8a8f9e"
+    }
+  ],
+  "mounts": [
+    {
+      "type": "engine",
+      "x": 40,
+      "y": 168,
+      "r": 6
+    },
+    {
+      "type": "engine",
+      "x": 56,
+      "y": 168,
+      "r": 6
+    },
+    {
+      "type": "engine",
+      "x": 72,
+      "y": 168,
+      "r": 6
+    },
+    {
+      "type": "engine",
+      "x": 88,
+      "y": 168,
+      "r": 6
+    },
+    {
+      "type": "gun",
+      "x": 24,
+      "y": 88,
+      "r": 9
+    },
+    {
+      "type": "gun",
+      "x": 104,
+      "y": 88,
+      "r": 9
+    },
+    {
+      "type": "rcs",
+      "x": 40,
+      "y": 136,
+      "r": 5
+    },
+    {
+      "type": "rcs",
+      "x": 88,
+      "y": 136,
+      "r": 5
+    }
+  ],
+  "fixture_digest": "armor=4096,armor_heavy=512,bridge=512,engine=2048,fuel=512,hangar=512,magazine=512,rcs=512,reactor=512,sensor=512,spar=512,structure=3072,weapon=512 hash=ff2b86bb"
+}

@@ -6,14 +6,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The alpha of one pixel, whichever way the surface stores it. hf_png_load
+// The colour of one pixel, whichever way the surface stores it. hf_png_load
 // always hands back RGBA32, but a baked sprite arrives in whatever the baker
 // allocated, and reading byte 3 of a surface whose bytes are BGRA would give
 // the colour instead of the coverage — a hull cut along its blueness.
+static void colour_at(const SDL_Surface *s, const SDL_PixelFormatDetails *fmt, int x, int y, uint8_t *r, uint8_t *g,
+                      uint8_t *b, uint8_t *a) {
+  const uint32_t px = *(const uint32_t *)((const uint8_t *)s->pixels + (size_t)y * s->pitch + (size_t)x * 4);
+  SDL_GetRGBA(px, fmt, NULL, r, g, b, a);
+}
+
 static uint8_t alpha_at(const SDL_Surface *s, const SDL_PixelFormatDetails *fmt, int x, int y) {
   uint8_t r, g, b, a;
-  const uint32_t px = *(const uint32_t *)((const uint8_t *)s->pixels + (size_t)y * s->pitch + (size_t)x * 4);
-  SDL_GetRGBA(px, fmt, NULL, &r, &g, &b, &a);
+  colour_at(s, fmt, x, y, &r, &g, &b, &a);
   return a;
 }
 
@@ -228,6 +233,129 @@ static bool read_sidecar(const char *path, int *size_class, float *length) {
   return any;
 }
 
+// ── the shipyard's own sidecar ───────────────────────────────────────────────
+//
+// The editor exports a JSON description beside the artwork: the class, the
+// length, and the mounts the author placed by hand. A hull that comes out of it
+// should arrive with all of that rather than with the two lines the older `.txt`
+// sidecar carried — and both are read, because both exist: the twelve drawn
+// pirate ships predate the editor by a week.
+//
+// There is no JSON parser here and there will not be one. The file is written by
+// one program in one shape, and what is wanted from it is a handful of scalars
+// and a list of small objects; a parser would be two hundred lines doing the
+// same job less legibly, and a dependency in a project that has none. What this
+// cannot find, the older sidecar answers, and what neither answers keeps the
+// defaults — which is the contract that matters: a ship loads whether or not the
+// editor was ever opened.
+static char *read_text_file(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  fseek(f, 0, SEEK_END);
+  const long size = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  if (size <= 0 || size > (1 << 20)) { // a megabyte is not a sidecar
+    fclose(f);
+    return NULL;
+  }
+  char *text = malloc((size_t)size + 1);
+  if (!text) {
+    fclose(f);
+    return NULL;
+  }
+  const size_t got = fread(text, 1, (size_t)size, f);
+  fclose(f);
+  text[got] = 0;
+  return text;
+}
+
+// Where the value of `key` starts, or NULL. The key is searched for quoted, so a
+// key that is a prefix of another cannot answer for it, and the colon has to
+// follow — the word "class" inside a description is not the class.
+static const char *json_value(const char *text, const char *key) {
+  if (!text || !key) return NULL;
+  char pat[64];
+  snprintf(pat, sizeof pat, "\"%s\"", key);
+  const char *p = strstr(text, pat);
+  if (!p) return NULL;
+  p += strlen(pat);
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+  if (*p != ':') return NULL;
+  p++;
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+  return p;
+}
+
+static bool json_string(const char *text, const char *key, char *out, size_t cap) {
+  const char *p = json_value(text, key);
+  if (!p || *p != '"' || cap == 0) return false;
+  p++;
+  size_t n = 0;
+  while (*p && *p != '"' && n + 1 < cap) {
+    if (*p == '\\' && p[1]) p++;
+    out[n++] = *p++;
+  }
+  out[n] = 0;
+  return n > 0;
+}
+
+static bool json_number(const char *text, const char *key, float *out) {
+  const char *p = json_value(text, key);
+  if (!p) return false;
+  char *end = NULL;
+  const float v = strtof(p, &end);
+  if (end == p) return false;
+  *out = v;
+  return true;
+}
+
+// The mounts the author placed: `"mounts": [ { "type": "engine", "x": 64, ... } ]`,
+// read straight into the hull's own arrays — the same ones the slot file fills
+// and the anatomy pass already reads, so a ship from the editor needs no second
+// path through the game.
+//
+// Each object is taken whole and then read on its own, because the editor writes
+// the file pretty-printed: an object is four lines, and a search for `"x"` in
+// the whole document would answer with the first mount's x for every mount.
+static void read_mounts(const char *text, hf_hull_art *a) {
+  const char *p = json_value(text, "mounts");
+  if (!p || *p != '[') return;
+  for (p++; *p && *p != ']'; p++) {
+    if (*p != '{') continue;
+    const char *end = strchr(p, '}');
+    if (!end) break;
+    char obj[256];
+    const size_t n = (size_t)(end - p) + 1;
+    if (n < sizeof obj) {
+      memcpy(obj, p, n);
+      obj[n] = 0;
+      char type[24] = "";
+      float x = 0.0f, y = 0.0f, r = 0.0f;
+      json_string(obj, "type", type, sizeof type);
+      if (json_number(obj, "x", &x) && json_number(obj, "y", &y)) {
+        if (!json_number(obj, "r", &r) || r <= 0.0f) r = 6.0f;
+        if (!strcmp(type, "engine") && a->n_engines < 8) {
+          a->engines[a->n_engines].x = x;
+          a->engines[a->n_engines].y = y;
+          a->engines[a->n_engines].r = r;
+          a->n_engines++;
+        } else if (!strcmp(type, "gun") && a->n_guns < 16) {
+          a->guns[a->n_guns].x = x;
+          a->guns[a->n_guns].y = y;
+          a->guns[a->n_guns].r = r;
+          a->n_guns++;
+        } else if (!strcmp(type, "rcs") && a->n_rcs < 8) {
+          a->rcs[a->n_rcs].x = x;
+          a->rcs[a->n_rcs].y = y;
+          a->rcs[a->n_rcs].r = r;
+          a->n_rcs++;
+        }
+      }
+    }
+    p = end;
+  }
+}
+
 int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
   if (!set) return 0;
   memset(set, 0, sizeof *set);
@@ -256,6 +384,13 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
     const char *dot = strrchr(name, '.');
     if (!dot || strcmp(dot, ".png") != 0) continue;
     if (name[0] == '_') continue; // a sheet, not a ship
+    // `NAME.sections.png` is the section map that belongs to `NAME.png`, not a
+    // ship of its own. Loaded as artwork it is a hull painted in thirteen flat
+    // palette colours — a ship that is nothing but plating, with no nozzles and
+    // a silhouette that is a rectangle — and the person who exported it would
+    // have no way to tell why the pirates started flying those.
+    const size_t nlen = strlen(name);
+    if (nlen > 13 && strcmp(name + nlen - 13, ".sections.png") == 0) continue;
     snprintf(names[n_names], sizeof names[0], "%s", name);
     n_names++;
   }
@@ -285,20 +420,46 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
     // compiler cannot bound `dir`, so it warns about every snprintf here; the
     // explicit check is both the answer to the warning and the thing the warning
     // is actually about.
-    char png_path[1024], txt_path[1024];
+    //
+    // Four paths share one prefix — the directory, a slash, and the ship's name —
+    // so the check is on the longest suffix (".sections.png") and everything else
+    // is shorter than that.
+    char png_path[1024], txt_path[1024], json_path[1024], sec_path[1024];
     const size_t dlen = strlen(dir), flen = strlen(fname);
-    if (dlen + flen + 8 >= sizeof png_path || stem + 8 >= sizeof txt_path) continue;
+    const size_t prefix = dlen + 1 + stem;
+    if (dlen + flen + 8 >= sizeof png_path || prefix + 14 >= sizeof txt_path) continue;
     memcpy(png_path, dir, dlen);
     png_path[dlen] = '/';
     memcpy(png_path + dlen + 1, fname, flen + 1);
-    memcpy(txt_path, png_path, dlen + 1 + stem);
-    memcpy(txt_path + dlen + 1 + stem, ".txt", 5);
+    memcpy(txt_path, png_path, prefix);
+    memcpy(txt_path + prefix, ".txt", 5);
+    memcpy(json_path, png_path, prefix);
+    memcpy(json_path + prefix, ".json", 6);
+    memcpy(sec_path, png_path, prefix);
+    memcpy(sec_path + prefix, ".sections.png", 14);
 
+    // The class and the length, from the editor's JSON where there is one and
+    // from the older two-line sidecar otherwise. The length is not cosmetic: it
+    // is the hull's size in the world and the cell size comes off it, so a ship
+    // that loads with the wrong one is a ship of the wrong size in every battle
+    // it appears in.
     int size_class = 1;
     float length = 60.0f;
     read_sidecar(txt_path, &size_class, &length);
+    char *yard = read_text_file(json_path);
+    if (yard) {
+      char cls[32];
+      float v = 0.0f;
+      if (json_string(yard, "class", cls, sizeof cls)) size_class = class_from_name(cls);
+      if (json_number(yard, "length", &v) && v > 0.0f) length = v;
+    }
 
     hf_hull_art *a = &set->items[set->n];
+    // The mounts the author placed by hand, before anything is loaded, because
+    // they are the input the anatomy pass reads and there is no second chance at
+    // them once the ship is in the air.
+    if (yard) read_mounts(yard, a);
+    free(yard);
     if (!hf_png_load(png_path, &a->sprite)) {
       fprintf(stderr, "hull_art: %s will not read; skipped\n", png_path);
       continue;
@@ -308,10 +469,19 @@ int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
       SDL_DestroySurface(a->sprite);
       continue;
     }
+    // The author's section map, if the hull was drawn in the editor. Missing is
+    // not an error and not a warning: a hull with no map is a hull whose anatomy
+    // is guessed from its shape, which is how every drawn hull worked before the
+    // editor existed — and the twelve pirate ships still do.
+    if (!hf_png_load(sec_path, &a->sections)) a->sections = NULL;
     // The slots, if the tool has been run. Missing is not an error: a hull with
     // no slot file still flies, it just has no nozzles placed on it, and
     // refusing to load the ship over that would be the tail wagging the dog.
-    {
+    //
+    // Read only when the editor's JSON did not place mounts of its own: the two
+    // describe the same nozzles, and a hull carrying both would grow a second
+    // set of them — the same ship with twice the engines it was drawn with.
+    if (a->n_engines + a->n_guns + a->n_rcs == 0) {
       char slot_path[512];
       snprintf(slot_path, sizeof slot_path, "%s/%.*s.slots", dir, (int)stem, fname);
       FILE *sf = fopen(slot_path, "r");
@@ -361,6 +531,7 @@ void hf_hull_art_free(hf_hull_art_set *set) {
   for (int i = 0; i < set->n; i++) {
     hf_hull_grid_free(&set->items[i].grid);
     if (set->items[i].sprite) SDL_DestroySurface(set->items[i].sprite);
+    if (set->items[i].sections) SDL_DestroySurface(set->items[i].sections);
   }
   set->n = 0;
 }
@@ -512,6 +683,64 @@ static int module_at_slot(const hf_ship_design *d, const hf_hull_art *a, float p
   return best_d2 <= limit * limit ? best : -1;
 }
 
+// ── the author's own map ─────────────────────────────────────────────────────
+//
+// The guesses below are good guesses and they are still guesses: the reactor is
+// "the module nearest the middle", the spine is "the centre-line run", the
+// magazines are "inboard of the mounts". The shipyard paints a map of what the
+// ship is actually made of, one flat colour per kind, and where there is one it
+// is not a hint — it is the author saying where the bridge is, and the bridge is
+// the module whose loss ends the fight.
+//
+// The colours are the editor's palette, matched by nearest value rather than by
+// exact one: a PNG that has been through any image editor comes back with its
+// edges blended, and a map whose every edge pixel is two units off is a map that
+// would read as nothing at all.
+typedef struct {
+  uint8_t r, g, b;
+  hf_cell_kind kind;
+} hf_section_colour;
+
+static const hf_section_colour HF_SECTION_COLOURS[] = {
+  { 0x5b, 0x64, 0x72, HF_CELL_ARMOR },
+  { 0x39, 0x40, 0x4c, HF_CELL_ARMOR_HEAVY },
+  { 0x7d, 0x6a, 0x52, HF_CELL_STRUCTURE },
+  { 0xa2, 0x84, 0x4f, HF_CELL_SPAR },
+  { 0xc2, 0x50, 0x3c, HF_CELL_WEAPON },
+  { 0x3f, 0x8f, 0x5a, HF_CELL_ENGINE },
+  { 0xc9, 0xa2, 0x27, HF_CELL_REACTOR },
+  { 0x7a, 0x5c, 0xc0, HF_CELL_BRIDGE },
+  { 0xb0, 0x6a, 0x2c, HF_CELL_FUEL },
+  { 0x8c, 0x2f, 0x2f, HF_CELL_MAGAZINE },
+  { 0x3d, 0x7f, 0xa8, HF_CELL_HANGAR },
+  { 0x59, 0xa6, 0xa0, HF_CELL_SENSOR },
+  { 0x8a, 0x8f, 0x9e, HF_CELL_RCS },
+};
+
+// The kind one pixel of the map means, or HF_CELL_EMPTY where the map says
+// nothing — a transparent pixel, or a colour nowhere near the palette, which is
+// what a photograph loaded as a section map looks like.
+static hf_cell_kind section_kind(const SDL_Surface *s, const SDL_PixelFormatDetails *fmt, int x, int y) {
+  if (!s || !fmt || x < 0 || y < 0 || x >= s->w || y >= s->h) return HF_CELL_EMPTY;
+  uint8_t r = 0, g = 0, b = 0, a = 0;
+  colour_at(s, fmt, x, y, &r, &g, &b, &a);
+  if (a < 128) return HF_CELL_EMPTY;
+  int best = -1, best_d = 1 << 30;
+  for (size_t i = 0; i < SDL_arraysize(HF_SECTION_COLOURS); i++) {
+    const int dr = (int)r - HF_SECTION_COLOURS[i].r;
+    const int dg = (int)g - HF_SECTION_COLOURS[i].g;
+    const int db = (int)b - HF_SECTION_COLOURS[i].b;
+    const int d = dr * dr + dg * dg + db * db;
+    if (d < best_d) {
+      best_d = d;
+      best = (int)i;
+    }
+  }
+  // Forty units per channel away from every one of them is not a shade of a
+  // section: it is something else wearing the map's shape.
+  return best_d <= 4800 ? HF_SECTION_COLOURS[best].kind : HF_CELL_EMPTY;
+}
+
 static void assign_anatomy(hf_ship_design *out, const hf_hull_art *a) {
   const int gw = out->gw, gh = out->gh;
 
@@ -634,6 +863,75 @@ static void assign_anatomy(hf_ship_design *out, const hf_hull_art *a) {
   }
 }
 
+// The author's map has the last word on what the ship is made of — and on what
+// the loss of a module means.
+//
+// Every module samples the map at the centre of its own pixel rectangle, rather
+// than by converting its cell into map coordinates. The game's cells come off
+// the drawing's bounding box and the editor's grid comes off the file's corner,
+// so the two agree only when the author exported with no margin at all; a module
+// *is* a patch of the drawing, and the question is what colour that patch is.
+//
+// Modules the map leaves blank keep what the guesses gave them. A hull with only
+// its bridge painted — which is a perfectly reasonable way to author one — is a
+// hull with a hand-placed bridge and a sensible rest, and a hull with no map at
+// all is exactly the hull the game loaded before the editor existed.
+static void apply_sections(hf_ship_design *out, const hf_hull_art *a) {
+  const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(a->sections->format);
+  if (!fmt) return;
+  const float sx = a->sprite && a->sprite->w > 0 ? (float)a->sections->w / (float)a->sprite->w : 1.0f;
+  const float sy = a->sprite && a->sprite->h > 0 ? (float)a->sections->h / (float)a->sprite->h : 1.0f;
+
+  int n_bridge = 0, n_reactor = 0, n_mapped = 0;
+  int reactor_mid = -1, bridge_mid = -1;
+  float reactor_d2 = 1e18f, bridge_d2 = 1e18f;
+  const float mid_c = (float)out->gw * 0.5f, mid_r = (float)out->gh * 0.5f;
+  for (int i = 0; i < out->n_mods; i++) {
+    hf_module *m = &out->mods[i];
+    const int px = (int)(((float)m->px + (float)m->pw * 0.5f) * sx);
+    const int py = (int)(((float)m->py + (float)m->ph * 0.5f) * sy);
+    const hf_cell_kind k = section_kind(a->sections, fmt, px, py);
+    if (k == HF_CELL_EMPTY) continue;
+    m->kind = (uint8_t)k;
+    n_mapped++;
+    if (k == HF_CELL_BRIDGE) n_bridge++;
+    if (k == HF_CELL_REACTOR) n_reactor++;
+    const float dc = (float)m->gx + 0.5f - mid_c, dr = (float)m->gy + 0.5f - mid_r;
+    const float d2 = dc * dc + dr * dr;
+    if (k == HF_CELL_REACTOR && d2 < reactor_d2) {
+      reactor_d2 = d2;
+      reactor_mid = i;
+    }
+    if (k == HF_CELL_BRIDGE && d2 < bridge_d2) {
+      bridge_d2 = d2;
+      bridge_mid = i;
+    }
+  }
+  if (n_mapped == 0) return;
+
+  // The core flags follow the map, and only the map: a hull whose author painted
+  // a bridge has a bridge to lose, and the fight ends when that module does. A
+  // map that says nothing about cores keeps the flags the guesses set, so being
+  // drawn can never make a ship unkillable.
+  if (n_bridge > 0 || n_reactor > 0) {
+    for (int i = 0; i < out->n_mods; i++) {
+      out->mods[i].flags &= (uint8_t)~HF_MODF_CORE;
+      const hf_cell_kind k = (hf_cell_kind)out->mods[i].kind;
+      if (k == HF_CELL_BRIDGE || k == HF_CELL_REACTOR) out->mods[i].flags |= HF_MODF_CORE;
+    }
+    // `core_mod` is the reactor in every other path, so it stays one where the
+    // map has a reactor; a map with a bridge and no reactor points it at the
+    // bridge, which is the module the fight is now about.
+    if (reactor_mid >= 0) out->core_mod = reactor_mid;
+    else if (bridge_mid >= 0) out->core_mod = bridge_mid;
+  }
+
+  if (getenv("HF_DBG_ANATOMY")) {
+    fprintf(stderr, "  sections %s: %d of %d modules mapped, %d bridge, %d reactor, core %d\n", a->name, n_mapped,
+            out->n_mods, n_bridge, n_reactor, out->core_mod);
+  }
+}
+
 bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design *out, uint64_t seed,
                        hf_faction faction) {
   if (!a || !out || !a->sprite) return false;
@@ -704,6 +1002,10 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   if (out->n_engines == 0) out->engine_row = out->gh - 1;
 
   assign_anatomy(out, a);
+
+  // The author's own map, when the hull carries one, replaces as much of that as
+  // it covers.
+  if (a->sections) apply_sections(out, a);
 
   // Flight decks, from the same rule the generated hulls use.
   //

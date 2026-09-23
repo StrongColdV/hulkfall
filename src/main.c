@@ -3918,6 +3918,117 @@ static void test_bridge_decides(hf_gfx *g) {
   }
 }
 
+// The shipyard's own export, loaded by the game.
+//
+// Everything else about the editor is visible on screen while it is being used.
+// This is the part that is not: the three files it writes are read weeks later
+// by another program, and the last time that seam went unchecked the drawn hulls
+// arrived with every module kind empty — no plating to shoot off, no spine to
+// break, and a structure that could never fail at all. So the fixture is drawn
+// by the editor (tools/shipyard-fixture.sh, committed under assets/ships/yard)
+// and the assertions below are about what the *game* made of it.
+//
+// The directory is deliberately not assets/ships/pirate: that one is the live
+// enemy roster, and a test ship in there would fly in real battles.
+static void test_yard_hull(hf_gfx *g) {
+  static hf_hull_art_set set;
+  memset(&set, 0, sizeof set);
+  const int loaded = hf_hull_art_load(&set, "assets/ships/yard");
+  if (loaded <= 0) {
+    check(false, "yard: the editor's fixture loads from assets/ships/yard");
+    hf_hull_art_free(&set);
+    return;
+  }
+  check(true, "yard: the editor's fixture loads from assets/ships/yard");
+  // One ship, not two. `TEST_YARD.sections.png` ends in .png like any ship, and
+  // a loader that takes it for artwork gets a flat rectangle of palette colours
+  // as a hull — with the nozzles of the ship it belongs to on nothing.
+  check(loaded == 1, "yard: the section map beside it is not loaded as a ship of its own");
+
+  const int idx = hf_hull_art_find(&set, "TEST_YARD");
+  check(idx >= 0, "yard: it is found by the name in its JSON");
+  if (idx < 0) {
+    hf_hull_art_free(&set);
+    return;
+  }
+  check(set.items[idx].sections != NULL, "yard: the section map is read");
+  check(set.items[idx].n_engines == 4 && set.items[idx].n_guns == 2 && set.items[idx].n_rcs == 2,
+        "yard: the mounts come from the JSON, not from a slot file");
+  check(set.items[idx].size_class == HF_SIZE_FRIGATE && fabsf(set.items[idx].length - 60.0f) < 0.01f,
+        "yard: the class and the length come from the JSON");
+
+  static hf_ship_design d;
+  memset(&d, 0, sizeof d);
+  if (!hf_hull_art_design(&set.items[idx], g->ren, &d, 0x9a11, HF_FACTION_PIRATE)) {
+    check(false, "yard: the exported ship builds into a design");
+    hf_hull_art_free(&set);
+    return;
+  }
+  check(true, "yard: the exported ship builds into a design");
+  check(d.size == HF_SIZE_FRIGATE && fabsf(d.length - 60.0f) < 0.01f, "yard: the design carries the class and length");
+
+  int bridge = 0, reactor = 0, engine = 0, weapon = 0, rcs = 0, spar = 0, armor = 0, magazine = 0, fuel = 0;
+  int cores = 0, bridge_core = 0, reactor_core = 0;
+  for (int i = 0; i < d.n_mods; i++) {
+    switch (d.mods[i].kind) {
+      case HF_CELL_BRIDGE: bridge++; break;
+      case HF_CELL_REACTOR: reactor++; break;
+      case HF_CELL_ENGINE: engine++; break;
+      case HF_CELL_WEAPON: weapon++; break;
+      case HF_CELL_RCS: rcs++; break;
+      case HF_CELL_SPAR: spar++; break;
+      case HF_CELL_ARMOR: armor++; break;
+      case HF_CELL_MAGAZINE: magazine++; break;
+      case HF_CELL_FUEL: fuel++; break;
+      default: break;
+    }
+    if (d.mods[i].flags & HF_MODF_CORE) {
+      cores++;
+      if (d.mods[i].kind == HF_CELL_BRIDGE) bridge_core++;
+      if (d.mods[i].kind == HF_CELL_REACTOR) reactor_core++;
+    }
+  }
+  // Every kind the fixture paints has to survive the trip into the grid: this is
+  // the whole claim of the section map, and it is the one that fails silently if
+  // the sampling looks at the wrong pixel.
+  check(bridge > 0 && reactor > 0 && engine > 0 && weapon > 0 && rcs > 0 && spar > 0 && armor > 0,
+        "yard: the painted bridge, reactor, engines, guns, rcs, spars and armour are all there");
+  check(magazine > 0 && fuel > 0, "yard: so are the magazine and the fuel the map painted");
+  // Both halves matter and both are asserted in one claim on purpose: with no
+  // bridge and no reactor in the grid the flag test below passes over an empty
+  // set, which is a check that cannot fail on the day the map stops being read.
+  check(bridge > 0 && reactor > 0 && bridge_core == bridge && reactor_core == reactor &&
+        cores == bridge + reactor,
+        "yard: the core flags follow the map and nothing else");
+  check(d.core_mod >= 0 && d.core_mod < d.n_mods && d.mods[d.core_mod].kind == HF_CELL_REACTOR,
+        "yard: the reactor is the core module");
+
+  // And the reason the map matters: on this hull the bridge is the module that
+  // decides the fight, because the editor said where it is. A hull whose map was
+  // ignored would still be alive after this.
+  {
+    hf_ship s;
+    hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+    s.shield = 0.0f;
+    int killed = 0;
+    for (int i = 0; i < d.n_mods && !s.destroyed; i++) {
+      if (d.mods[i].kind != HF_CELL_BRIDGE) continue;
+      const hf_module *m = &d.mods[i];
+      for (int tries = 0; tries < 200 && s.alive[i] && !s.destroyed; tries++) {
+        hf_rng hr;
+        hf_rng_seed(&hr, 3, 0x21);
+        hf_ship_damage(&s, g->ren, s.x + m->wx, s.y + m->wy, 400.0f, 0.0f, 1.0f, &hr, HF_PEN_HEAVY);
+      }
+      killed++;
+    }
+    check(killed > 0, "yard: the bridge modules can be shot");
+    check(s.destroyed, "yard: and losing the painted bridge ends the fight");
+    hf_ship_detach(&s);
+  }
+  hf_ship_design_free(&d);
+  hf_hull_art_free(&set);
+}
+
 // Elemental mods, fitted to one gun.
 //
 // The claim is that a mod is a property of a *gun* and not of the player: two
@@ -6236,6 +6347,7 @@ static int run_selftest(void) {
   test_kinetic_family(&g);
   test_weapon_mods(&g);
   test_bridge_decides(&g);
+  test_yard_hull(&g);
   test_orbits_circle(&g);
   test_system_degradation(&g);
   test_local_armor(&g);
