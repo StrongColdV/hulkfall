@@ -1159,7 +1159,7 @@ static int detonate(hf_ship *s, hf_hit_result *r, int src, float radius, float p
 // that.
 
 // Hit points a second, at full intensity, on something that burns readily.
-#define HF_FIRE_DPS 3.4f
+#define HF_FIRE_DPS 2.6f
 // Seconds between spread attempts. A fire that crossed a deck in a tick would
 // be a hull that dies the moment it is hit anywhere.
 // Neighbour-ignitions a second at full intensity, per burning module. A

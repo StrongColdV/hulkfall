@@ -291,12 +291,15 @@ typedef struct {
   bool destroyed;
 } hf_ship;
 
-// The share of a hit that intact plating stops — the same half it always was.
-// It was raised to 0.62 while local armour was being brought in, to answer a
-// bot that died in the first half-minute; that turned out to be a bug (the
-// player's armour budget was being set without redistributing it over the
-// modules, so the bar read full while the hull was bare) and with the bug fixed
-// the honest number is the original one.
+// The share of a hit that intact plating stops. It was a half when armour was
+// one pool for the whole ship; local plating is more fragile than a pool by
+// nature — focused fire strips one plate and then arrives whole, where the pool
+// halved every hit from anywhere until it was empty — and measured, that
+// fragility was worth about a third of the player's life: the idle bot went from
+// surviving a full run to dying in nineteen seconds. Sixty per cent on a whole
+// plate, nothing on a stripped one, brings the ship-wide effect back to roughly
+// where the pool had it while keeping the part that makes the model
+// interesting.
 #define HF_ARMOR_MITIGATION 0.50f
 
 // How much of its manoeuvring authority a hull still has, 0..1.

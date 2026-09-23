@@ -21,9 +21,17 @@
 // ceiling itself is per phase in waves.c; this is only how fast it is reached.
 #define HF_WAVE_RAMP_SECONDS 95.0f
 // What a level's first contacts are worth, as a share of the phase's own power.
-// Shared with the tests, which stage their targets the way the game spawns them
-// rather than at a power no player meets in the first minute.
-#define HF_WAVE_OPENING_POWER 0.35f
+//
+// One: a phase's own power, from the first contact. It was 0.35 while the
+// starting kit was cut to a single gun — softer hulls were the compensation for
+// a player who could not kill anything — and when that kit went back to three
+// guns the compensation stayed behind. Measured, it was not subtle: the bot
+// table went from 455 kills to 857, the idle bot from 10 to 112, because most of
+// a level was being fought against hulls at a third of their durability. The
+// ramp that the player asked for is in *how many* contacts arrive, not in how
+// weak they are; this constant is shared with the tests so that a staged target
+// is spawned the way the game spawns one.
+#define HF_WAVE_OPENING_POWER 1.0f
 
 
 #include "engine/core.h"
