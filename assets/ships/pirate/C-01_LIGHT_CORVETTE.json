@@ -1,0 +1,24 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "C-01_LIGHT_CORVETTE",
+  "class": "frigate",
+  "faction": "pirate",
+  "length": 80.9,
+  "hp_mul": 1.0,
+  "speed_mul": 1.0,
+  "turn_mul": 1.0,
+  "description": "анатомия угадана игрой — подвинь мостик и выгрузи заново",
+  "sections_from": "guesses",
+  "size": { "w": 110, "h": 241 },
+  "mounts": [
+    { "type": "engine", "x": 70.0, "y": 232.0, "r": 4.0 },
+    { "type": "engine", "x": 50.0, "y": 234.0, "r": 4.0 },
+    { "type": "gun", "x": 29.0, "y": 66.0, "r": 15.0 },
+    { "type": "gun", "x": 66.0, "y": 66.0, "r": 15.0 },
+    { "type": "gun", "x": 84.0, "y": 102.0, "r": 15.0 },
+    { "type": "rcs", "x": 48.0, "y": 29.0, "r": 10.0 },
+    { "type": "rcs", "x": 29.0, "y": 66.0, "r": 10.0 },
+    { "type": "rcs", "x": 29.0, "y": 157.0, "r": 10.0 },
+    { "type": "rcs", "x": 48.0, "y": 193.0, "r": 10.0 }
+  ]
+}

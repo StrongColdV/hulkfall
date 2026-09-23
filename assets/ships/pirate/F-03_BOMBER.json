@@ -1,0 +1,22 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "F-03_BOMBER",
+  "class": "fighter",
+  "faction": "pirate",
+  "length": 54.7,
+  "hp_mul": 1.0,
+  "speed_mul": 1.0,
+  "turn_mul": 1.0,
+  "description": "анатомия угадана игрой — подвинь мостик и выгрузи заново",
+  "sections_from": "guesses",
+  "size": { "w": 135, "h": 163 },
+  "mounts": [
+    { "type": "engine", "x": 59.0, "y": 154.0, "r": 3.0 },
+    { "type": "engine", "x": 81.0, "y": 154.0, "r": 3.0 },
+    { "type": "gun", "x": 28.0, "y": 64.0, "r": 14.0 },
+    { "type": "gun", "x": 99.0, "y": 64.0, "r": 14.0 },
+    { "type": "rcs", "x": 64.0, "y": 28.0, "r": 10.0 },
+    { "type": "rcs", "x": 99.0, "y": 99.0, "r": 10.0 },
+    { "type": "rcs", "x": 64.0, "y": 134.0, "r": 10.0 }
+  ]
+}

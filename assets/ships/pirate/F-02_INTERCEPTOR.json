@@ -1,0 +1,20 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "F-02_INTERCEPTOR",
+  "class": "fighter",
+  "faction": "pirate",
+  "length": 47.0,
+  "hp_mul": 1.0,
+  "speed_mul": 1.0,
+  "turn_mul": 1.0,
+  "description": "анатомия угадана игрой — подвинь мостик и выгрузи заново",
+  "sections_from": "guesses",
+  "size": { "w": 90, "h": 140 },
+  "mounts": [
+    { "type": "gun", "x": 25.0, "y": 55.0, "r": 12.0 },
+    { "type": "gun", "x": 70.0, "y": 55.0, "r": 12.0 },
+    { "type": "rcs", "x": 40.0, "y": 40.0, "r": 8.0 },
+    { "type": "rcs", "x": 25.0, "y": 85.0, "r": 8.0 },
+    { "type": "rcs", "x": 40.0, "y": 115.0, "r": 8.0 }
+  ]
+}

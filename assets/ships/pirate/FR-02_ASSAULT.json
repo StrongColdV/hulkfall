@@ -1,0 +1,25 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "FR-02_ASSAULT",
+  "class": "destroyer",
+  "faction": "pirate",
+  "length": 88.0,
+  "hp_mul": 1.0,
+  "speed_mul": 1.0,
+  "turn_mul": 1.0,
+  "description": "анатомия угадана игрой — подвинь мостик и выгрузи заново",
+  "sections_from": "guesses",
+  "size": { "w": 144, "h": 262 },
+  "mounts": [
+    { "type": "engine", "x": 94.0, "y": 241.0, "r": 4.0 },
+    { "type": "engine", "x": 57.0, "y": 254.0, "r": 4.0 },
+    { "type": "gun", "x": 62.0, "y": 28.0, "r": 14.0 },
+    { "type": "gun", "x": 97.0, "y": 28.0, "r": 14.0 },
+    { "type": "gun", "x": 45.0, "y": 62.0, "r": 14.0 },
+    { "type": "gun", "x": 97.0, "y": 62.0, "r": 14.0 },
+    { "type": "rcs", "x": 114.0, "y": 28.0, "r": 10.0 },
+    { "type": "rcs", "x": 45.0, "y": 62.0, "r": 10.0 },
+    { "type": "rcs", "x": 28.0, "y": 165.0, "r": 10.0 },
+    { "type": "rcs", "x": 62.0, "y": 200.0, "r": 10.0 }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "D-01_LIGHT_DESTROYER",
+  "class": "cruiser",
+  "faction": "pirate",
+  "length": 162.2,
+  "hp_mul": 1.0,
+  "speed_mul": 1.0,
+  "turn_mul": 1.0,
+  "description": "анатомия угадана игрой — подвинь мостик и выгрузи заново",
+  "sections_from": "guesses",
+  "size": { "w": 185, "h": 483 },
+  "mounts": [
+    { "type": "engine", "x": 105.0, "y": 471.0, "r": 4.0 },
+    { "type": "engine", "x": 69.0, "y": 471.0, "r": 4.0 },
+    { "type": "gun", "x": 59.0, "y": 82.0, "r": 18.0 },
+    { "type": "gun", "x": 127.0, "y": 82.0, "r": 18.0 },
+    { "type": "gun", "x": 59.0, "y": 150.0, "r": 18.0 },
+    { "type": "gun", "x": 127.0, "y": 150.0, "r": 18.0 },
+    { "type": "gun", "x": 36.0, "y": 219.0, "r": 18.0 },
+    { "type": "rcs", "x": 82.0, "y": 36.0, "r": 13.0 },
+    { "type": "rcs", "x": 59.0, "y": 105.0, "r": 13.0 },
+    { "type": "rcs", "x": 36.0, "y": 310.0, "r": 13.0 },
+    { "type": "rcs", "x": 59.0, "y": 378.0, "r": 13.0 }
+  ]
+}

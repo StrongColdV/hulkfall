@@ -132,6 +132,51 @@ static const char *yard_class_name(int size_class) {
   return (size_class >= 0 && size_class < 5) ? NAMES[size_class] : "frigate";
 }
 
+// A bridge, which the guesses never place.
+//
+// `assign_anatomy` reads a drawing's shape and finds plating, a spine, engines,
+// magazines, fuel and a reactor — and no bridge, because a silhouette is not a
+// command section. So a drawn hull has always fallen back to the old "any core"
+// rule and could be killed only by its reactor, while the whole point of the
+// bridge work is that losing the command section ends the fight.
+//
+// It goes on the keel, a little forward of the reactor: the arrangement the
+// generator uses, and the one a person expects when they look at a hull.
+static bool yard_place_bridge(hf_ship_design *d) {
+  if (!d || d->core_mod < 0 || d->core_mod >= d->n_mods) return false;
+  const hf_module *core = &d->mods[d->core_mod];
+  // Three passes, because hulls differ in size: on a fighter's nine-row grid
+  // there is no cell six rows ahead of anything. Each pass loosens one
+  // constraint — first the keel three to six cells ahead, then any frame cell
+  // ahead of the reactor, then the nearest frame cell at all — and the first
+  // one that finds anything wins, so a large hull still gets the tidy
+  // arrangement and a small one still gets a bridge.
+  for (int pass = 0; pass < 3; pass++) {
+    int best = -1, best_gy = -1;
+    for (int i = 0; i < d->n_mods; i++) {
+      const hf_module *m = &d->mods[i];
+      if (m->kind != HF_CELL_SPAR && m->kind != HF_CELL_STRUCTURE) continue;
+      const int ahead = core->gy - m->gy;
+      if (pass == 0) {
+        if (m->gx != core->gx || ahead < 3 || ahead > 6) continue;
+      } else if (pass == 1) {
+        if (ahead < 1 || ahead > 6) continue;
+      } else if (ahead < -2 || ahead > 6) {
+        continue;
+      }
+      if (best < 0 || m->gy > best_gy) {
+        best = i;
+        best_gy = m->gy;
+      }
+    }
+    if (best >= 0) {
+      d->mods[best].kind = HF_CELL_BRIDGE;
+      return true;
+    }
+  }
+  return false;
+}
+
 static int yard_write_map(const hf_ship_design *d, const char *path) {
   SDL_Surface *sec = SDL_CreateSurface(d->sprite_w, d->sprite_h, SDL_PIXELFORMAT_RGBA32);
   if (!sec) return 0;
@@ -223,6 +268,12 @@ static int run_yard_seed(const hf_args *a) {
     snprintf(png, sizeof png, "%s/%s.png", out, set.items[i].name);
     snprintf(sec, sizeof sec, "%s/%s.sections.png", out, set.items[i].name);
     snprintf(json, sizeof json, "%s/%s.json", out, set.items[i].name);
+    // Before the map is painted: a drawn hull needs a bridge, and the guesses
+    // do not make one.
+    if (!yard_place_bridge(&d)) {
+      fprintf(stderr, "hulkfall: %s has nowhere to put a bridge; skipped\n", set.items[i].name);
+      continue;
+    }
     if (!hf_png_save_rgba(png, set.items[i].sprite)) continue;
     const int painted = yard_write_map(&d, sec);
     if (painted <= 0) continue;

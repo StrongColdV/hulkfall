@@ -1,0 +1,24 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "C-03_GUNSHIP",
+  "class": "frigate",
+  "faction": "pirate",
+  "length": 84.3,
+  "hp_mul": 1.0,
+  "speed_mul": 1.0,
+  "turn_mul": 1.0,
+  "description": "анатомия угадана игрой — подвинь мостик и выгрузи заново",
+  "sections_from": "guesses",
+  "size": { "w": 149, "h": 251 },
+  "mounts": [
+    { "type": "engine", "x": 77.0, "y": 242.0, "r": 2.0 },
+    { "type": "engine", "x": 52.0, "y": 242.0, "r": 4.0 },
+    { "type": "gun", "x": 50.0, "y": 50.0, "r": 15.0 },
+    { "type": "gun", "x": 30.0, "y": 106.0, "r": 15.0 },
+    { "type": "gun", "x": 126.0, "y": 106.0, "r": 15.0 },
+    { "type": "rcs", "x": 50.0, "y": 30.0, "r": 11.0 },
+    { "type": "rcs", "x": 50.0, "y": 68.0, "r": 11.0 },
+    { "type": "rcs", "x": 50.0, "y": 164.0, "r": 11.0 },
+    { "type": "rcs", "x": 50.0, "y": 202.0, "r": 11.0 }
+  ]
+}

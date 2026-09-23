@@ -1,0 +1,28 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "K-01_BATTLECRUISER",
+  "class": "capital",
+  "faction": "pirate",
+  "length": 174.0,
+  "hp_mul": 1.0,
+  "speed_mul": 1.0,
+  "turn_mul": 1.0,
+  "description": "анатомия угадана игрой — подвинь мостик и выгрузи заново",
+  "sections_from": "guesses",
+  "size": { "w": 321, "h": 518 },
+  "mounts": [
+    { "type": "engine", "x": 94.0, "y": 505.0, "r": 6.0 },
+    { "type": "engine", "x": 146.0, "y": 505.0, "r": 6.0 },
+    { "type": "engine", "x": 197.0, "y": 505.0, "r": 6.0 },
+    { "type": "gun", "x": 45.0, "y": 102.0, "r": 23.0 },
+    { "type": "gun", "x": 216.0, "y": 102.0, "r": 23.0 },
+    { "type": "gun", "x": 73.0, "y": 159.0, "r": 23.0 },
+    { "type": "gun", "x": 245.0, "y": 159.0, "r": 23.0 },
+    { "type": "gun", "x": 45.0, "y": 273.0, "r": 23.0 },
+    { "type": "gun", "x": 273.0, "y": 273.0, "r": 23.0 },
+    { "type": "rcs", "x": 130.0, "y": 45.0, "r": 16.0 },
+    { "type": "rcs", "x": 45.0, "y": 102.0, "r": 16.0 },
+    { "type": "rcs", "x": 73.0, "y": 159.0, "r": 16.0 },
+    { "type": "rcs", "x": 73.0, "y": 330.0, "r": 16.0 }
+  ]
+}
