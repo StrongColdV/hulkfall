@@ -67,3 +67,5 @@ assets/hulls/*_trace.png
 # one. The leading underscore is the convention; this keeps the big ones out of
 # the history as well.
 assets/hulls/_*
+.build-win/
+dist/
