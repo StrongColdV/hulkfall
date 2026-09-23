@@ -4132,6 +4132,96 @@ static void test_bridge_decides(hf_gfx *g) {
   }
 }
 
+// How a drawn hull actually comes apart.
+//
+// The report from the seat: a pirate ship breaks into three quarters and the
+// rest flies on with a pixel contour — a big piece carrying a hole where the
+// shed modules were erased. Counting is the only way to argue with that, so this
+// kills the bridge of two drawn hulls (a frigate and a dreadnought) with the
+// game's own damage path and reports the pieces: how many, how big the largest
+// one is, and what share of the hull it holds.
+static void test_drawn_breakup(hf_gfx *g) {
+  static hf_hull_art_set set;
+  memset(&set, 0, sizeof set);
+  if (hf_hull_art_load(&set, "assets/ships/pirate") <= 0) {
+    check(false, "drawn breakup: the pirate hulls load");
+    return;
+  }
+  const char *names[] = {"C-01_LIGHT_CORVETTE", "K-02_DREADNOUGHT"};
+  for (int n = 0; n < 2; n++) {
+    const int idx = hf_hull_art_find(&set, names[n]);
+    if (idx < 0) {
+      check(false, "drawn breakup: the hull is in the registry");
+      continue;
+    }
+    static hf_ship_design d;
+    memset(&d, 0, sizeof d);
+    if (!hf_hull_art_design(&set.items[idx], g->ren, &d, 11, HF_FACTION_PIRATE)) {
+      check(false, "drawn breakup: the hull builds");
+      continue;
+    }
+    hf_ship s;
+    hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+    s.shield = 0.0f;
+    const int total = d.n_mods;
+    int bridge = -1;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (d.mods[i].kind == HF_CELL_BRIDGE) bridge = i;
+    }
+    if (bridge < 0) {
+      check(false, "drawn breakup: the hull has a bridge to lose");
+      hf_ship_detach(&s);
+      hf_ship_design_free(&d);
+      continue;
+    }
+    const hf_module *bm = &d.mods[bridge];
+    for (int i = 0; i < 300 && s.alive[bridge] && !s.destroyed && s.fuse <= 0.0f; i++) {
+      hf_rng hr;
+      hf_rng_seed(&hr, 3, 0x21);
+      hf_ship_damage(&s, g->ren, s.x + bm->wx, s.y + bm->wy, 400.0f, 0.0f, 1.0f, &hr, HF_PEN_HEAVY);
+    }
+    // The fuse, if it lit, has to run out before the hull comes apart.
+    for (int i = 0; i < (int)(HF_BREAK_FUSE * HF_TICK_HZ) + 40 && !s.destroyed; i++) {
+      hf_rng tr;
+      hf_rng_seed(&tr, 5, 0x22);
+      hf_ship_tick(&s, g->ren, NULL, &tr, HF_TICK_DT);
+    }
+    // What the player is looking at when the smoke clears: the pieces the hull
+    // has actually fallen into, counted over the living modules. "It broke into
+    // three quarters and the rest flew on" is exactly this number being large.
+    int seen[HF_MOD_MAX];
+    for (int i = 0; i < d.n_mods; i++) seen[i] = 0;
+    int largest = 0, pieces = 0;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (!s.alive[i] || seen[i]) continue;
+      pieces++;
+      int stack[HF_MOD_MAX], top = 0, size = 0;
+      stack[top++] = i;
+      seen[i] = 1;
+      while (top > 0) {
+        const int at = stack[--top];
+        size++;
+        for (int k = 0; k < 8; k++) {
+          const uint8_t nb = d.mods[at].nbr[k];
+          if (nb == HF_MOD_NONE || !s.alive[nb] || seen[nb]) continue;
+          seen[nb] = 1;
+          stack[top++] = nb;
+        }
+      }
+      if (size > largest) largest = size;
+    }
+    char msg[200];
+    snprintf(msg, sizeof msg, "%s: %d modules, %d alive in %d piece(s), largest %d (%d%%)", names[n], total, s.n_alive,
+             pieces, largest, total > 0 ? 100 * largest / total : 0);
+    check(s.destroyed, msg);
+    snprintf(msg, sizeof msg, "%s: no piece is left holding most of the hull", names[n]);
+    check(largest * 4 <= total, msg);
+    hf_ship_detach(&s);
+    hf_ship_design_free(&d);
+  }
+  hf_hull_art_free(&set);
+}
+
 // The seed tool hands the game's own guesses back to the editor so a person can
 // correct them, and this is that round trip measured: export a hull's guessed
 // anatomy, load the export the way the game loads a ship the editor made, and
@@ -6838,6 +6928,7 @@ static int run_selftest(void) {
   test_yard_hull(&g);
   test_yard_seed(&g);
   test_yard_player(&g);
+  test_drawn_breakup(&g);
   test_broadside_arc();
   test_trigger(&g);
   test_orbits_circle(&g);
