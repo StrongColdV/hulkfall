@@ -116,6 +116,7 @@
       <button id="autoOutline">обвести бронёй</button>
       <button id="autoFill">залить нутро</button>
     </div>
+    <div class="row"><button id="hullFromMask" class="wide">сделать корпус из разметки</button></div>
     <div class="row"><button id="validate" class="wide">проверить корабль</button></div>
     <div id="check" class="hint"></div>
 
@@ -237,6 +238,7 @@ function undo() {
   if (!prev) return;
   state.redo.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
   maskCtx.putImageData(prev, 0, 0);
+  countPainted();
   draw();
 }
 function redo() {
@@ -244,6 +246,7 @@ function redo() {
   if (!next) return;
   state.undo.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
   maskCtx.putImageData(next, 0, 0);
+  countPainted();
   draw();
 }
 
@@ -346,6 +349,7 @@ function mirrorLeftToRight() {
     }
   }
   maskCtx.putImageData(out, 0, 0);
+  countPainted();
   draw();
 }
 
@@ -576,6 +580,7 @@ document.getElementById("clearMask").onclick = () => {
   if (!confirm("Стереть всю разметку секций?")) return;
   snapshot();
   maskCtx.clearRect(0, 0, maskCv.width, maskCv.height);
+  countPainted();
   draw();
 };
 document.getElementById("zoomIn").onclick = () => setZoom(state.zoom * 1.25);
@@ -972,6 +977,53 @@ document.getElementById("validate").onclick = () => {
   const bad = rowsOut.filter(r => r[0] === "bad").length;
   note(bad ? "проверка: " + bad + " ошибок — смотри список справа" : "проверка пройдена, замечаний нет");
 };
+// A hull out of nothing: the markings become the artwork. Drawn as a steel plate
+// tinted a quarter towards each section's own colour, so the result is not flat
+// grey — an author who has no drawing yet gets a ship that reads, and one who
+// has a drawing still loads it instead.
+function hullFromMask() {
+  if (!maskCv.width || !maskCv.height) { note("сначала нарисуй силуэт"); return; }
+  const d = maskCtx.getImageData(0, 0, maskCv.width, maskCv.height);
+  const c = document.createElement("canvas");
+  c.width = maskCv.width; c.height = maskCv.height;
+  const cc = c.getContext("2d");
+  const out = cc.createImageData(c.width, c.height);
+  for (let i = 0; i < d.data.length; i += 4) {
+    if (d.data[i + 3] < 128) continue;
+    out.data[i] = Math.round(118 * 0.75 + d.data[i] * 0.25);
+    out.data[i + 1] = Math.round(122 * 0.75 + d.data[i + 1] * 0.25);
+    out.data[i + 2] = Math.round(130 * 0.75 + d.data[i + 2] * 0.25);
+    out.data[i + 3] = 255;
+  }
+  cc.putImageData(out, 0, 0);
+  const img = new Image();
+  img.onload = () => {
+    setHull(img);
+    countPainted();
+    note("корпус собран из разметки — теперь можно выгружать корабль");
+    autosave();
+  };
+  img.src = c.toDataURL("image/png");
+}
+document.getElementById("hullFromMask").onclick = hullFromMask;
+
+// The export needs artwork; say so in terms of the button that makes it rather
+// than refusing flatly.
+const oldExport = document.getElementById("export");
+oldExport.onclick = () => {
+  if (!state.hull) { note("нет корпуса: нажми «сделать корпус из разметки» или загрузи свой PNG"); return; }
+  const name = shipName();
+  download(name + ".png", dataURLtoBlob(hullDataURL()));
+  download(name + ".sections.png", dataURLtoBlob(maskDataURL()));
+  const ship = Object.assign({ format: "hulkfall-ship/1" }, stats(), {
+    size: { w: maskCv.width, h: maskCv.height },
+    sections: KINDS.map(k => ({ kind: k[0], rgb: k[1] })),
+    mounts: state.marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r })),
+  });
+  download(name + ".json", new Blob([JSON.stringify(ship, null, 2)], { type: "application/json" }));
+  note("выгружено: " + name + ".png, " + name + ".sections.png, " + name + ".json");
+};
+
 document.getElementById("autoOutline").onclick = autoOutline;
 document.getElementById("autoFill").onclick = autoFill;
 
