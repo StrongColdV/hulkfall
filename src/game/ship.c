@@ -1022,10 +1022,16 @@ static void place_hangars(hf_ship_design *d, int want, float hp_mul) {
 
   for (int deck = 0; deck < want; deck++) {
     const bool port = (deck & 1) == 0;
-    int best_start = -1, best_len = 0, best_side = 0;
+    int best_start = -1, best_len = 0, best_cand = 0;
 
-    for (int side = 0; side < 2; side++) {
-      const bool s_port = (side == 0) ? port : !port;
+    // Four places a deck can go, not two: the two edges of the hull and the row
+    // inboard of each. Only the edges were considered, which is why a capital
+    // whose edge is stepped one column per row — a drawn hull, or a generated
+    // one with a heavy belt — was refused a deck it plainly has room for. The
+    // straightness rule still applies to whichever column is chosen.
+    for (int cand = 0; cand < 4; cand++) {
+      const bool s_port = (cand < 2) ? port : !port;
+      const int inset = (cand & 1);
       int run_start = -1, run_len = 0, prev_i = -1000;
       for (int j = 0; j < d->gh; j++) {
         const float f = (d->gh > 1) ? (float)j / (float)(d->gh - 1) : 0.0f;
@@ -1043,11 +1049,16 @@ static void place_hangars(hf_ship_design *d, int want, float hp_mul) {
           prev_i = -1000;
           continue;
         }
-        const int i = s_port ? first : last;
+        const int i = s_port ? (first + inset) : (last - inset);
+        if (i < first || i > last) {
+          run_len = 0;
+          prev_i = -1000;
+          continue;
+        }
         const uint8_t idx = d->grid[j * d->gw + i];
         const uint8_t kind = (idx == HF_MOD_NONE) ? HF_CELL_EMPTY : d->mods[idx].kind;
         const bool convertible = (kind == HF_CELL_ARMOR || kind == HF_CELL_ARMOR_HEAVY || kind == HF_CELL_STRUCTURE);
-        // The edge has to keep running straight: a deck that jumps a column
+        // The run has to keep running straight: a deck that jumps a column
         // every row is a deck on a hull that has none to spare.
         if (convertible && run_len > 0 && abs(i - prev_i) > 1) run_len = 0;
         if (convertible) {
@@ -1056,7 +1067,7 @@ static void place_hangars(hf_ship_design *d, int want, float hp_mul) {
           if (run_len > best_len) {
             best_len = run_len;
             best_start = run_start;
-            best_side = side;
+            best_cand = cand;
           }
         } else {
           run_len = 0;
@@ -1067,14 +1078,33 @@ static void place_hangars(hf_ship_design *d, int want, float hp_mul) {
 
     // Three rows is a pad; four is a deck. A hull that cannot find three has no
     // business carrying aircraft, so it simply does not get this one.
-    if (best_start < 0 || best_len < 3) continue;
+    //
+    // Which hulls those are is worth being able to ask: nothing on the screen
+    // says whether a carrier failed to get a deck or never wanted one, and a
+    // boss that is supposed to fly fighters and does not looks exactly like
+    // aircraft being broken. HF_DBG_DECKS=1 prints the refusal and the run it
+    // was refused for.
+    if (best_start < 0 || best_len < 3) {
+      static int dbg = -1;
+      if (dbg < 0) {
+        const char *e = SDL_getenv("HF_DBG_DECKS");
+        dbg = (e && e[0] == '1') ? 1 : 0;
+      }
+      if (dbg) {
+        fprintf(stderr, "hulkfall: decks: %s (%s) wanted %d, best straight run %d rows\n",
+                d->name ? d->name : "?", hf_size_name((hf_size_class)d->size), want, best_len);
+      }
+      continue;
+    }
     if (best_len > 4) best_len = 4;
 
-    const bool s_port = (best_side == 0) ? port : !port;
+    const bool s_port = (best_cand < 2) ? port : !port;
+    const int inset = (best_cand & 1);
     for (int j = best_start; j < best_start + best_len; j++) {
       int first = 0, last = 0;
       if (!row_span(d, j, &first, &last)) continue;
-      const int i = s_port ? first : last;
+      const int i = s_port ? (first + inset) : (last - inset);
+      if (i < first || i > last) continue;
       const uint8_t idx = d->grid[j * d->gw + i];
       if (idx == HF_MOD_NONE) continue;
       hf_module *m = &d->mods[idx];
@@ -1083,6 +1113,20 @@ static void place_hangars(hf_ship_design *d, int want, float hp_mul) {
       used[j] = true;
     }
   }
+}
+
+// Decks for a hull whose modules were built somewhere else.
+//
+// The drawn hulls come in through hull_art.c, which cuts a drawing into cells and
+// has no traits table: it never placed a deck, so neither of the two capitals in
+// level one — both of them carriers by class, and the hulls the player actually
+// meets first — could fly a wing, and a player flying a drawn capital could not
+// either. The rule is the same one the generated hulls use, so it lives in one
+// place and this is the door into it.
+void hf_ship_place_decks_for_class(hf_ship_design *d) {
+  if (!d) return;
+  const hf_hull_traits tr = traits_for_size(d->faction, d->size);
+  place_hangars(d, tr.hangars, 1.0f);
 }
 
 static void build_modules(hf_ship_design *d, uint8_t *solid, const hf_hull_traits *tr) {

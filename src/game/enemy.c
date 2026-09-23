@@ -345,6 +345,7 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
           proto.pierce = (int8_t)hf_weapon_pierce(w);
           proto.drift = w->dispersion > 0.0f ? hf_rng_spread(rng, w->dispersion) : 0.0f;
           proto.from_player = 0;
+          proto.weapon = gun_id;
           proto.target = -1;
           proto.color = hf_rgb((uint8_t)w->rgb[0], (uint8_t)w->rgb[1], (uint8_t)w->rgb[2]);
           hf_proj_spawn(shots, &proto);

@@ -512,6 +512,7 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
     proto.homing = def->homing;
     proto.pierce = (int8_t)hf_weapon_pierce(def);
     proto.from_player = 1;
+    proto.weapon = w->id;
     proto.kind = (uint8_t)def->kind;
     proto.style = def->style;
     proto.target = -1;

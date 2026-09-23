@@ -83,6 +83,14 @@ typedef struct {
   // stops being somebody's round — it is tested against its own side — so the
   // flag has to travel with the projectile, not with the pool.
   int8_t bounced;
+  // Which row of the weapon table fired it.
+  //
+  // The round needs this because one weapon behaves differently against one
+  // kind of target: a flak shell bursts near an aircraft instead of having to
+  // touch it. Everything else about a round is already in the fields above —
+  // damage, radius, blast, style — and this is the same idea: a fact about the
+  // shot that the collision layer cannot infer from the shape of it.
+  uint8_t weapon;
   uint8_t kind;
   uint8_t style;  // hf_proj_style
   int16_t target; // enemy index a homing round is chasing, or -1

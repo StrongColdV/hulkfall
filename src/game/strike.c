@@ -512,10 +512,14 @@ void hf_strike_tick(hf_strike_pool *p, const hf_strike_ctx *ctx, float dt) {
 // ── being shot at ────────────────────────────────────────────────────────────
 
 bool hf_strike_hit_by_round(hf_strike_pool *p, const hf_strike_ctx *ctx, bool from_player, float x0, float y0, float x1,
-                            float y1, float radius, float damage) {
+                            float y1, float radius, float damage, float fuse) {
   if (p->live <= 0) return false;
   bool hit = false;
-  const float reach = HF_STRIKE_RADIUS + radius;
+  // The fuse is the flak's whole advantage: a shell that passes within it bursts
+  // and counts, so the gun does not have to put a round through a five-unit
+  // aircraft that is weaving. Everything else fires with fuse 0 and still has to
+  // touch it.
+  const float reach = HF_STRIKE_RADIUS + radius + fuse;
   for (int i = 0; i < HF_STRIKE_MAX; i++) {
     hf_strike *c = &p->items[i];
     // Friendlies are not in the way. A round passing a friendly aircraft is the

@@ -2239,8 +2239,12 @@ static void resolve_collisions(hf_battle *b, SDL_Renderer *ren) {
     // a wall rather than a light show.
     if (b->strikes.live > 0) {
       const hf_strike_ctx sc = strike_ctx(b);
+      // A flak shell bursts near an aircraft; nothing else does. This is the
+      // one place the round's own weapon row changes what it does to what it
+      // meets, and it is why the flak answers a wing and an autocannon does not.
+      const float fuse = is_flak(p->weapon) ? HF_STRIKE_FLAK_FUSE : 0.0f;
       if (hf_strike_hit_by_round(&b->strikes, &sc, p->from_player != 0, p->px, p->py, p->x, p->y, p->radius,
-                                 p->damage)) {
+                                 p->damage, fuse)) {
         if (p->pierce > 0) p->pierce--;
         else consumed = true;
       }

@@ -40,8 +40,26 @@
 // the wing, not how often the ship can fly it off.
 #define HF_STRIKE_LAUNCH_INTERVAL 5.0f
 
-#define HF_STRIKE_HP 7.0f
-#define HF_STRIKE_RADIUS 9.0f
+// Hit points, which is what makes an aircraft a decision rather than a
+// formality: one autocannon round (7) no longer removes it, and a flak burst
+// that connects does. Before this it was seven, exactly one round, and a wing
+// that a single gun deleted without the player having to aim — measured, a
+// craft aimed at with no lead at all died inside 2.5 seconds to either gun.
+#define HF_STRIKE_HP 10.0f
+// Small on purpose, and it is the whole of "hard to hit because of their size":
+// a round is 2.5 to 4 units across, so at five the window is barely wider than
+// the round. Nine was a fighter-sized hull that any sweeping burst caught.
+#define HF_STRIKE_RADIUS 5.0f
+// How near a flak shell has to pass before it bursts.
+//
+// This is what makes flak the answer to aircraft rather than merely another gun.
+// Measured with a tracking aim and no lead, a flak burst landed 4.6 damage a
+// second on a weaving craft and an autocannon 7.0: the cone threw most of its
+// pellets wide at the range an aircraft is fought at. A proximity fuse changes
+// the question from "did the shell touch a five-unit target" to "did it get
+// close", which is what a flak shell is for — and it applies to aircraft only:
+// a hull still has to be hit by the round itself.
+#define HF_STRIKE_FLAK_FUSE 26.0f
 // Faster than the player's 260 and faster than any hull in the game, which is
 // what an aircraft is for: a wing that cannot catch a running ship is a wing
 // that only ever fights what chooses to stay. Measured at 330 the craft could
@@ -160,8 +178,11 @@ void hf_strike_tick(hf_strike_pool *p, const hf_strike_ctx *ctx, float dt);
 // A round passing through the airspace. `x0,y0 -> x1,y1` is the segment it
 // covered this tick, so a fast round cannot step over a nine-unit aircraft.
 // Returns true when it hit something, which is the caller's cue to consume it.
+//
+// `fuse` is how near the round has to pass before it counts — zero for
+// everything but flak, which bursts. See HF_STRIKE_FLAK_FUSE.
 bool hf_strike_hit_by_round(hf_strike_pool *p, const hf_strike_ctx *ctx, bool from_player, float x0, float y0, float x1,
-                            float y1, float radius, float damage);
+                            float y1, float radius, float damage, float fuse);
 
 // A blast, for everything that bursts. `from_player` is the side that caused it;
 // craft on that side are not touched.

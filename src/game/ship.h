@@ -361,6 +361,12 @@ bool hf_ship_generate(hf_ship_design *d, SDL_Renderer *ren, hf_rng *rng, hf_fact
 // the renderer treats as "light this hull the old way".
 bool hf_ship_bake_normal(hf_ship_design *d, SDL_Renderer *ren);
 
+// Places flight decks on a hull whose modules were built somewhere else — the
+// drawn hulls, which are cut out of artwork by hull_art.c and never see the
+// traits table. Three rows of straight edge amidships become one deck, the same
+// rule the generated hulls use; a hull with no room gets none.
+void hf_ship_place_decks_for_class(hf_ship_design *d);
+
 void hf_ship_design_free(hf_ship_design *d);
 
 // Marks every module that still has a path to a core module through intact

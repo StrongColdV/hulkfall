@@ -448,6 +448,7 @@ int main(int argc, char **argv) {
   // flash lives a fraction of a second, so the odds of the final tick happening
   // to be one are exactly the odds of a screenshot test passing by luck.
   int flash_ticks = 0, flash_max = 0, flash_bad = 0;
+  int strikes_peak = 0;
   int layout_bad = 0;
   int input_bad = 0;
   int determinism_bad = 0;
@@ -551,6 +552,13 @@ int main(int argc, char **argv) {
       }
     }
 
+    // ── the aircraft ──
+    //
+    // Craft are not in the snapshot, so the peak has to be sampled here rather
+    // than read off the end of the run: a wing that was up and shot down leaves
+    // nothing behind but the counter.
+    if (br.battle.strikes.live_enemy > strikes_peak) strikes_peak = br.battle.strikes.live_enemy;
+
     // ── the flash section ──
     const int n_flash = (int)f32[HF_SH_N_FLASH];
     if (n_flash > 0) flash_ticks++;
@@ -632,6 +640,16 @@ int main(int argc, char **argv) {
   printf("  loot          %llu dropped, %llu collected, %d on the field; xp %.1f/%.1f level %d, %d owed\n",
          (unsigned long long)br.battle.loot.dropped, (unsigned long long)br.battle.loot.collected, br.battle.loot.live,
          (double)br.battle.xp, (double)br.battle.xp_next, br.battle.level, br.battle.pending_levels);
+  // ── the aircraft ──
+  //
+  // A carrier's wing is the one threat with no hull on the field to explain it:
+  // craft are not in the snapshot, so a run where they never launch and a run
+  // where they launch and are shot down look identical from the outside. The
+  // numbers below are the only way to tell, and they are also the measurement
+  // for "the carriers raise fighters, they are hard to hit, flak is the answer".
+  printf("  aircraft      %llu launched, %llu lost, %d enemy in the air now (peak %d), %llu intercepted\n",
+         (unsigned long long)br.battle.strikes.launched, (unsigned long long)br.battle.strikes.lost,
+         br.battle.strikes.live_enemy, strikes_peak, (unsigned long long)br.battle.strikes.intercepted);
   // ── where the engine flames go ──
   //
   // The plumes are drawn from the hull's own artwork, not from its design

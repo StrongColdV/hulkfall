@@ -705,6 +705,16 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
 
   assign_anatomy(out, a);
 
+  // Flight decks, from the same rule the generated hulls use.
+  //
+  // A drawing says where the plating is, not where the hangar is, so this is
+  // taken out of the plating by the ship builder: three rows of straight edge
+  // amidships. Without it the drawn hulls had no decks at all, which meant the
+  // two capitals in level one — a carrier by class, and the first capital the
+  // player meets — could not launch a wing, and a player flying one could not
+  // either.
+  hf_ship_place_decks_for_class(out);
+
   out->sprite = hf_sprite_from_surface(ren, a->sprite);
   if (!out->sprite) return false;
   out->sprite_w = a->sprite->w;

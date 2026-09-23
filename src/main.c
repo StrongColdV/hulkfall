@@ -313,6 +313,48 @@ static void test_level_rosters(hf_gfx *g) {
   }
 }
 
+// Who can raise aircraft.
+//
+// The strike layer is only reachable through a hull that carries a flight deck,
+// and aircraft are not in the snapshot: a level whose roster has no deck is a
+// level where nothing launches, and nothing launching looks exactly like
+// launching being broken. Measured on seed 7 before this check existed, the
+// first three hundred seconds of level one launched nothing at all, and the
+// first wing in the game came off a level-two cruiser.
+static void test_level_carriers(hf_gfx *g) {
+  for (int li = 0; li < HF_LEVELS_N; li++) {
+    const hf_level_def *lvl = &HF_LEVELS[li];
+    hf_battle b;
+    if (!hf_battle_init(&b, g->ren, 7, "idle", NULL)) {
+      check(false, "carriers: a battle starts for the roster check");
+      return;
+    }
+    int allowed = 0, carriers = 0;
+    char who[200];
+    who[0] = '\0';
+    for (int k = 0; k < b.n_designs; k++) {
+      const hf_ship_design *d = &b.designs[k];
+      if (!hf_battle_design_allowed(lvl, d)) continue;
+      allowed++;
+      bool has_deck = false;
+      for (int m = 0; m < d->n_mods; m++) {
+        if (d->mods[m].kind == HF_CELL_HANGAR) has_deck = true;
+      }
+      if (!has_deck) continue;
+      carriers++;
+      if (strlen(who) < sizeof who - 48) {
+        snprintf(who + strlen(who), sizeof who - strlen(who), "%s%s %s", carriers > 1 ? ", " : " ",
+                 d->name ? d->name : "?", hf_size_name((hf_size_class)d->size));
+      }
+    }
+    char name[128];
+    snprintf(name, sizeof name, "carriers: level %d can field one", li + 1);
+    check(carriers > 0, name);
+    printf("      (level %d: %d of %d allowed designs carry a deck:%s)\n", li + 1, carriers, allowed, who);
+    hf_battle_free(&b, g->ren);
+  }
+}
+
 static void test_enemy_roles(void) {
   static const char *names[HF_AI_COUNT] = {"seek", "kite", "orbit", "brawl"};
   int seen[HF_AI_COUNT];
@@ -2006,7 +2048,59 @@ static void test_flak_aa(hf_gfx *g) {
   }
 }
 
-// Selftest cases for the wave plan and the threat tiers.
+// How hard an aircraft is to hit, by weapon.
+//
+// The brief: "they can be shot down with ordinary guns, but it is hard because
+// of their size — that is what flak is for". So the measurement is damage per
+// second landed on one aircraft, with a person's first-pass aim: the crosshair
+// is put on the craft every tick and never ahead of it, which is what a player
+// does before they have learned to lead.
+//
+// Seconds-to-kill was the first version of this and it cannot answer the
+// question: a craft flies at the player, so it dies inside the approach, and
+// when it does not, one gun's cooldown makes the answer a fact about the
+// cooldown rather than about hitting. The instrument is instead a craft that
+// cannot die — its hit points are raised out of reach for the length of the
+// measurement — so what is counted is how much of what was fired at it landed.
+static float craft_dps(hf_gfx *g, uint8_t gun) {
+  hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 9, "idle", NULL)) return -1.0f;
+  b.bot = NULL; // a person is aiming; the idle pilot would clear the aim
+  b.n_weapons = 1;
+  hf_weapon_init(&b.weapons[0], (hf_weapon_id)gun);
+  b.interactive = true;
+
+  const float px = b.player.x, py = b.player.y;
+  const int craft = hf_strike_spawn(&b.strikes, false, px - 260.0f, py - 190.0f, 0.0f);
+  if (craft < 0) {
+    hf_battle_free(&b, g->ren);
+    return -1.0f;
+  }
+  const float soak = 100000.0f;
+  b.strikes.items[craft].hp = soak;
+
+  const int ticks = 60 * 6;
+  for (int i = 0; i < ticks; i++) {
+    const hf_strike *c = &b.strikes.items[craft];
+    if (!c->alive) break;
+    b.aim_valid = true;
+    b.aim_x = c->x;
+    b.aim_y = c->y;
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  }
+  const float left = b.strikes.items[craft].alive ? b.strikes.items[craft].hp : 0.0f;
+  hf_battle_free(&b, g->ren);
+  return (soak - left) / ((float)ticks * HF_TICK_DT);
+}
+
+static void test_craft_durability(hf_gfx *g) {
+  const float flak = craft_dps(g, (uint8_t)HF_WPN_FLAK);
+  const float cannon = craft_dps(g, (uint8_t)HF_WPN_AUTOCANNON);
+  printf("      (damage landed on one weaving aircraft, aiming without lead: flak %.1f/s, autocannon %.1f/s)\n",
+         (double)flak, (double)cannon);
+  check(cannon > 0.0f, "craft: an ordinary gun does hit one");
+  check(flak > cannon, "craft: and the flak lands more of what it fires");
+}
 
 // The table is content, and content has typos. A phase out of order, or a boss
 // index past the end of the roster, would not crash — it would quietly produce
@@ -4447,6 +4541,7 @@ static int run_selftest(void) {
   test_args();
   test_enemy_roles();
   test_level_rosters(&g);
+  test_level_carriers(&g);
   test_rng();
   test_world_determinism();
   test_destruction(&g);
@@ -4468,6 +4563,7 @@ static int run_selftest(void) {
   test_kill_and_wreckage(&g);
   test_battle_determinism(&g);
   test_flak_aa(&g);
+  test_craft_durability(&g);
   test_wave_plan();
   test_boss(&g);
   test_elites(&g);
