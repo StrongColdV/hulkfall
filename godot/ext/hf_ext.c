@@ -188,6 +188,7 @@ typedef enum {
   HF_M_META_SELECT_SHIP,
   HF_M_META_SELECTED_SHIP,
   HF_M_META_CAPS,
+  HF_M_BANK_RUN,
 } hf_method_id;
 
 typedef struct {
@@ -272,6 +273,7 @@ static const hf_method_def METHODS[] = {
     {"meta_select_ship", HF_M_META_SELECT_SHIP, HF_V_VOID, 1, {HF_V_INT}, {"index"}},
     {"meta_selected_ship", HF_M_META_SELECTED_SHIP, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
     {"meta_caps", HF_M_META_CAPS, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
+    {"bank_run", HF_M_BANK_RUN, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
 };
 #define HF_METHOD_COUNT ((int)(sizeof METHODS / sizeof METHODS[0]))
 
@@ -689,6 +691,11 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
       r->i = out ? 3 : 0;
       return;
     }
+
+    case HF_M_BANK_RUN:
+      r->kind = HF_V_INT;
+      r->i = s->started ? hf_bridge_bank_run(&s->br) : 0;
+      return;
 
     case HF_M_INTERACTIVE:
       r->kind = HF_V_BOOL;

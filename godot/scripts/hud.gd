@@ -222,9 +222,16 @@ func _draw_summary(f: PackedFloat32Array, st: int, vw: float, vh: float) -> void
 	var title := "RUN COMPLETE" if won else "HULL LOST"
 	_text(Vector2(r.position.x + 30, r.position.y + 62), title, AMBER if won else RED, 40)
 
+	# Salvage is what the run earned, not what it killed. The line read
+	# HF_SS_KILLS until now, so a run worth 979 scrap and a run worth the floor
+	# of 25 both printed a number and neither printed the bank.
+	var salvage := "—"
+	if battle != null and int(battle.banked_scrap) >= 0:
+		salvage = "%d" % int(battle.banked_scrap)
 	var lines := [
 		"survived      %02d:%02d" % [int(f[st + 10]) / 60, int(f[st + 10]) % 60],
-		"salvage       %d" % int(f[st + 6]),
+		"kills         %d" % int(f[st + 6]),
+		"salvage       %s" % salvage,
 		"modules lost  %d" % int(f[st + 7]),
 		"pieces cut    %d" % int(f[st + 8]),
 		"bosses        %d" % int(f[st + 9]),

@@ -1,0 +1,15 @@
+[gd_scene load_steps=2 format=3]
+
+; The seam test, runnable. smoke.gd is a Node script, so it needs a scene to be
+; in before it can be run at all — without one the file was parsed by verify.sh
+; and never executed, which is how a check that proves the native library loads
+; managed to prove nothing. Run it headless:
+;
+;   XDG_DATA_HOME=.godothome/data ./godot --headless --path . scenes/Smoke.tscn
+;
+; HF_SMOKE_BANK=1 adds the bank check, which plays a run to its end.
+
+[ext_resource type="Script" path="res://scripts/smoke.gd" id="1_smoke"]
+
+[node name="Smoke" type="Node"]
+script = ExtResource("1_smoke")

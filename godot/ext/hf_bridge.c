@@ -1203,6 +1203,22 @@ void hf_bridge_meta_save(hf_bridge *br) {
   hf_meta_save(meta_of(br));
 }
 
+int hf_bridge_bank_run(hf_bridge *br) {
+  if (!br->running) return 0;
+  hf_meta *m = meta_of(br);
+  const uint64_t earned = hf_battle_bank_run(&br->battle, m);
+  if (earned == 0) return 0;
+
+  // The record is written here rather than through persist_meta: the bridge
+  // keeps that flag off so a headless run cannot touch a player's file, and a
+  // run the *player* finished is the one case that must write.
+  if (!hf_meta_save(m)) {
+    fprintf(stderr, "hulkfall: banked %llu salvage but the record would not write\n",
+            (unsigned long long)earned);
+  }
+  return (int)earned;
+}
+
 int hf_bridge_meta_selected_ship(hf_bridge *br) {
   return br->running ? (int)meta_of(br)->selected_ship : 0;
 }

@@ -339,6 +339,14 @@ var accumulator := 0.0
 var running := false
 var manual := false
 
+# What the run that just ended earned, or -1 before it has been banked.
+#
+# The run loop was dead in this front end: nothing called the bank, so a
+# finished run paid nothing, the hangar could not afford its first track and no
+# progress file was ever written. The summary screen then showed the run's kill
+# count under the word "salvage", which is why it looked paid for.
+var banked_scrap := -1
+
 # Screenshot mode. When set, the simulation is advanced once to the requested
 # moment and then held, so the frame that gets saved is exactly that moment.
 var shot_path := ""
@@ -586,6 +594,7 @@ func _ready() -> void:
 	_fit_i.resize(128)
 
 	manual = false
+	banked_scrap = -1
 	if not sim.start(seed_value, bot, 1600):
 		push_error("hulkfall: simulation failed to start: %s" % sim.last_error())
 		return
@@ -1152,6 +1161,17 @@ func _process(delta: float) -> void:
 	check_snapshot_layout(sim.snapshot(floats, ints, int(caps[0]), int(caps[1])))
 	frame += 1
 
+	# The run's record and its salvage, banked the moment the outcome appears.
+	#
+	# Only for a run the player was playing: a screenshot run shares this code
+	# and must not write progress.dat, because the meta it writes is an input to
+	# the next run — a render would stop being reproducible the second time it
+	# was taken. The bank is idempotent, and asking once keeps the write out of
+	# the frame loop; the summary screen is redrawn for as long as it is read.
+	if banked_scrap < 0 and shot_path == "" and outcome_reached():
+		banked_scrap = sim.bank_run()
+		print("hulkfall: run banked, %d salvage earned" % banked_scrap)
+
 	var n_ships := int(floats[H_N_SHIPS])
 	var n_shots := int(floats[H_N_SHOTS])
 	var n_fx := int(floats[H_N_FX])
@@ -1316,6 +1336,7 @@ func restart_run() -> void:
 	# the player did reached it — and it looked exactly like the handover never
 	# happening, which is why I spent two fixes on the wrong end of it.
 	manual = false
+	banked_scrap = -1
 	if not sim.start_meta(seed_value + run_index, bot, 1600):
 		push_error("hulkfall: run failed to start: %s" % sim.last_error())
 		return

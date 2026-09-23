@@ -8,6 +8,14 @@
 extends Node
 
 func _ready() -> void:
+	# The record path is overridden before the first run starts, because the
+	# bridge loads the record when it is created. A test that reads or writes a
+	# player's real progress.dat is a test that can corrupt it.
+	var bank_path := "user://bank-check.dat"
+	var bank_abs := ProjectSettings.globalize_path(bank_path)
+	OS.set_environment("HF_META_PATH", bank_abs)
+	DirAccess.remove_absolute(bank_abs)
+
 	var sim := HulkfallSim.new()
 
 	var caps := PackedInt32Array()
@@ -60,6 +68,35 @@ func _ready() -> void:
 				break
 	if found == 0:
 		print("  NO SPRITES — the table is empty")
+
+	# ── the bank ─────────────────────────────────────────────────────────────
+	#
+	# A run played to its end has to be recorded, exactly once. The plan's check
+	# for it is "play a run to its end in Godot and see the record change by
+	# exactly the award"; this is that check, automated and off the real file.
+	#
+	# The first call proves the binding answers and that a run which has not
+	# ended has nothing to bank. The whole run behind it is twenty-two minutes of
+	# simulated time, so it is behind a switch: verify.sh runs this file for its
+	# twenty-second run and should not wait for a full one.
+	print("bank with no outcome -> ", sim.bank_run())
+
+	if OS.get_environment("HF_SMOKE_BANK") == "1":
+		sim.stop()
+		if not sim.start(11, "duel", 1600):
+			print("bank run failed to start: ", sim.last_error())
+			get_tree().quit(1)
+			return
+		var guard := 0
+		while sim.outcome() == 0 and guard < 60 * 1500:
+			sim.step(tick)
+			guard += 1
+		var earned := sim.bank_run()
+		var again := sim.bank_run()
+		var written := FileAccess.get_file_as_bytes(bank_path)
+		print("bank: outcome=%d at %d ticks, earned=%d, asked twice paid %d, record %d bytes"
+				% [sim.outcome(), guard, earned, again, written.size()])
+		DirAccess.remove_absolute(bank_abs)
 
 	sim.stop()
 	print("smoke ok")

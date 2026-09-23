@@ -499,6 +499,20 @@ int hf_bridge_meta_buy_ship(hf_bridge *br, int index);
 void hf_bridge_meta_select_ship(hf_bridge *br, int index);
 void hf_bridge_meta_save(hf_bridge *br);
 
+// Banks the run that just ended and writes the record back.
+//
+// Nothing in the Godot front end called hf_battle_bank_run, so every run played
+// through it paid nothing: `runs`, `wins`, `scrap`, `best_kills` and
+// `best_time_s` never moved, the hangar could never afford its first track, and
+// no progress file was ever written. The summary screen showed the run's kill
+// count where the salvage line should have been, which is what made it look as
+// though the run had been paid for.
+//
+// Returns the salvage this run earned, or 0 when there is nothing to bank or it
+// has been banked already: hf_battle_bank_run is idempotent, so asking on every
+// frame of the summary screen pays exactly once.
+int hf_bridge_bank_run(hf_bridge *br);
+
 // The hull a run should start with, so the hangar's choice reaches the battle.
 int hf_bridge_meta_selected_ship(hf_bridge *br);
 
