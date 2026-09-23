@@ -774,6 +774,52 @@ static bool rebuild_artwork(hf_ship *s, SDL_Renderer *ren) {
   }
   PROF_MARK(2);
 
+  // What the hull has actually lost, as opposed to what has been shot.
+  //
+  // This is the whole of "pieces should break off along the contour, and not
+  // out of the interior". A module that dies inside a hull that is otherwise
+  // whole leaves a burnt crater on the deck and *keeps its plating*: the plate
+  // is buckled and blackened, and it is still there. What opens the hull is a
+  // breach that reaches the outside, and the opening then walks inward one
+  // module at a time as the modules in front of it die — so a ship is eaten
+  // from its edge, the way a ship is.
+  //
+  // The rule is a flood from vacuum, at module granularity, over the grid the
+  // damage model already uses: a module is open if it touches a cell that is
+  // not part of the hull, or if it touches another open module that is dead.
+  // Living modules are walls, which is what makes this erosion rather than
+  // decay.
+  uint8_t open[HF_MOD_MAX];
+  {
+    memset(open, 0, sizeof open);
+    int queue[HF_MOD_MAX];
+    int head = 0, tail = 0;
+    for (int i = 0; i < d->n_mods; i++) {
+      const hf_module *m = &d->mods[i];
+      bool edge = false;
+      // The neighbour table already holds "outside the hull" as HF_MOD_NONE and
+      // the generator fills it for every cell, so this is the same test the
+      // wreckage cutter uses to decide what is on the surface.
+      for (int k = 0; k < 8 && !edge; k++) {
+        if (m->nbr[k] == HF_MOD_NONE) edge = true;
+      }
+      if (edge && !s->alive[i]) {
+        open[i] = 1;
+        queue[tail++] = i;
+      }
+    }
+    while (head < tail) {
+      const int cur = queue[head++];
+      const hf_module *m = &d->mods[cur];
+      for (int k = 0; k < 8; k++) {
+        const int nb = m->nbr[k];
+        if (nb == HF_MOD_NONE || open[nb] || s->alive[nb]) continue;
+        open[nb] = 1;
+        if (tail < HF_MOD_MAX) queue[tail++] = nb;
+      }
+    }
+  }
+
   // Pass two: every bite and every bore, written straight through.
   // BLENDMODE_NONE makes this an erase rather than a dark smear, and setting
   // it once for all of them is what keeps a rebuild cheap.
@@ -783,8 +829,9 @@ static bool rebuild_artwork(hf_ship *s, SDL_Renderer *ren) {
   // is space where the hull was.
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
   for (int i = 0; i < d->n_mods; i++) {
-    if (s->alive[i]) continue;
-    // Erase only where there is a way out. See bore_geometry.
+    if (s->alive[i] || !open[i]) continue;
+    // Erase only where there is a way out — and "a way out" now means a path to
+    // vacuum, not merely a dead neighbour. See the flood above.
     if (!bore_geometry(s, i, bore, charred, SEG)) continue;
     hf_fan(ren, bore, NULL, SEG, hf_rgba(0, 0, 0, 0));
   }
