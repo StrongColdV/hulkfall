@@ -1255,6 +1255,19 @@ static void ignite_module(hf_ship *s, int idx, float strength) {
   s->dirty = true;
 }
 
+float hf_ship_system_health(const hf_ship *s, uint8_t kind) {
+  if (!s || !s->design) return 0.0f;
+  float sum = 0.0f;
+  int n = 0;
+  for (int i = 0; i < s->design->n_mods; i++) {
+    if (!s->alive[i] || s->design->mods[i].kind != kind) continue;
+    const int hp_max = s->design->mods[i].hp_max > 0 ? s->design->mods[i].hp_max : 1;
+    sum += (float)s->hp[i] / (float)hp_max;
+    n++;
+  }
+  return n > 0 ? sum / (float)n : 0.0f;
+}
+
 float hf_ship_fire_fraction(const hf_ship *s) {
   if (!s || !s->design || s->design->n_mods <= 0) return 0.0f;
   int hottest = 0;

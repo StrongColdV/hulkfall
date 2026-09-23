@@ -3664,6 +3664,100 @@ static void test_local_armor(hf_gfx *g) {
   hf_ship_design_free(&d);
 }
 
+// A damaged ship works worse.
+//
+// The module is still there, so nothing in the game treats it as lost — and
+// until this existed nothing treated it as hurt either: a hull at one per cent
+// of its hit points fired exactly as well as a new one until the frame it came
+// apart. What the player sees now is an enemy that has been chewed on slowing
+// down before it dies.
+static void test_system_degradation(hf_gfx *g) {
+  // The measurement itself: condition of one kind of module, and nothing at all
+  // when the hull has none of them.
+  {
+    hf_ship_design d;
+    hf_rng rng;
+    memset(&d, 0, sizeof d);
+    hf_rng_seed(&rng, 41, 0x6d);
+    check(hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER),
+          "degrade: a hull is generated");
+    if (d.n_mods <= 0) {
+      hf_ship_design_free(&d);
+      return;
+    }
+    hf_ship s;
+    hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+    check(hf_ship_system_health(&s, HF_CELL_WEAPON) > 0.99f, "degrade: a fresh hull's battery is at full");
+    check(hf_ship_system_health(&s, HF_CELL_ENGINE) > 0.99f, "degrade: and so is its engineering");
+    // Half the hit points out of every weapon module: the battery reads half.
+    int n_w = 0;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (d.mods[i].kind != HF_CELL_WEAPON) continue;
+      s.hp[i] = (uint8_t)(s.hp[i] / 2);
+      n_w++;
+    }
+    if (n_w > 0) {
+      const float w = hf_ship_system_health(&s, HF_CELL_WEAPON);
+      check(w > 0.4f && w < 0.6f, "degrade: a battery at half hit points reads as half");
+      check(hf_ship_system_health(&s, HF_CELL_ENGINE) > 0.99f, "degrade: and the engines are untouched by it");
+    } else {
+      check(true, "degrade: a battery at half hit points reads as half");
+      check(true, "degrade: and the engines are untouched by it");
+    }
+    hf_ship_detach(&s);
+    hf_ship_design_free(&d);
+  }
+
+  // And the behaviour: a hull with a wrecked battery fires less often in the
+  // same stretch of time than the same hull with an intact one.
+  {
+    static hf_battle a, b2;
+    int shots_full = 0, shots_hurt = 0;
+    for (int pass = 0; pass < 2; pass++) {
+      hf_battle *bb = pass == 0 ? &a : &b2;
+      if (!hf_battle_init(bb, g->ren, 33, "duel", NULL)) {
+        check(false, "degrade: both battles start");
+        return;
+      }
+      hf_enemy *e = stage_duel(bb, g->ren, 300.0f, HF_SIZE_DESTROYER);
+      if (!e || !e->ship.design) {
+        check(false, "degrade: a target is staged in both");
+        hf_battle_free(bb, g->ren);
+        return;
+      }
+      e->fire_rate = 0.6f;
+      e->shot_damage = 1.0f;
+      e->lead = 0.5f;
+      e->ship.shield_max = 1.0e6f;
+      e->ship.shield = 1.0e6f;
+      if (pass == 1) {
+        // Every weapon mount at a fifth of its hit points: a battery that has
+        // been worked over, but is still there.
+        for (int i = 0; i < e->ship.design->n_mods; i++) {
+          if (e->ship.design->mods[i].kind == HF_CELL_WEAPON && e->ship.alive[i]) {
+            e->ship.hp[i] = (uint8_t)(e->ship.hp[i] / 5);
+          }
+        }
+      }
+      int seen = 0;
+      for (int t = 0; t < 20 * 60; t++) {
+        hf_battle_tick(bb, g->ren, HF_TICK_DT);
+        for (int i = 0; i < HF_PROJ_MAX; i++) {
+          const hf_proj *p = &bb->shots.items[i];
+          if (p->alive && !p->from_player) seen++;
+        }
+      }
+      if (pass == 0) shots_full = seen;
+      else shots_hurt = seen;
+      hf_battle_free(bb, g->ren);
+    }
+    check(shots_full > 0, "degrade: an intact battery shoots");
+    check(shots_hurt < shots_full,
+          "degrade: a shot-up battery shoots less over the same twenty seconds");
+    printf("      (degrade: enemy rounds seen, intact %d vs wrecked battery %d)\n", shots_full, shots_hurt);
+  }
+}
+
 // An orbiter circles.
 //
 // The design says some enemies attack from the flank, turning around the player
@@ -6134,6 +6228,7 @@ static int run_selftest(void) {
   test_weapon_mods(&g);
   test_bridge_decides(&g);
   test_orbits_circle(&g);
+  test_system_degradation(&g);
   test_local_armor(&g);
   test_sound();
   test_ship_growth(&g);

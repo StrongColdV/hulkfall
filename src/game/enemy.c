@@ -312,6 +312,13 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
       // hull that spends a second turning does not walk through its set without
       // firing any of it.
       const uint8_t gun_id = e->n_guns > 0 ? e->guns[e->gun % e->n_guns] : (uint8_t)HF_WPN_AUTOCANNON;
+      // A battery that has been shot up fires worse, and this is the half of
+      // "damaged modules work worse" that the player can see from outside: the
+      // enemy that has been chewed on visibly slows down before it dies. The
+      // floor is well above zero — a wrecked mount that stops firing entirely
+      // reads as a dead module, and a dead module is already a thing this game
+      // knows how to draw.
+      const float battery = 0.45f + 0.55f * hf_ship_system_health(&e->ship, HF_CELL_WEAPON);
       const hf_weapon_def *w = &HF_WEAPONS[gun_id < HF_WPN_COUNT ? gun_id : HF_WPN_AUTOCANNON];
       // The weapon keeps its own character — a railgun is still the fastest
       // thing on the field — but every enemy round is slower than the player's
@@ -370,10 +377,10 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
           }
         }
         if (!has_mount) {
-          e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
+          e->fire_cd = (e->fire_rate / battery) * hf_rng_range(rng, 0.85f, 1.2f);
           return;
         }
-        e->fire_cd = e->fire_rate * hf_rng_range(rng, 0.85f, 1.2f);
+        e->fire_cd = (e->fire_rate / battery) * hf_rng_range(rng, 0.85f, 1.2f);
         e->muzzle = 1.0f;
 
         // One volley, with the table's own pattern. Damage is divided between

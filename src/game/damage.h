@@ -332,6 +332,16 @@ void hf_ship_distribute_armor(hf_ship *s);
 // How much of the hull is on fire, 0..1. For the HUD and for the tests.
 float hf_ship_fire_fraction(const hf_ship *s);
 
+// How well one of a hull's systems is doing, 0..1: the mean condition of the
+// modules of that kind that are still there, or 0 when the hull has none.
+//
+// This is what "a damaged ship works worse" is made of. A wrecked gun mount, a
+// reactor that has been shot up, a flight deck full of holes: the module is
+// still there, so nothing in the game treats it as lost, and until this existed
+// nothing treated it as *hurt* either — a hull at one per cent of its hit points
+// fired exactly as well as a new one right up to the moment it came apart.
+float hf_ship_system_health(const hf_ship *s, uint8_t kind);
+
 // ── what an elemental round does where it lands ──────────────────────────────
 //
 // The collision layer knows a round and a hull, not a gun: these take world
