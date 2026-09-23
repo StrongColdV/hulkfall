@@ -58,6 +58,11 @@ typedef struct {
   hf_weapon_id start[3];
   int n_start;
   uint32_t unlock_cost; // 0 for the hull the player begins with
+  // The drawn hull this ship flies, by the name in the art registry, or NULL to
+  // have one generated. A drawing is what the editor makes and what the game has
+  // been able to load since the section map landed; the player flying one is the
+  // last step of that.
+  const char *hull;
 } hf_player_ship;
 
 extern const hf_player_ship HF_PLAYER_SHIPS[];

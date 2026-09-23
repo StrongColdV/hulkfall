@@ -312,8 +312,45 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   // different.
   {
     const hf_player_ship *ps = &HF_PLAYER_SHIPS[b->ship_index];
-    if (!hf_ship_generate(&b->player_design, ren, &b->rng, ps->faction, ps->size)) return false;
+    // The hull the player flies: a drawing from the art registry when the ship
+    // names one, a generated hull otherwise. The registry is loaded above, before
+    // this — a player hull that is not in it yet is a silently generated hull
+    // with the wrong name on it.
+    const int drawn = ps->hull ? hf_hull_art_find(&b->art, ps->hull) : -1;
+    if (drawn >= 0) {
+      if (!hf_hull_art_design(&b->art.items[drawn], ren, &b->player_design, b->seed, ps->faction)) return false;
+    } else if (!hf_ship_generate(&b->player_design, ren, &b->rng, ps->faction, ps->size)) {
+      return false;
+    }
   }
+  // Drawn hulls, if there are any. Not an error when there are not: the
+  // generated roster is still complete and still what every faction but one
+  // uses, which is what "keep them in the tree but do not use them" means.
+  //
+  // Looked for beside the executable first, the same way the sounds are.
+  {
+    hf_hull_art_set *set = &b->art;
+    memset(set, 0, sizeof *set);
+    // The binary lives at the top of the build tree and Godot runs from the
+    // project root, so both are relative to the working directory. Tried in
+    // order and the first that yields anything wins; an empty registry is the
+    // normal case and not a failure — except in the fourth case here, which is
+    // the bridge check run from `godot/ext` by the extension's own Makefile.
+    // Without it that check started every battle with no drawn hulls in it and
+    // reported "failed to start", which it did for long enough that the check
+    // was not being run at all.
+    static const char *DIRS[] = {"assets/ships/pirate", "../assets/ships/pirate", "godot/../assets/ships/pirate",
+                                 "../../assets/ships/pirate"};
+    for (int i = 0; i < 4 && set->n == 0; i++) hf_hull_art_load(set, DIRS[i]);
+    // And the player's own drawn hulls, from their own directory: appended rather
+    // than loaded, because one directory is one roster and a hull the player
+    // flies must not also turn up as an enemy.
+    static const char *PLAYER_DIRS[] = {"assets/ships/player", "../assets/ships/player",
+                                        "godot/../assets/ships/player", "../../assets/ships/player"};
+    for (int i = 0; i < 4; i++) hf_hull_art_add(set, PLAYER_DIRS[i]);
+  }
+  b->art_start = -1;
+
   hf_ship_attach(&b->player, &b->player_design, 0.0f, 0.0f, 0.0f);
   b->player.shield_max = HF_PLAYER_SHIELD;
   b->player.shield = HF_PLAYER_SHIELD;
@@ -379,27 +416,6 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     }
   }
 
-  // Drawn hulls, if there are any. Not an error when there are not: the
-  // generated roster is still complete and still what every faction but one
-  // uses, which is what "keep them in the tree but do not use them" means.
-  //
-  // Looked for beside the executable first, the same way the sounds are.
-  {
-    hf_hull_art_set *set = &b->art;
-    memset(set, 0, sizeof *set);
-    // The binary lives at the top of the build tree and Godot runs from the
-    // project root, so both are relative to the working directory. Tried in
-    // order and the first that yields anything wins; an empty registry is the
-    // normal case and not a failure — except in the fourth case here, which is
-    // the bridge check run from `godot/ext` by the extension's own Makefile.
-    // Without it that check started every battle with no drawn hulls in it and
-    // reported "failed to start", which it did for long enough that the check
-    // was not being run at all.
-    static const char *DIRS[] = {"assets/ships/pirate", "../assets/ships/pirate", "godot/../assets/ships/pirate",
-                                 "../../assets/ships/pirate"};
-    for (int i = 0; i < 4 && set->n == 0; i++) hf_hull_art_load(set, DIRS[i]);
-  }
-  b->art_start = -1;
 
   // The enemy roster: every faction at three sizes, then one capital per boss.
   b->n_designs = 0;

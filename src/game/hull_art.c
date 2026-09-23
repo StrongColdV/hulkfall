@@ -359,6 +359,11 @@ static void read_mounts(const char *text, hf_hull_art *a) {
 int hf_hull_art_load(hf_hull_art_set *set, const char *dir) {
   if (!set) return 0;
   memset(set, 0, sizeof *set);
+  return hf_hull_art_add(set, dir);
+}
+
+int hf_hull_art_add(hf_hull_art_set *set, const char *dir) {
+  if (!set) return 0;
   DIR *d = opendir(dir);
   if (!d) return 0;
 

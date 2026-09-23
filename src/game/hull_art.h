@@ -103,6 +103,10 @@ typedef struct {
 // because a faction that silently comes up one ship short is a bug that gets
 // blamed on the spawner.
 int hf_hull_art_load(hf_hull_art_set *set, const char *dir);
+// The same, appending to what is already there. Two directories are two
+// rosters — the enemies' and the player's — and a hull the player flies must not
+// also be an enemy, which is what putting them in one directory would mean.
+int hf_hull_art_add(hf_hull_art_set *set, const char *dir);
 void hf_hull_art_free(hf_hull_art_set *set);
 
 // The n-th hull of a size class, or -1. The roster has one slot per faction per

@@ -1,0 +1,192 @@
+{
+  "format": "hulkfall-ship/1",
+  "name": "K-03_BROADSIDE",
+  "class": "capital",
+  "faction": "pirate",
+  "length": 200.0,
+  "hp_mul": 1.0,
+  "speed_mul": 1.0,
+  "turn_mul": 1.0,
+  "description": "6 тяжёлых двухствольных орудий по большим серым секциям, 2 автопушки в носу, 4 малых ПВО; борт, огонь по щелчку",
+  "sections_from": "prefill",
+  "size": {
+    "w": 119,
+    "h": 384
+  },
+  "sections": [
+    {
+      "kind": "armor",
+      "rgb": "#5b6472"
+    },
+    {
+      "kind": "armor_heavy",
+      "rgb": "#39404c"
+    },
+    {
+      "kind": "structure",
+      "rgb": "#7d6a52"
+    },
+    {
+      "kind": "spar",
+      "rgb": "#a2844f"
+    },
+    {
+      "kind": "weapon",
+      "rgb": "#c2503c"
+    },
+    {
+      "kind": "engine",
+      "rgb": "#3f8f5a"
+    },
+    {
+      "kind": "reactor",
+      "rgb": "#c9a227"
+    },
+    {
+      "kind": "bridge",
+      "rgb": "#7a5cc0"
+    },
+    {
+      "kind": "fuel",
+      "rgb": "#b06a2c"
+    },
+    {
+      "kind": "magazine",
+      "rgb": "#8c2f2f"
+    },
+    {
+      "kind": "hangar",
+      "rgb": "#3d7fa8"
+    },
+    {
+      "kind": "sensor",
+      "rgb": "#59a6a0"
+    },
+    {
+      "kind": "rcs",
+      "rgb": "#8a8f9e"
+    }
+  ],
+  "mounts": [
+    {
+      "type": "gun",
+      "x": 8,
+      "y": 216,
+      "r": 9
+    },
+    {
+      "type": "gun",
+      "x": 104,
+      "y": 216,
+      "r": 9
+    },
+    {
+      "type": "gun",
+      "x": 8,
+      "y": 280,
+      "r": 9
+    },
+    {
+      "type": "gun",
+      "x": 104,
+      "y": 280,
+      "r": 9
+    },
+    {
+      "type": "gun",
+      "x": 24,
+      "y": 344,
+      "r": 9
+    },
+    {
+      "type": "gun",
+      "x": 104,
+      "y": 344,
+      "r": 9
+    },
+    {
+      "type": "gun",
+      "x": 8,
+      "y": 168,
+      "r": 8
+    },
+    {
+      "type": "gun",
+      "x": 104,
+      "y": 168,
+      "r": 8
+    },
+    {
+      "type": "gun",
+      "x": 8,
+      "y": 88,
+      "r": 6
+    },
+    {
+      "type": "gun",
+      "x": 120,
+      "y": 88,
+      "r": 6
+    },
+    {
+      "type": "gun",
+      "x": 8,
+      "y": 360,
+      "r": 6
+    },
+    {
+      "type": "gun",
+      "x": 120,
+      "y": 360,
+      "r": 6
+    },
+    {
+      "type": "engine",
+      "x": 24,
+      "y": 376,
+      "r": 7
+    },
+    {
+      "type": "engine",
+      "x": 56,
+      "y": 376,
+      "r": 7
+    },
+    {
+      "type": "engine",
+      "x": 72,
+      "y": 376,
+      "r": 7
+    },
+    {
+      "type": "engine",
+      "x": 88,
+      "y": 376,
+      "r": 7
+    },
+    {
+      "type": "rcs",
+      "x": 24,
+      "y": 296,
+      "r": 5
+    },
+    {
+      "type": "rcs",
+      "x": 88,
+      "y": 296,
+      "r": 5
+    },
+    {
+      "type": "rcs",
+      "x": 24,
+      "y": 248,
+      "r": 5
+    },
+    {
+      "type": "rcs",
+      "x": 88,
+      "y": 248,
+      "r": 5
+    }
+  ]
+}

@@ -48,13 +48,18 @@ const hf_player_ship HF_PLAYER_SHIPS[] = {
     // one. What the roster picks is the faction — which decides the silhouette
     // the player will be looking at for twenty minutes — and the opening guns.
     {"SCOUT", "quick, thin-skinned, forgiving guns", HF_FACTION_TRI, HF_SIZE_FIGHTER,
-     {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_MISSILES}, 3, 0},
+     {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_MISSILES}, 3, 0, NULL},
     {"LANCER", "closes in and shreds", HF_FACTION_HEGEMONY, HF_SIZE_FIGHTER,
-     {HF_WPN_PD_LASER, HF_WPN_FLAK, HF_WPN_AUTOCANNON}, 3, 400},
+     {HF_WPN_PD_LASER, HF_WPN_FLAK, HF_WPN_AUTOCANNON}, 3, 400, NULL},
     {"BULWARK", "slow, armoured, area denial", HF_FACTION_LUDD, HF_SIZE_FIGHTER,
-     {HF_WPN_MORTAR, HF_WPN_FLAK, HF_WPN_MISSILES}, 3, 1200},
+     {HF_WPN_MORTAR, HF_WPN_FLAK, HF_WPN_MISSILES}, 3, 1200, NULL},
     {"NEXUS", "strange weapons, stranger hull", HF_FACTION_REMNANT, HF_SIZE_FIGHTER,
-     {HF_WPN_ARC, HF_WPN_DRONES, HF_WPN_BEAM}, 3, 3000},
+     {HF_WPN_ARC, HF_WPN_DRONES, HF_WPN_BEAM}, 3, 3000, NULL},
+    // The author's own cruiser: six heavy barbettes a side, autocannons forward
+    // and four point-defence mounts, drawn in the shipyard and flown here.
+    // Unlocked from the start on purpose — it is the hull being tested.
+    {"K-03_BROADSIDE", "broadside cruiser: six heavy turrets, drawn by hand", HF_FACTION_PIRATE, HF_SIZE_CAPITAL,
+     {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_MISSILES}, 3, 0, "K-03_BROADSIDE"},
 };
 
 const int HF_PLAYER_SHIPS_N = (int)(sizeof HF_PLAYER_SHIPS / sizeof HF_PLAYER_SHIPS[0]);

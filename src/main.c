@@ -4146,6 +4146,27 @@ static void test_yard_seed(hf_gfx *g) {
   hf_hull_art_free(&src);
 }
 
+// The player flying a drawing.
+//
+// The last step of the shipyard: a hull the author drew is chosen in the hangar
+// and flown. What this checks is the seam that fails *silently* — a ship that
+// names a drawing the registry does not have falls back to a generated hull with
+// the right name on it, and nothing on the screen says so.
+static void test_yard_player(hf_gfx *g) {
+  static hf_battle b;
+  hf_meta meta;
+  hf_meta_reset(&meta);
+  meta.selected_ship = 4; // K-03_BROADSIDE, the fifth hull in the roster
+  if (!hf_battle_init(&b, g->ren, 5, "idle", &meta)) {
+    check(false, "yard player: the run starts on the drawn cruiser");
+    return;
+  }
+  check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0, "yard player: the cruiser is in the art registry the run loaded");
+  check(b.player.design && b.player.design->n_mods > 100 && b.player.design->size == HF_SIZE_CAPITAL,
+        "yard player: and the player flies the drawing rather than a generated hull of the same name");
+  hf_battle_free(&b, g->ren);
+}
+
 // The shipyard's own export, loaded by the game.
 //
 // Everything else about the editor is visible on screen while it is being used.
@@ -6688,6 +6709,7 @@ static int run_selftest(void) {
   test_bridge_decides(&g);
   test_yard_hull(&g);
   test_yard_seed(&g);
+  test_yard_player(&g);
   test_orbits_circle(&g);
   test_system_degradation(&g);
   test_local_armor(&g);
