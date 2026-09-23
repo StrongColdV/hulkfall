@@ -966,6 +966,18 @@ func _ripple_peak(base: int) -> float:
 # Where the ripple section begins: after the loot section, which is the last of
 # the sections whose size the header counts. Every reader of ripples goes
 # through here, so there is one copy of the running sum rather than three.
+# Where the blast fronts begin. The same running sum as everything else, and
+# public because the sky shader reads them for its lensing: a front that the
+# background cannot see is a front that is only a drawn ring.
+func shock_at(f: PackedFloat32Array) -> int:
+	var at := SH_HEADER + SH_CAMERA + SH_STATS
+	at += int(f[H_N_SHIPS]) * SH_SHIP
+	at += int(f[H_N_SHOTS]) * SH_SHOT
+	at += int(f[H_N_FLASH]) * SH_MUZZLE
+	at += int(f[H_N_FX]) * SH_FX
+	at += int(f[H_N_DEBRIS]) * SH_DEBRIS
+	return at
+
 func ripple_at(f: PackedFloat32Array) -> int:
 	var at := SH_HEADER + SH_CAMERA + SH_STATS
 	at += int(f[H_N_SHIPS]) * SH_SHIP
@@ -1603,7 +1615,32 @@ func _sync_hulls() -> void:
 	# Typed explicitly: the layer is held as a plain Node2D, so the call's return
 	# type is not known here and `:=` cannot infer it.
 	var n: int = ships_layer.gather_lights()
-	hull_field.sync(ships_layer.light_pos, ships_layer.light_col, ships_layer.light_radius, n)
+	hull_field.sync(ships_layer.light_pos, ships_layer.light_col, ships_layer.light_radius, n, _blast_flood())
+
+# The single brightest blast front on the field, as a position and a strength,
+# for the flood of light it throws on every hull near it. Zero strength when
+# there is none, which is what switches the term off in the shader.
+#
+# The front and not the fireball, because the front is the thing that has a real
+# radius and a real lifetime in the simulation; the fireball is a cloud of
+# particles and asking it how big it is means asking how big the biggest particle
+# is, which is a different question with a different answer every frame.
+func _blast_flood() -> Vector3:
+	var at := shock_at(floats)
+	var n := int(floats[H_N_SHOCKS])
+	var best := 0.0
+	var out := Vector3.ZERO
+	for k in n:
+		var b := at + k * SH_SHOCK
+		var life_max := maxf(floats[b + SK_LIFE_MAX], 0.001)
+		var age := 1.0 - floats[b + SK_LIFE] / life_max
+		# Brightest at the start and gone by the end: a front that has run out
+		# of radius has also run out of light.
+		var strength := (1.0 - age) * (1.0 - age) * clampf(floats[b + SK_MAX_RADIUS] / 260.0, 0.0, 1.6)
+		if strength > best:
+			best = strength
+			out = Vector3(floats[b + SK_X], floats[b + SK_Y], strength)
+	return out
 
 func _sync_sprites() -> void:
 	var n_ships := int(floats[H_N_SHIPS])
@@ -1758,6 +1795,36 @@ func _update_sky() -> void:
 	mat.set_shader_parameter("t", floats[CAM + C_TIME])
 	mat.set_shader_parameter("view_size", get_viewport_rect().size)
 	mat.set_shader_parameter("sky_gain", sky_gain)
+	# The fronts, for the lensing. Brightest first, and only the ones big enough
+	# to see: a shell's front is a few units across and bending the sky around it
+	# would be a wobble in the background with nothing to explain it.
+	var at := shock_at(floats)
+	var n := int(floats[H_N_SHOCKS])
+	var recs := []
+	for k in n:
+		var b := at + k * SH_SHOCK
+		var radius := floats[b + SK_RADIUS]
+		if radius < 24.0:
+			continue
+		var life_max := maxf(floats[b + SK_LIFE_MAX], 0.001)
+		recs.append([floats[b + SK_DAMAGE] * (floats[b + SK_LIFE] / life_max),
+				floats[b + SK_X], floats[b + SK_Y], radius,
+				1.0 - floats[b + SK_LIFE] / life_max])
+	recs.sort_custom(func(a, c): return a[0] > c[0])
+	# Padded to the length the shader declares, for the same reason the light
+	# arrays are: Godot rejects a uniform array whose size disagrees with the
+	# declaration, and `shock_n` is what tells the shader how many are real.
+	var n_shock := mini(recs.size(), 6)
+	var shocks := PackedVector3Array()
+	var ages := PackedFloat32Array()
+	shocks.resize(6)
+	ages.resize(6)
+	for k in n_shock:
+		shocks[k] = Vector3(recs[k][1], recs[k][2], recs[k][3])
+		ages[k] = recs[k][4]
+	mat.set_shader_parameter("shock_n", n_shock)
+	mat.set_shader_parameter("shock", shocks)
+	mat.set_shader_parameter("shock_age", ages)
 
 # ── input ────────────────────────────────────────────────────────────────────
 #

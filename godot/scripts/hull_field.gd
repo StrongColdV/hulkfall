@@ -44,7 +44,8 @@ func _ready() -> void:
 # dying shuffles it, so building a node per ship per frame would allocate and
 # free a texture-bearing node on every kill — and the point of the pool is that
 # the fight's cost does not depend on how fast it is going.
-func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat32Array, n_lights: int) -> void:
+func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat32Array, n_lights: int,
+		blast: Vector3 = Vector3.ZERO) -> void:
 	var f: PackedFloat32Array = battle.floats
 	var i: PackedInt32Array = battle.ints
 	var n_ships := int(f[HulkfallBattle.H_N_SHIPS])
@@ -84,6 +85,7 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 		node.set_flash(f[b + HulkfallBattle.SH_FLASH])
 		node.set_fuse(f[b + HulkfallBattle.SH_FUSE])
 		node.light_with(lpos, lcol, lrad, n_lights)
+		node.wash_by(blast)
 		node.visible = true
 
 	for k in range(used, _pool.size()):

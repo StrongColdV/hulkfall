@@ -91,6 +91,24 @@ func set_flash(v: float) -> void:
 func set_fuse(v: float) -> void:
 	mat.set_shader_parameter("u_fuse", clampf(v, 0.0, 1.0))
 
+# The light a blast throws on the whole hull at once.
+#
+# A point light in the list above has a direction and grazes the plates it faces
+# and misses the ones turned away; a shock front arriving is not like that. It
+# floods everything, including the shadowed side, because what is lighting the
+# ship is the sky itself and the sky has just got brighter. That is the half of
+# "an explosion is an event in the sky" the point lights cannot carry, and it is
+# why big kills read as big.
+#
+# World space, like the lights, and turned into a local length here. The vec3 is
+# position plus a strength in z; zero strength leaves the term out entirely.
+func wash_by(blast: Vector3) -> void:
+	if blast.z <= 0.0:
+		mat.set_shader_parameter("u_wash", Vector4.ZERO)
+		return
+	var local := Vector2(blast.x, blast.y) - global_position
+	mat.set_shader_parameter("u_wash", Vector4(local.x, local.y, blast.z, 1.0))
+
 # Lights arrive in world space and are turned into this hull's frame here. The
 # shader compares them against VERTEX, which is local to the sprite, so this is
 # the frame they have to be in.

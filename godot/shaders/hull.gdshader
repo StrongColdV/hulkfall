@@ -109,6 +109,17 @@ uniform float u_light_radius[MAX_LIGHTS];
 // Multiplied into the drawn tint so the burning/arriving fades still apply.
 uniform vec4 u_modulate : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 
+// The blast that is flooding this hull, in this hull's own frame: xy is where it
+// is, z is how hard it is hitting and w is 1 when there is one at all.
+//
+// A point light in `u_light_pos` grazes the plates it faces and misses the ones
+// turned away. A shock front arriving is not like that: what is lighting the ship
+// is the sky, and the sky has just got brighter, so this term has no direction at
+// all — it is added to every lit pixel of the hull whatever way it faces. See
+// wash_by() in hull_node.gd for where it comes from.
+uniform vec4 u_wash = vec4(0.0, 0.0, 0.0, 0.0);
+uniform vec3 u_wash_col : source_color = vec3(1.0, 0.86, 0.62);
+
 // How hard the hull was just hit, 0..1, straight out of the snapshot. Added on
 // top of everything else rather than multiplied into it: a hit is light coming
 // off the plate, not the plate changing colour, and it has to read even where
@@ -211,6 +222,17 @@ void fragment() {
 		vec3 reflected = reflect(-view, n);
 		vec3 env = mix(u_env_low, u_env_high, clamp(reflected.y * 0.5 + 0.5, 0.0, 1.0));
 		lit += env * u_env_energy * out_col.rgb;
+
+		// The blast, flooding the whole hull. Scaled down with distance so a
+		// capital going up lights the ships around it and not the far side of
+		// the field, and it lands on the hull's own colour for the same reason
+		// the hit flash does: light is reflected by the surface it lands on.
+		if (u_wash.w > 0.5) {
+			float reach = 220.0 + 260.0 * u_wash.z;
+			float d = length(u_wash.xy - VERTEX);
+			float flood = clamp(1.0 - d / reach, 0.0, 1.0);
+			lit += u_wash_col * (flood * flood * u_wash.z * 0.55) * (0.30 + 0.70 * out_col.rgb);
+		}
 
 		lit += spec * u_spec_energy;
 		// The hit flash rides on the ship's own colour instead of replacing it.

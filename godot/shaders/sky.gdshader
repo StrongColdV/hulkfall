@@ -33,6 +33,32 @@ uniform float seed = 0.0;
 // foreground is relying on it for contrast.
 uniform float sky_gain : hint_range(0.0, 2.0) = 1.0;
 
+// ── blast fronts ─────────────────────────────────────────────────────────────
+//
+// A shock front passing between the camera and the sky bends what is behind it.
+// In space there is nothing to bend, so what this is really drawing is the same
+// thing a star's flare draws: the failure of the optics. It is the cheapest
+// honest way to make a big explosion an event *in the sky* rather than a shape
+// laid on top of it, and it is the one effect here that cannot be seen at all in
+// a still frame of the blast alone — which is why the plan gives it its own
+// switch and its own pair of frames.
+//
+// Drawn on the background only. Lensing a hull would mean distorting the ship
+// that is being shot at, and the front is between the camera and the sky far
+// more often than it is in front of a ship.
+//
+// x, y, radius, strength, one record per front; a radius of zero is an empty
+// slot. Four is enough: a front lives about half a second, they are born one
+// per explosion, and the brightest four are the ones that can be seen.
+uniform int shock_n = 0;
+uniform vec3 shock[6];
+uniform float shock_age[6];
+
+// How far the sky is pushed aside at the front, in world units, and how wide
+// the band is that does the pushing.
+const float SHOCK_BEND = 7.0;
+const float SHOCK_BAND = 0.16;
+
 float hash21(vec2 p) {
 	vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
 	q += dot(q, q.yzx + 33.33);
@@ -357,6 +383,34 @@ void fragment() {
 	// Screen pixels relative to the middle, offset by the camera. Every feature
 	// below is placed in this space, so the whole sky is world-locked.
 	vec2 base = (UV - 0.5) * view_size + cam_pos;
+
+	// The fronts, before anything is sampled with `base`. A ring bends the sky
+	// outward along its own radius, which is what a passing wave does to what is
+	// behind it: the band is narrow (SHOCK_BAND of the radius) so the bend is a
+	// passing event and not a slow warp of the whole field.
+	for (int i = 0; i < 6; i++) {
+		if (i >= shock_n) {
+			break;
+		}
+		vec3 s = shock[i];
+		if (s.z <= 0.0) {
+			continue;
+		}
+		vec2 d = base - s.xy;
+		float dist = length(d);
+		if (dist < 1.0) {
+			continue;
+		}
+		float band = max(s.z * SHOCK_BAND, 3.0);
+		float k = abs(dist - s.z) / band;
+		if (k >= 1.0) {
+			continue;
+		}
+		float fall = 1.0 - k * k;
+		// Fades with the front's own life, so the sky settles as it passes.
+		float bend = SHOCK_BEND * fall * fall * s.z / 220.0 * (1.0 - shock_age[i]);
+		base += (d / dist) * bend;
+	}
 
 	// The floor. Deliberately not black: space in the reference is a deep blue
 	// with light in it, and everything above is added to that rather than to
