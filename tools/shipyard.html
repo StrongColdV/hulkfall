@@ -59,6 +59,16 @@
   #marks div { display:flex; justify-content:space-between; gap:6px; align-items:center; }
   #marks button { padding:0 6px; }
   .hint { color:var(--dim); font-size:12px; }
+  /* A palette row carries two switches of its own: whether the kind is drawn
+     over the hull at all, and whether it can be painted. Both act on that row's
+     kind, so a finished bridge can be locked and the artwork under the armour can
+     be looked at without giving the mask up. */
+  .sw .eye, .sw .lock { padding:0 4px; margin-left:2px; line-height:1.2; }
+  .sw.off i, .sw.off b, .sw.off span { opacity:.4; }
+  .sw.off span { text-decoration:line-through; }
+  .sw.locked .lock { background:var(--hot); color:#12141c; border-color:var(--hot); }
+  #kindHint { margin-top:5px; min-height:2.8em; }
+  #note button { margin-left:6px; }
   kbd { background:#101219; border:1px solid var(--line); border-radius:3px; padding:0 3px; }
   hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
 </style>
@@ -80,6 +90,8 @@
   <label class="hint"><input id="mirror" type="checkbox"> зеркало</label>
   <label class="hint"><input id="showHull" type="checkbox" checked> корпус</label>
   <label class="hint"><input id="showMask" type="checkbox" checked> секции</label>
+  <input id="maskAlpha" type="range" min="10" max="100" value="58" style="width:64px"
+         title="насколько плотно разметка закрывает рисунок">
   <label class="hint"><input id="showCells" type="checkbox"> нарезка</label>
   <span class="hint">курсор <b id="cursorPos">—</b></span>
   <span class="hint">холст <b id="canvasSize">—</b></span>
@@ -101,6 +113,7 @@
       <button id="tPick">пипетка P</button>
       <button id="tEngine">сопла</button>
       <button id="tGun">гнёзда</button>
+      <button id="tRcs">рсу</button>
     </div>
     <div class="row"><label>размер</label>
       <input id="brush" type="range" min="1" max="60" value="11"><span id="brushVal" class="hint">11</span></div>
@@ -121,7 +134,12 @@
     <div id="check" class="hint"></div>
 
     <h3>Секции</h3>
+    <div class="row">
+      <button id="showAllKinds">все видны</button>
+      <button id="unlockAllKinds">снять замки</button>
+    </div>
     <div id="palette"></div>
+    <div id="kindHint" class="hint"></div>
 
     <h3>Качества</h3>
     <div class="row"><label>имя</label><input id="fName" value="NEW HULL"></div>
@@ -148,6 +166,7 @@
       placeholder="пара строк о том, что это за корабль и чем он воюет"></textarea></div>
 
     <h3>Точки</h3>
+    <div id="mountCounts" class="hint"></div>
     <div id="marks"></div>
 
     <hr>
@@ -163,27 +182,32 @@
   </div>
 </div>
 
-<div id="note">Загрузи корпус PNG, чтобы начать. Всё считается в браузере — ничего никуда не отправляется.</div>
+<div id="note"><span id="noteText">Загрузи корпус PNG, чтобы начать. Всё считается в браузере — ничего никуда не отправляется.</span><button id="restore" style="display:none">восстановить несохранённое</button></div>
 <script>
 "use strict";
 
 // The kinds the simulation knows, in the order a hull reads: what it is made of
 // first, then what it does. The colours are the mask's colours — the loader
-// reads them back by exact value, so they must not be changed casually.
+// reads them back by nearest value, so they must not be changed casually.
+//
+// Four fields: key, colour, the word that fits in the palette, and the sentence
+// that explains it. The sentence is the selected kind's, under the palette,
+// rather than every row's: thirteen wrapped paragraphs made the list unreadable
+// and left no room for the two switches that belong on a row.
 const KINDS = [
-  ["armor",        "#5b6472", "броня — внешняя обшивка, держит попадания"],
-  ["armor_heavy",  "#39404c", "тяжёлая броня — отбивает лёгкие снаряды"],
-  ["structure",    "#7d6a52", "каркас — держит форму, средняя прочность"],
-  ["spar",         "#a2844f", "лонжерон — несущий: снесёшь, отвалится секция"],
-  ["weapon",       "#c2503c", "орудие — отсюда корабль стреляет"],
-  ["engine",       "#3f8f5a", "двигатель — ход и маневрирование"],
-  ["reactor",      "#c9a227", "реактор — ядро: его потеря убивает корабль"],
-  ["bridge",       "#7a5cc0", "мостик — командный: его потеря ПОВЕРГАЕТ корабль"],
-  ["fuel",         "#b06a2c", "топливо — горит и взрывается"],
-  ["magazine",     "#8c2f2f", "погреб — детонирует цепочкой"],
-  ["hangar",       "#3d7fa8", "ангар — выпускает авиацию"],
-  ["sensor",       "#59a6a0", "сенсор — обзор и наведение"],
-  ["rcs",          "#8a8f9e", "рсу — маневровые: потеряв их, корабль плохо поворачивает"],
+  ["armor",        "#5b6472", "обшивка",   "броня — внешняя обшивка, держит попадания"],
+  ["armor_heavy",  "#39404c", "тяжёлая",   "тяжёлая броня — отбивает лёгкие снаряды"],
+  ["structure",    "#7d6a52", "каркас",    "каркас — держит форму, средняя прочность"],
+  ["spar",         "#a2844f", "лонжерон",  "лонжерон — несущий: снесёшь, отвалится секция"],
+  ["weapon",       "#c2503c", "орудия",    "орудие — отсюда корабль стреляет"],
+  ["engine",       "#3f8f5a", "двигатель", "двигатель — ход и маневрирование"],
+  ["reactor",      "#c9a227", "реактор",   "реактор — ядро: его потеря убивает корабль"],
+  ["bridge",       "#7a5cc0", "мостик",    "мостик — командный: его потеря ПОВЕРГАЕТ корабль"],
+  ["fuel",         "#b06a2c", "топливо",   "топливо — горит и взрывается"],
+  ["magazine",     "#8c2f2f", "погреб",    "погреб — детонирует цепочкой"],
+  ["hangar",       "#3d7fa8", "ангар",     "ангар — выпускает авиацию"],
+  ["sensor",       "#59a6a0", "сенсор",    "сенсор — обзор и наведение"],
+  ["rcs",          "#8a8f9e", "рсу",       "рсу — маневровые: потеряв их, корабль плохо поворачивает"],
 ];
 const BY_KEY = {}, RGB = {};
 for (const k of KINDS) {
@@ -204,54 +228,134 @@ const maskCtx = maskCv.getContext("2d", { willReadFrequently: true });
 const state = {
   tool: "brush", kind: "armor", brush: 11, filled: true, mirror: false, grid: true, snap: false,
   zoom: 1, hull: null, hullAlpha: null, marks: [], undo: [], redo: [], drag: null, cursor: null,
+  hidden: {}, locked: {}, maskAlpha: 0.58,
+};
+
+// The three kinds of point the game reads off a hull, with the caps its own
+// arrays have: `hf_hull_art` holds 8 engines, 16 gun mounts and 8 rcs thrusters,
+// so a hull that hands it a ninth nozzle is a hull whose nozzle is silently
+// dropped. The editor refuses to place past the cap and says why, because the
+// alternative is a mount that exists on screen and not in the game.
+const MOUNT_KINDS = {
+  engine: { label: "сопло",  plural: "сопел",  cap: 8,  colour: "#3f8f5a", r: 6 },
+  gun:    { label: "гнездо", plural: "гнёзд",  cap: 16, colour: "#c2503c", r: 9 },
+  rcs:    { label: "рсу",    plural: "рсу",    cap: 8,  colour: "#8a8f9e", r: 5 },
 };
 
 const palette = document.getElementById("palette");
-for (const [key, colour, what] of KINDS) {
+for (const [key, colour, short, what] of KINDS) {
   const row = document.createElement("div");
   row.className = "sw";
-  row.innerHTML = '<i style="background:' + colour + '"></i><b>' + key + '</b> <span>' + what + '</span>';
-  row.onclick = () => { state.kind = key; if (state.tool === "pick" || state.tool === "erase") state.tool = "brush"; sync(); };
+  row.title = what;
+  row.innerHTML = '<i style="background:' + colour + '"></i><b>' + key + '</b> <span>' + short + '</span>';
+  // The row selects the kind; the two switches beside it act on the row's own
+  // kind, so a click on one of them must not also change what is being painted.
+  row.onclick = (e) => {
+    if (e.target.tagName === "BUTTON") return;
+    state.kind = key;
+    if (state.tool === "pick" || state.tool === "erase") state.tool = "brush";
+    sync();
+  };
+  const eye = document.createElement("button");
+  eye.className = "eye";
+  eye.onclick = (e) => {
+    e.stopPropagation();
+    state.hidden[key] = !state.hidden[key];
+    note(state.hidden[key]
+      ? "вид «" + key + "» скрыт с глаз — разметка на месте, просто не рисуется"
+      : "вид «" + key + "» снова видно");
+    sync();
+  };
+  const lock = document.createElement("button");
+  lock.className = "lock";
+  lock.onclick = (e) => {
+    e.stopPropagation();
+    state.locked[key] = !state.locked[key];
+    note(state.locked[key]
+      ? "вид «" + key + "» заперт: им больше не нарисуешь (ластик работает)"
+      : "замок с «" + key + "» снят");
+    sync();
+  };
+  row.appendChild(eye);
+  row.appendChild(lock);
   row.dataset.key = key;
   palette.appendChild(row);
 }
 
 const TOOL_BUTTONS = { brush:"tBrush", line:"tLine", rect:"tRect", ellipse:"tEllipse", fill:"tFill",
-                       erase:"tErase", pick:"tPick", engine:"tEngine", gun:"tGun" };
+                       erase:"tErase", pick:"tPick", engine:"tEngine", gun:"tGun", rcs:"tRcs" };
+function isMountTool(tool) { return tool === "engine" || tool === "gun" || tool === "rcs"; }
+function lockedKind(key) { return !!state.locked[key]; }
+function sayLocked(key) { note("вид «" + key + "» заперт — сними замок в списке секций или сотри ластиком"); }
+
 function sync() {
-  const painting = state.tool !== "engine" && state.tool !== "gun" && state.tool !== "pick";
-  for (const row of palette.children) row.style.opacity = (painting && row.dataset.key === state.kind) ? "1" : "0.5";
+  const painting = !isMountTool(state.tool) && state.tool !== "pick";
+  for (const row of palette.children) {
+    const key = row.dataset.key;
+    const sel = painting && key === state.kind;
+    row.style.opacity = sel ? "1" : "0.55";
+    row.style.outline = sel ? "1px solid var(--hot)" : "";
+    row.classList.toggle("off", !!state.hidden[key]);
+    row.classList.toggle("locked", !!state.locked[key]);
+    const eye = row.querySelector(".eye"), lock = row.querySelector(".lock");
+    eye.textContent = state.hidden[key] ? "◌" : "◉";
+    eye.title = state.hidden[key] ? "показать разметку «" + key + "»" : "скрыть разметку «" + key + "» с глаз";
+    lock.textContent = state.locked[key] ? "⊘" : "○";
+    lock.title = state.locked[key] ? "разрешить рисовать «" + key + "»" : "запретить рисовать «" + key + "»";
+  }
   for (const t in TOOL_BUTTONS) {
     const el = document.getElementById(TOOL_BUTTONS[t]);
     if (el) el.classList.toggle("on", state.tool === t);
   }
+  const info = KINDS.filter(k => k[0] === state.kind)[0];
+  document.getElementById("kindHint").textContent = info
+    ? info[3] + (state.locked[state.kind] ? " · ЗАПЕРТО" : "") + (state.hidden[state.kind] ? " · скрыто" : "")
+    : "";
+  renderMountCounts();
   draw();
 }
 
+// A history entry is everything a stroke can change: the mask *and* the points.
+// Points used to stand outside the history, so a nozzle deleted by mistake could
+// only be put back by eye, at the coordinates the list had just stopped showing.
+function historyEntry() {
+  return {
+    img: maskCtx.getImageData(0, 0, maskCv.width, maskCv.height),
+    marks: state.marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r, id: m.id })),
+  };
+}
+function restoreEntry(e) {
+  maskCtx.putImageData(e.img, 0, 0);
+  state.marks = e.marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r, id: m.id }));
+  renderMarks();
+  countPainted();
+  draw();
+}
 function snapshot() {
-  state.undo.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
+  state.undo.push(historyEntry());
   if (state.undo.length > 40) state.undo.shift();
   state.redo.length = 0;
 }
 function undo() {
   const prev = state.undo.pop();
   if (!prev) return;
-  state.redo.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
-  maskCtx.putImageData(prev, 0, 0);
-  countPainted();
-  draw();
+  state.redo.push(historyEntry());
+  restoreEntry(prev);
 }
 function redo() {
   const next = state.redo.pop();
   if (!next) return;
-  state.undo.push(maskCtx.getImageData(0, 0, maskCv.width, maskCv.height));
-  maskCtx.putImageData(next, 0, 0);
-  countPainted();
-  draw();
+  state.undo.push(historyEntry());
+  restoreEntry(next);
 }
 
+// One definition of "the same place on the other side". The brush mirrored to
+// width-x while the half-copy used width-1-x, so a mirrored stroke landed a
+// pixel away from the copy that was meant to agree with it.
+function mirrorX(x) { return maskCv.width - 1 - x; }
+
 function dab(c, x, y, r, erase, colour) {
-  for (const px of state.mirror ? [x, c.canvas.width - x] : [x]) {
+  for (const px of state.mirror ? [x, mirrorX(x)] : [x]) {
     c.save();
     c.globalCompositeOperation = erase ? "destination-out" : "source-over";
     c.beginPath();
@@ -281,8 +385,8 @@ function shapePath(c, x0, y0, x1, y1, ellipse) {
 
 function commitShape(x0, y0, x1, y1, erase) {
   const colour = BY_KEY[state.kind][1];
-  const xs = state.mirror ? [x0, maskCv.width - x0] : [x0];
-  const xe = state.mirror ? [x1, maskCv.width - x1] : [x1];
+  const xs = state.mirror ? [x0, mirrorX(x0)] : [x0];
+  const xe = state.mirror ? [x1, mirrorX(x1)] : [x1];
   maskCtx.save();
   maskCtx.globalCompositeOperation = erase ? "destination-out" : "source-over";
   maskCtx.fillStyle = colour;
@@ -353,14 +457,45 @@ function mirrorLeftToRight() {
   draw();
 }
 
+// Hiding a kind is a question about the picture, not about the mask: nothing is
+// erased, the kind's colour is simply left out of the overlay so the artwork
+// underneath can be seen while the markings stay where they are. The pass runs
+// only while something is hidden — with nothing hidden the mask canvas is drawn
+// straight through — so the cost is paid only by the people using the feature.
+const overlayCv = document.createElement("canvas");
+function overlayCanvas() {
+  const hidden = KINDS.filter(k => state.hidden[k[0]]).map(k => RGB[k[0]]);
+  if (!hidden.length || !maskCv.width) return maskCv;
+  overlayCv.width = maskCv.width;
+  overlayCv.height = maskCv.height;
+  const octx = overlayCv.getContext("2d");
+  const src = maskCtx.getImageData(0, 0, maskCv.width, maskCv.height);
+  const out = octx.createImageData(maskCv.width, maskCv.height);
+  for (let i = 0; i < src.data.length; i += 4) {
+    if (src.data[i + 3] === 0) continue;
+    let hide = false;
+    for (let k = 0; k < hidden.length; k++) {
+      if (src.data[i] === hidden[k][0] && src.data[i + 1] === hidden[k][1] && src.data[i + 2] === hidden[k][2]) {
+        hide = true;
+        break;
+      }
+    }
+    if (hide) continue;
+    out.data[i] = src.data[i]; out.data[i + 1] = src.data[i + 1];
+    out.data[i + 2] = src.data[i + 2]; out.data[i + 3] = src.data[i + 3];
+  }
+  octx.putImageData(out, 0, 0);
+  return overlayCv;
+}
+
 function draw() {
   ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.fillStyle = "#0b0d13";
   ctx.fillRect(0, 0, cv.width, cv.height);
   if (state.hull && document.getElementById("showHull").checked) ctx.drawImage(state.hull, 0, 0);
   if (document.getElementById("showMask").checked) {
-    ctx.globalAlpha = state.hull ? 0.58 : 0.9;
-    ctx.drawImage(maskCv, 0, 0);
+    ctx.globalAlpha = state.hull ? state.maskAlpha : Math.max(0.9, state.maskAlpha);
+    ctx.drawImage(overlayCanvas(), 0, 0);
     ctx.globalAlpha = 1;
   }
   if (!state.hull) {
@@ -373,6 +508,16 @@ function draw() {
     ctx.fillText("или открой сохранённый проект — .hfyard", cv.width / 2, cv.height / 2 + 14);
     ctx.restore();
   }
+  // The game's hulls fly nose up, so the aft half is the bottom of the picture.
+  // Two lines of grey text say so on the canvas, and an engine placed at the top
+  // — a ship that would fly backwards — stops being an easy mistake to make.
+  ctx.save();
+  ctx.fillStyle = "rgba(138,143,158,0.5)";
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("НОС", cv.width / 2, 13);
+  ctx.fillText("КОРМА", cv.width / 2, cv.height - 4);
+  ctx.restore();
   if (state.grid) {
     ctx.save();
     ctx.strokeStyle = "rgba(255,180,84,0.20)";
@@ -394,11 +539,14 @@ function draw() {
   if (document.getElementById("showCells").checked) drawCells(ctx);
   if (state.drag && state.drag.preview) state.drag.preview(ctx);
   for (const m of state.marks) {
-    const colour = m.type === "engine" ? "#3f8f5a" : "#c2503c";
+    const spec = MOUNT_KINDS[m.type] || MOUNT_KINDS.gun;
+    const held = state.drag && state.drag.mark === m;
     ctx.beginPath();
     ctx.arc(m.x, m.y, Math.max(2, m.r), 0, Math.PI * 2);
-    ctx.strokeStyle = colour; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = colour; ctx.font = "11px monospace"; ctx.fillText(m.id, m.x + 5, m.y - 5);
+    ctx.strokeStyle = held ? "#ffffff" : spec.colour;
+    ctx.lineWidth = held ? 3 : 2;
+    ctx.stroke();
+    ctx.fillStyle = spec.colour; ctx.font = "11px monospace"; ctx.fillText(m.id, m.x + 5, m.y - 5);
   }
   // The brush as a circle under the pointer: without it the only way to know the
   // size is to paint and look.
@@ -461,27 +609,78 @@ window.addEventListener("load", () => { fit(); showCursor(state.cursor); });
 if (window.ResizeObserver) new ResizeObserver(() => fit()).observe(stage);
 
 let panStart = null;
+
+// A point is placed, dragged and deleted with the same three gestures, because a
+// mount is the one thing on this canvas that is a point rather than a region: a
+// nozzle dropped a cell off used to have to be deleted and placed again by eye,
+// and the list's coordinates are not what the eye is looking at.
+function mountAt(p) {
+  return state.marks
+    .filter(m => Math.hypot(m.x - p.x, m.y - p.y) <= Math.max(6, m.r + 4))
+    .sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+}
+function placeMount(type, x, y) {
+  const spec = MOUNT_KINDS[type];
+  const have = state.marks.filter(m => m.type === type).length;
+  if (have >= spec.cap) {
+    note("уже " + have + " " + spec.plural + " — игра читает не больше " + spec.cap +
+         ", лишнюю точку она просто не увидит");
+    return;
+  }
+  snapshot();
+  const spots = state.mirror ? [[x, y], [mirrorX(x), y]] : [[x, y]];
+  for (const spot of spots) {
+    if (state.marks.filter(m => m.type === type).length >= spec.cap) break;
+    state.marks.push({ type: type, x: spot[0], y: spot[1], r: spec.r, id: "" });
+  }
+  const now = state.marks.filter(m => m.type === type).length;
+  renderMarks();
+  draw();
+  autosave();
+  note(spec.label + ": " + now + " из " + spec.cap +
+       (spots.length > 1 ? " — зеркало поставило пару" : " — тяни точку мышью, чтобы поправить, правый клик удаляет"));
+}
+function mountPointerDown(e, p) {
+  const hit = mountAt(p);
+  if (hit) {
+    if (e.button === 2) {
+      snapshot();
+      state.marks.splice(state.marks.indexOf(hit), 1);
+      renderMarks(); draw(); autosave();
+      note("точка " + hit.id + " удалена — Ctrl+Z вернёт её");
+      return;
+    }
+    state.drag = { mark: hit, dx: hit.x - p.x, dy: hit.y - p.y, moved: false, snap: false };
+    draw();
+    return;
+  }
+  // A right click on empty canvas places nothing: the gesture erases everywhere
+  // else in the editor, and a point that appears on it is a point that was not
+  // asked for.
+  if (e.button === 2) return;
+  placeMount(state.tool, p.x, p.y);
+}
+
 cv.addEventListener("contextmenu", e => e.preventDefault());
 cv.addEventListener("pointerdown", e => {
   if (e.button === 1) { panStart = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop }; return; }
   const p = pos(e);
-  if (state.tool === "engine" || state.tool === "gun") {
-    const n = state.marks.filter(m => m.type === state.tool).length + 1;
-    state.marks.push({ type: state.tool, x: p.x, y: p.y, r: state.tool === "engine" ? 6 : 9,
-                       id: (state.tool === "engine" ? "E" : "G") + n });
-    renderMarks(); draw(); autosave(); return;
-  }
+  if (isMountTool(state.tool)) { mountPointerDown(e, p); return; }
   if (state.tool === "pick") {
     const d = maskCtx.getImageData(Math.max(0, Math.min(maskCv.width - 1, p.x)),
                                    Math.max(0, Math.min(maskCv.height - 1, p.y)), 1, 1).data;
     if (d[3] === 0) return;
-    const hex = "#" + [d[0], d[1], d[2]].map(v => v.toString(16).padStart(2, "0")).join("");
-    for (const k of KINDS) if (k[1].toLowerCase() === hex) { state.kind = k[0]; state.tool = "brush"; sync(); return; }
+    const key = nearestKind(d[0], d[1], d[2]);
+    if (key) { state.kind = key; state.tool = "brush"; sync(); }
     return;
   }
-  if (state.tool === "fill") { snapshot(); floodFill(p.x, p.y, e.button === 2); draw(); autosave(); return; }
-  snapshot();
+  if (state.tool === "fill") {
+    if (e.button !== 2 && lockedKind(state.kind)) { sayLocked(state.kind); return; }
+    snapshot(); floodFill(p.x, p.y, e.button === 2); countPainted(); draw(); autosave(); return;
+  }
   const erase = e.button === 2 || state.tool === "erase";
+  if (!erase && lockedKind(state.kind)) { sayLocked(state.kind); return; }
+  snapshot();
   state.drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, erase, last: p, moved: false };
   if (state.tool === "brush" || state.tool === "erase") strokeTo(p.x, p.y, p.x, p.y, erase);
   draw();
@@ -494,6 +693,16 @@ cv.addEventListener("pointermove", e => {
     stage.scrollLeft = panStart.sl - (e.clientX - panStart.x);
     stage.scrollTop = panStart.st - (e.clientY - panStart.y);
     return;
+  }
+  if (state.drag && state.drag.mark) {
+    // The move joins the history on the first pixel of movement rather than on
+    // the press: taking hold of a point is not an edit, and Ctrl+Z should not
+    // have to be pressed twice to undo the stroke before it.
+    if (!state.drag.snap) { snapshot(); state.drag.snap = true; }
+    state.drag.moved = true;
+    state.drag.mark.x = Math.round(p.x + state.drag.dx);
+    state.drag.mark.y = Math.round(p.y + state.drag.dy);
+    renderMarks(); draw(); return;
   }
   if (!state.drag) { draw(); return; }
   state.drag.moved = true;
@@ -510,8 +719,8 @@ cv.addEventListener("pointermove", e => {
       c.strokeStyle = BY_KEY[state.kind][1];
       c.fillStyle = BY_KEY[state.kind][1];
       c.lineWidth = Math.max(1, state.brush);
-      const xs = state.mirror ? [state.drag.x0, c.canvas.width - state.drag.x0] : [state.drag.x0];
-      const xe = state.mirror ? [state.drag.x1, c.canvas.width - state.drag.x1] : [state.drag.x1];
+      const xs = state.mirror ? [state.drag.x0, mirrorX(state.drag.x0)] : [state.drag.x0];
+      const xe = state.mirror ? [state.drag.x1, mirrorX(state.drag.x1)] : [state.drag.x1];
       for (let i = 0; i < xs.length; i++) {
         if (state.tool === "line") {
           c.beginPath(); c.moveTo(xs[i], state.drag.y0); c.lineTo(xe[i], state.drag.y1); c.stroke();
@@ -527,6 +736,14 @@ cv.addEventListener("pointermove", e => {
 });
 window.addEventListener("pointerup", () => {
   panStart = null;
+  if (state.drag && state.drag.mark) {
+    const m = state.drag.mark;
+    const moved = state.drag.moved;
+    state.drag = null;
+    renderMarks(); autosave(); draw();
+    if (moved) note(m.id + " переставлена на " + m.x + "," + m.y + " — Ctrl+Z вернёт на прежнее место");
+    return;
+  }
   if (state.drag && state.drag.moved && ["line", "rect", "ellipse"].indexOf(state.tool) >= 0) {
     commitShape(state.drag.x0, state.drag.y0, state.drag.x1, state.drag.y1, state.drag.erase);
   }
@@ -540,20 +757,41 @@ stage.addEventListener("wheel", e => {
   if (!e.ctrlKey && !e.shiftKey) { e.preventDefault(); setZoom(state.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }
 }, { passive: false });
 
+const MOUNT_PREFIX = { engine: "E", gun: "G", rcs: "R" };
+function renderMountCounts() {
+  const el = document.getElementById("mountCounts");
+  if (!el) return;
+  el.textContent = ["engine", "gun", "rcs"].map(t => {
+    const n = state.marks.filter(m => m.type === t).length;
+    const spec = MOUNT_KINDS[t];
+    return spec.plural + " " + n + "/" + spec.cap + (n > spec.cap ? " — ПЕРЕБОР" : "");
+  }).join(" · ") + " · тяни точку мышью, правый клик удаляет";
+}
 function renderMarks() {
   const box = document.getElementById("marks");
   box.innerHTML = "";
-  let e2 = 0, g2 = 0;
-  for (const m of state.marks) m.id = (m.type === "engine" ? "E" + (++e2) : "G" + (++g2));
+  const seen = { engine: 0, gun: 0, rcs: 0 };
+  for (const m of state.marks) {
+    const pre = MOUNT_PREFIX[m.type];
+    m.id = pre ? pre + (++seen[m.type]) : "?";
+  }
   state.marks.forEach((m, i) => {
+    const spec = MOUNT_KINDS[m.type] || { label: m.type };
     const row = document.createElement("div");
-    row.innerHTML = "<span>" + m.id + " — " + m.type + " (" + m.x + "," + m.y + ") r" + m.r + "</span>";
+    row.innerHTML = "<span>" + m.id + " — " + spec.label + " (" + m.x + "," + m.y + ")</span>";
     const del = document.createElement("button");
     del.textContent = "×";
-    del.onclick = () => { state.marks.splice(i, 1); renderMarks(); draw(); autosave(); };
+    del.title = "удалить точку";
+    del.onclick = () => {
+      snapshot();
+      state.marks.splice(i, 1);
+      renderMarks(); draw(); autosave();
+      note("точка " + m.id + " удалена — Ctrl+Z вернёт её");
+    };
     row.appendChild(del);
     box.appendChild(row);
   });
+  renderMountCounts();
 }
 renderMarks();
 
@@ -567,6 +805,23 @@ document.getElementById("brush").oninput = e => {
   draw();
 };
 document.getElementById("filled").onchange = e => { state.filled = e.target.checked; };
+// The overlay lies over the drawing, so how much of the drawing it hides is a
+// number the author wants one way while tracing armour along a curve and another
+// way while placing a bridge. It was fixed at 58%.
+document.getElementById("maskAlpha").oninput = e => {
+  state.maskAlpha = +e.target.value / 100;
+  draw();
+};
+document.getElementById("showAllKinds").onclick = () => {
+  state.hidden = {};
+  sync();
+  note("все виды снова видны — разметка никуда не девалась");
+};
+document.getElementById("unlockAllKinds").onclick = () => {
+  state.locked = {};
+  sync();
+  note("замки сняты со всех видов — можно рисовать чем угодно");
+};
 document.getElementById("mirror").onchange = e => { state.mirror = e.target.checked; draw(); };
 document.getElementById("grid").onchange = e => { state.grid = e.target.checked; draw(); };
 document.getElementById("grid").checked = state.grid;
@@ -636,35 +891,51 @@ function setHull(img) {
   state.undo.length = 0; state.redo.length = 0;
   fit();
   draw();
+  // A smaller hull is a smaller canvas, so markings outside it are gone for good
+  // — the history is cleared here as well. Returning that fact lets the caller
+  // say so, instead of the work vanishing under a cheerful "загружен".
+  return !!keep && (img.width < keep.width || img.height < keep.height);
 }
 document.getElementById("hull").onchange = e => {
   const f = e.target.files[0];
   if (!f) return;
   const img = new Image();
   img.onload = () => {
-    setHull(img);
+    const lost = setHull(img);
     countPainted();
-    note("корпус " + img.width + "×" + img.height + " загружен — размечай секции");
+    note(lost
+      ? "корпус " + img.width + "×" + img.height + " меньше прежнего холста — разметка за краем не поместилась"
+      : "корпус " + img.width + "×" + img.height + " загружен — размечай секции");
     autosave();
   };
   img.onerror = () => note("не смог прочитать этот файл как PNG — попробуй другой");
   img.src = URL.createObjectURL(f);
 };
 
+// One answer to "which kind is this pixel", for the picker, the mask writer and
+// the check. Nearest rather than exact, because a mask that has been through any
+// image editor comes back with its edges blended — and the loader in the game
+// makes the same nearest-colour choice, for the same reason.
+function nearestKindInfo(r, g, b) {
+  let best = null, bestD = Infinity;
+  for (const k of KINDS) {
+    const c = RGB[k[0]];
+    const d = (r - c[0]) * (r - c[0]) + (g - c[1]) * (g - c[1]) + (b - c[2]) * (b - c[2]);
+    if (d < bestD) { bestD = d; best = k[0]; }
+  }
+  return { key: best, d: bestD };
+}
+function nearestKind(r, g, b) { return nearestKindInfo(r, g, b).key; }
+function hexOf(r, g, b) { return "#" + [r, g, b].map(v => v.toString(16).padStart(2, "0")).join(""); }
+
 function buildMask() {
   const src = maskCtx.getImageData(0, 0, maskCv.width, maskCv.height);
   const out = maskCtx.createImageData(maskCv.width, maskCv.height);
-  const table = KINDS.map(k => RGB[k[0]]);
   for (let i = 0; i < src.data.length; i += 4) {
     if (src.data[i + 3] < 128) continue;
-    let best = 0, bestD = 1e9;
-    for (let k = 0; k < table.length; k++) {
-      const dr = src.data[i] - table[k][0], dg = src.data[i + 1] - table[k][1], db = src.data[i + 2] - table[k][2];
-      const d = dr * dr + dg * dg + db * db;
-      if (d < bestD) { bestD = d; best = k; }
-    }
-    out.data[i] = table[best][0]; out.data[i + 1] = table[best][1];
-    out.data[i + 2] = table[best][2]; out.data[i + 3] = 255;
+    const c = RGB[nearestKind(src.data[i], src.data[i + 1], src.data[i + 2])];
+    out.data[i] = c[0]; out.data[i + 1] = c[1];
+    out.data[i + 2] = c[2]; out.data[i + 3] = 255;
   }
   return out;
 }
@@ -695,7 +966,11 @@ function download(name, blob) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
-function note(text) { document.getElementById("note").textContent = text; }
+function note(text) {
+  const el = document.getElementById("noteText");
+  if (el) el.textContent = text;
+  else document.getElementById("note").textContent = text;
+}
 function countPainted() {
   const el = document.getElementById("paintCount");
   if (!el) return;
@@ -737,22 +1012,9 @@ function applyStats(s) {
   document.getElementById("fDesc").value = s.description || "";
 }
 
-document.getElementById("export").onclick = () => {
-  if (!state.hull) { note("сначала загрузи корпус PNG"); return; }
-  const name = shipName();
-  download(name + ".png", dataURLtoBlob(hullDataURL()));
-  download(name + ".sections.png", dataURLtoBlob(maskDataURL()));
-  const ship = Object.assign({ format: "hulkfall-ship/1" }, stats(), {
-    size: { w: maskCv.width, h: maskCv.height },
-    sections: KINDS.map(k => ({ kind: k[0], rgb: k[1] })),
-    mounts: state.marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r })),
-  });
-  download(name + ".json", new Blob([JSON.stringify(ship, null, 2)], { type: "application/json" }));
-  note("выгружено: " + name + ".png, " + name + ".sections.png, " + name + ".json — эти три файла и нужны игре");
-};
-
 function projectJSON() {
   return JSON.stringify(Object.assign({ format: "hulkfall-shipyard/1" }, stats(), {
+    size: { w: maskCv.width, h: maskCv.height },
     hull: hullDataURL(),
     sections: maskDataURL(),
     mounts: state.marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r })),
@@ -780,35 +1042,70 @@ function loadProject(p) {
   if (!p.hull) { note("в проекте нет картинки корпуса"); return; }
   const img = new Image();
   img.onload = () => {
-    setHull(img);
-    if (p.sections) {
-      const m = new Image();
-      m.onload = () => {
-        maskCtx.clearRect(0, 0, maskCv.width, maskCv.height);
-        maskCtx.drawImage(m, 0, 0);
-        state.marks = (p.mounts || []).map(x => ({ type: x.type, x: x.x, y: x.y, r: x.r, id: "" }));
-        renderMarks(); draw();
-        note("проект открыт: " + (p.name || "") + " — можно продолжать");
-      };
-      m.src = p.sections;
-    }
+    const lost = setHull(img);
+    const tail = lost ? " — но корпус меньше картинки разметки, край обрезан"
+                      : " — можно продолжать";
+    if (!p.sections) { note("проект открыт: " + (p.name || "") + " (разметки в нём не было)" + tail); return; }
+    const m = new Image();
+    m.onload = () => {
+      maskCtx.clearRect(0, 0, maskCv.width, maskCv.height);
+      maskCtx.drawImage(m, 0, 0);
+      state.marks = (p.mounts || []).map(x => ({ type: x.type, x: x.x, y: x.y, r: x.r, id: "" }));
+      renderMarks(); sync();
+      note("проект открыт: " + (p.name || "") + tail);
+    };
+    m.src = p.sections;
   };
   img.src = p.hull;
 }
 
 let autosaveTimer = 0;
+
+// ── the autosave, which is only an autosave if it comes back ────────────────
+//
+// It was written on every edit and never read. The note said "автосохранение в
+// браузере", closing the tab lost the work anyway, and that is the worst kind of
+// safety net: one that is believed. It is offered on the next visit now — and
+// offered rather than loaded by force, because a drawing that opens itself over
+// somebody's new work is another way to lose the same evening.
+const AUTOSAVE_KEY = "hulkfall.shipyard.autosave";
+// Set while the self-test runs: the hull it builds is not the author's work, and
+// an autosave of it would overwrite the real thing on the way out of the page.
+let testing = false;
+function writeAutosave() {
+  if (!state.hull || testing) return false;
+  try {
+    localStorage.setItem(AUTOSAVE_KEY, projectJSON());
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+function readAutosave() {
+  try { return localStorage.getItem(AUTOSAVE_KEY); } catch (err) { return null; }
+}
 function autosave() {
-  if (!state.hull) return;
+  if (!state.hull || testing) return;
   clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem("hulkfall.shipyard.autosave", projectJSON());
-      note("автосохранение в браузере (Ctrl+S — файл проекта)");
-    } catch (err) {
-      note("автосохранение не влезло в память браузера — сохрани файл проекта (Ctrl+S)");
-    }
+    if (writeAutosave()) note("автосохранение в браузере (Ctrl+S — файл проекта)");
+    else note("автосохранение не влезло в память браузера — сохрани файл проекта (Ctrl+S)");
   }, 1500);
 }
+// The last stroke is still inside the debounce window when the tab goes away, so
+// the write happens once more on the way out — synchronously, because a timer
+// set here never gets to run.
+window.addEventListener("beforeunload", () => { if (state.hull) writeAutosave(); });
+document.getElementById("restore").onclick = () => {
+  const raw = readAutosave();
+  if (!raw) { note("в браузере ничего не сохранено"); return; }
+  try {
+    loadProject(JSON.parse(raw));
+    document.getElementById("restore").style.display = "none";
+  } catch (err) {
+    note("автосохранение не разобралось: " + err.message);
+  }
+};
 
 // ── the grid the game will cut the hull into ─────────────────────────────────
 //
@@ -879,6 +1176,7 @@ function paintCell(cx, cy, mode) {
 
 function autoOutline() {
   if (!state.hull) { note("сначала загрузи корпус"); return; }
+  if (lockedKind("armor")) { sayLocked("armor"); return; }
   snapshot();
   const { solid, cols, rows } = solidCells();
   for (let cy = 0; cy < rows; cy++) {
@@ -903,6 +1201,7 @@ function autoOutline() {
 
 function autoFill() {
   if (!state.hull) { note("сначала загрузи корпус"); return; }
+  if (lockedKind("structure")) { sayLocked("structure"); return; }
   snapshot();
   const { solid, cols, rows } = solidCells();
   for (let cy = 0; cy < rows; cy++) {
@@ -934,10 +1233,16 @@ function validate() {
   const w = maskCv.width, h = maskCv.height;
   const img = maskCtx.getImageData(0, 0, w, h).data;
   const counts = {};
+  let junk = 0;
   for (let i = 0; i < img.length; i += 4) {
     if (img[i + 3] < 128) continue;
-    const hex = "#" + [img[i], img[i + 1], img[i + 2]].map(v => v.toString(16).padStart(2, "0")).join("");
-    for (const k of KINDS) if (k[1].toLowerCase() === hex) { counts[k[0]] = (counts[k[0]] || 0) + 1; break; }
+    const info = nearestKindInfo(img[i], img[i + 1], img[i + 2]);
+    counts[info.key] = (counts[info.key] || 0) + 1;
+    // Thirty units per channel away from every palette colour is not a shade of
+    // a section, it is something else — a mask that came back from an image
+    // editor with a filter on it. The game will still read it, as the nearest
+    // kind, so this is a warning about intent rather than about loading.
+    if (info.d > 900) junk++;
   }
   const total = Object.keys(counts).reduce((a, k) => a + counts[k], 0);
   const has = k => (counts[k] || 0) > 0;
@@ -951,11 +1256,36 @@ function validate() {
                        : ["warn", "нет лонжеронов: крупный корабль не развалится по секциям"]);
   out.push(has("armor") || has("armor_heavy") ? ["ok", "обшивка есть"]
                                               : ["warn", "нет брони: попадания сразу пойдут в нутро"]);
+  if (junk > 0)
+    out.push(["warn", "чужой цвет в разметке: " + junk + " px — игра отнесёт их к ближайшему виду"]);
 
   const nEng = state.marks.filter(m => m.type === "engine").length;
   const nGun = state.marks.filter(m => m.type === "gun").length;
-  out.push(nEng > 0 ? ["ok", "сопел: " + nEng] : ["warn", "нет точек сопел — выхлоп негде рисовать"]);
-  out.push(nGun > 0 ? ["ok", "гнёзд: " + nGun] : ["warn", "нет гнёзд орудий — стволы негде рисовать"]);
+  const nRcs = state.marks.filter(m => m.type === "rcs").length;
+  out.push(nEng > 0 ? ["ok", "сопел: " + nEng + " из " + MOUNT_KINDS.engine.cap]
+                    : ["warn", "нет точек сопел — выхлоп негде рисовать"]);
+  out.push(nGun > 0 ? ["ok", "гнёзд: " + nGun + " из " + MOUNT_KINDS.gun.cap]
+                    : ["warn", "нет гнёзд орудий — стволы негде рисовать"]);
+  out.push(nRcs > 0 ? ["ok", "рсу: " + nRcs + " из " + MOUNT_KINDS.rcs.cap]
+                    : ["warn", "нет точек рсу — маневровые негде рисовать"]);
+  // The caps are the game's own arrays. A hull past one is not a richer hull: the
+  // reader takes the first eight nozzles and the ninth is drawn in the editor and
+  // nowhere else, which is a difference nobody finds by looking at the ship.
+  for (const t of ["engine", "gun", "rcs"]) {
+    const spec = MOUNT_KINDS[t];
+    const n = state.marks.filter(m => m.type === t).length;
+    if (n > spec.cap) out.push(["bad", spec.plural + ": " + n + ", а игра читает только " + spec.cap]);
+  }
+  // A mount outside the silhouette is a mount with no pixels under it: the
+  // plume and the barrel are drawn from the point outwards, and the anchor the
+  // reader takes is whatever the artwork has there.
+  const outside = state.hullAlpha ? state.marks.filter(m => {
+    const mx = Math.max(0, Math.min(w - 1, Math.round(m.x)));
+    const my = Math.max(0, Math.min(h - 1, Math.round(m.y)));
+    return state.hullAlpha[(my * w + mx) * 4 + 3] <= 24;
+  }) : [];
+  if (outside.length)
+    out.push(["warn", "точки вне корпуса: " + outside.map(m => m.id).join(", ") + " — под ними нет обшивки"]);
 
   const { solid, cols, rows } = solidCells();
   let nSolid = 0;
@@ -1014,9 +1344,11 @@ function hullFromMask() {
 document.getElementById("hullFromMask").onclick = hullFromMask;
 
 // The export needs artwork; say so in terms of the button that makes it rather
-// than refusing flatly.
-const oldExport = document.getElementById("export");
-oldExport.onclick = () => {
+// than refusing flatly. This is the only export handler: an earlier one had been
+// left above it, and the second assignment had been quietly overwriting it since
+// the day the hint was added.
+const exportBtn = document.getElementById("export");
+exportBtn.onclick = () => {
   if (!state.hull) { note("нет корпуса: нажми «сделать корпус из разметки» или загрузи свой PNG"); return; }
   const name = shipName();
   download(name + ".png", dataURLtoBlob(hullDataURL()));
@@ -1027,7 +1359,7 @@ oldExport.onclick = () => {
     mounts: state.marks.map(m => ({ type: m.type, x: m.x, y: m.y, r: m.r })),
   });
   download(name + ".json", new Blob([JSON.stringify(ship, null, 2)], { type: "application/json" }));
-  note("выгружено: " + name + ".png, " + name + ".sections.png, " + name + ".json");
+  note("выгружено: " + name + ".png, " + name + ".sections.png, " + name + ".json — эти три файла и нужны игре");
 };
 
 document.getElementById("autoOutline").onclick = autoOutline;
@@ -1042,6 +1374,204 @@ countPainted();
 fit();
 sync();
 note("Можно рисовать сразу. Корпус PNG лучше загрузить первым: холст примет его размер, а нарисованное сохранится.");
+
+// What was left unsaved in this browser last time. Offered, not restored: the
+// page cannot know whether the person in front of it came back for that drawing
+// or for a new one.
+const savedRaw = readAutosave();
+if (savedRaw) {
+  let what = "";
+  try {
+    const p = JSON.parse(savedRaw);
+    what = " «" + (p.name || "без имени") + "»" + (p.class ? " (" + p.class + ")" : "");
+  } catch (err) { what = ""; }
+  document.getElementById("restore").style.display = "";
+  note("в браузере лежит несохранённая работа" + what + " — кнопка справа вернёт её");
+}
+// ── self-test ────────────────────────────────────────────────────────────────
+//
+// One file, no build step, nothing to compile: a rename that leaves a call
+// behind, a mirror that maps to the wrong pixel, a check that stops noticing a
+// missing bridge — all of it would ship unseen. `shipyard.html#selftest` runs the
+// editor's own arithmetic inside the page and prints one line per claim, and
+// tools/shipyard-check.sh runs the same page in a headless browser so that
+// verify.sh can fail on a FAIL line. Every claim is about the editor and not
+// about the browser: a synthetic hull, no files, no clicks, no layout.
+function selfTest() {
+  const out = [];
+  const check = (name, ok, detail) => out.push((ok ? "PASS " : "FAIL ") + name + (!ok && detail ? " — " + detail : ""));
+  const fill = (kind, x, y, w, h) => {
+    maskCtx.save();
+    maskCtx.globalCompositeOperation = "source-over";
+    maskCtx.fillStyle = BY_KEY[kind][1];
+    maskCtx.fillRect(x, y, w, h);
+    maskCtx.restore();
+  };
+  const painted = () => {
+    const d = maskCtx.getImageData(0, 0, maskCv.width, maskCv.height).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 8) n++;
+    return n;
+  };
+  const pixel = (x, y) => {
+    const d = maskCtx.getImageData(x, y, 1, 1).data;
+    return d[3] < 8 ? null : nearestKind(d[0], d[1], d[2]);
+  };
+  const hullCanvas = (size, opaque) => {
+    const c = document.createElement("canvas");
+    c.width = size; c.height = size;
+    const cc = c.getContext("2d");
+    cc.fillStyle = "#8a8a8a";
+    cc.fillRect(0, 0, opaque ? size : size / 2, opaque ? size : size / 2);
+    return c;
+  };
+  const fresh = (size, opaque) => {
+    setHull(hullCanvas(size, opaque !== false));
+    maskCtx.clearRect(0, 0, maskCv.width, maskCv.height);
+    state.marks = [];
+    state.kind = "armor";
+    state.locked = {};
+    state.hidden = {};
+    state.mirror = false;
+    state.tool = "brush";
+    renderMarks();
+  };
+
+  let bad = "";
+  for (const k of KINDS) {
+    const c = RGB[k[0]];
+    if (nearestKind(c[0], c[1], c[2]) !== k[0]) bad += k[0] + " ";
+  }
+  check("каждый цвет палитры читается как свой вид", bad === "", "не узнаны: " + bad);
+
+  bad = "";
+  for (const k of KINDS) {
+    const c = RGB[k[0]];
+    for (const j of [-8, 8]) {
+      if (nearestKind(c[0] + j, c[1] - j, c[2] + j) !== k[0]) bad += k[0] + "(" + j + ") ";
+    }
+  }
+  check("оттенок в стороне от палитры попадает в тот же вид", bad === "", bad);
+
+  fresh(64);
+  check("зеркало отражает на противоположный край",
+        mirrorX(0) === 63 && mirrorX(63) === 0 && mirrorX(mirrorX(20)) === 20, "mirrorX(0)=" + mirrorX(0));
+
+  fresh(64);
+  state.mirror = true;
+  state.brush = 4;
+  strokeTo(10, 32, 10, 32, false);
+  state.mirror = false;
+  check("мазок с зеркалом попадает туда же, куда копирование половины",
+        pixel(10, 32) === "armor" && pixel(53, 32) === "armor" && pixel(32, 32) === null,
+        "10=" + pixel(10, 32) + " 53=" + pixel(53, 32) + " 32=" + pixel(32, 32));
+
+  fresh(64);
+  autoOutline();
+  check("обводка кладёт ровно рамку клеток",
+        painted() === 12 * 256 && pixel(8, 8) === "armor" && pixel(32, 32) === null, "px=" + painted());
+  autoFill();
+  check("заливка кладёт нутро и не трогает рамку",
+        painted() === 16 * 256 && pixel(32, 32) === "structure" && pixel(8, 8) === "armor", "px=" + painted());
+
+  fresh(64);
+  autoOutline();
+  autoFill();
+  fill("bridge", 16, 16, 16, 16);
+  fill("engine", 16, 48, 16, 16);
+  fill("weapon", 32, 16, 16, 16);
+  fill("spar", 32, 32, 16, 16);
+  const full = validate();
+  check("корабль со всем нужным проходит проверку",
+        full.filter(r => r[0] === "bad").length === 0, JSON.stringify(full.filter(r => r[0] === "bad")));
+  maskCtx.clearRect(16, 16, 16, 16);
+  check("без мостика проверка ругается",
+        validate().some(r => r[0] === "bad" && /мостик/i.test(r[1])));
+
+  fresh(64);
+  fill("bridge", 16, 16, 16, 16);
+  autoFill();
+  check("заливка не затирает уже поставленное", pixel(24, 24) === "bridge" && pixel(8, 8) === "structure",
+        "центр=" + pixel(24, 24) + " рамка=" + pixel(8, 8));
+
+  fresh(64);
+  for (let i = 0; i < 12; i++) placeMount("engine", 4 + i, 60);
+  check("сопел не больше, чем игра читает",
+        state.marks.filter(m => m.type === "engine").length === MOUNT_KINDS.engine.cap,
+        "поставлено " + state.marks.length);
+
+  fresh(64);
+  state.mirror = true;
+  placeMount("gun", 10, 20);
+  state.mirror = false;
+  const pair = state.marks.filter(m => m.type === "gun");
+  check("зеркало ставит пару точек", pair.length === 2 && pair[1].x === mirrorX(10), JSON.stringify(pair.map(m => m.x)));
+
+  fresh(64);
+  placeMount("gun", 10, 20);
+  undo();
+  const gone = state.marks.length;
+  redo();
+  check("Ctrl+Z снимает точку, Ctrl+Y возвращает", gone === 0 && state.marks.length === 1,
+        "после отмены " + gone + ", после возврата " + state.marks.length);
+
+  fresh(64);
+  state.locked = { armor: true };
+  autoOutline();
+  check("запертый вид обводка не рисует", painted() === 0, "px=" + painted());
+  state.locked = {};
+
+  fresh(64);
+  autoOutline();
+  const before = painted();
+  state.hidden = { armor: true };
+  const overlay = overlayCanvas();
+  check("скрытый вид не стирается, а просто не рисуется",
+        overlay !== maskCv && painted() === before && pixel(8, 8) === "armor", "px=" + painted());
+  state.hidden = {};
+
+  fresh(64, false);
+  placeMount("gun", 60, 60);
+  check("точка вне корпуса попадает в замечания",
+        validate().some(r => r[0] === "warn" && /вне корпуса/.test(r[1])),
+        JSON.stringify(validate().filter(r => r[0] !== "ok")));
+
+  fresh(64);
+  placeMount("rcs", 8, 8);
+  const proj = JSON.parse(projectJSON());
+  check("проект несёт точки, размер и имя",
+        proj.size.w === 64 && proj.mounts.length === 1 && proj.mounts[0].type === "rcs",
+        JSON.stringify(proj.mounts) + " " + JSON.stringify(proj.size));
+
+  fresh(64);
+  fill("sensor", 0, 0, 16, 16);
+  const mask = buildMask();
+  let onlyPalette = true;
+  for (let i = 0; i < mask.data.length; i += 4) {
+    if (mask.data[i + 3] === 0) continue;
+    const hex = hexOf(mask.data[i], mask.data[i + 1], mask.data[i + 2]);
+    if (!KINDS.some(k => k[1].toLowerCase() === hex)) { onlyPalette = false; break; }
+  }
+  check("маска на выгрузку состоит только из цветов палитры", onlyPalette);
+
+  return out;
+}
+
+if (location.hash.indexOf("selftest") >= 0) {
+  testing = true;
+  const results = selfTest();
+  const passed = results.filter(r => r.indexOf("PASS ") === 0).length;
+  const failed = results.length - passed;
+  const summary = "SELFTEST " + (failed ? "FAIL" : "OK") + ": " + passed + " passed, " + failed + " failed";
+  const pre = document.createElement("pre");
+  pre.id = "selftest";
+  pre.style.cssText = "position:fixed;inset:0;margin:0;z-index:99;background:#0b0d13;color:#e8e6df;" +
+                      "padding:16px;overflow:auto;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap";
+  pre.textContent = "самопроверка верфи (холст на экране — тестовый, твоя работа не тронута)\n\n" +
+                    results.join("\n") + "\n" + summary;
+  document.body.appendChild(pre);
+  document.title = summary;
+}
 </script>
 </body>
 </html>

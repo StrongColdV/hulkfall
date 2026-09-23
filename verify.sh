@@ -135,6 +135,26 @@ else
   bad "GDScript parse" "$gd_bad of $gd_files fail — $gd_first"
 fi
 
+# ── the shipyard editor ──────────────────────────────────────────────────────
+#
+# One HTML file with no build step, so nothing above can see it: the C suite does
+# not load it and Godot never runs it. It carries its own checks in `#selftest`
+# mode and tools/shipyard-check.sh runs them in a headless browser — the editor is
+# where the ships are drawn, and the arithmetic it does (mirroring, the cell grid,
+# the nearest-colour read) is the arithmetic the game then acts on. No chromium
+# on the machine means a skipped row, not a red one: no browser is needed to
+# build this game.
+if command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1 ||
+   command -v google-chrome >/dev/null 2>&1 || command -v google-chrome-stable >/dev/null 2>&1; then
+  if shipyard_out=$("$ROOT/tools/shipyard-check.sh" 2>&1); then
+    ok "shipyard editor" "$(printf '%s\n' "$shipyard_out" | sed 's/^ *shipyard: //')"
+  else
+    bad "shipyard editor" "$(printf '%s\n' "$shipyard_out" | tr '\n' ' ' | sed 's/  */ /g')"
+  fi
+else
+  row "shipyard editor" "skipped (no chromium)"
+fi
+
 # ── the Godot build ──────────────────────────────────────────────────────────
 if [ "$quick" = "0" ]; then
   cd "$ROOT/godot" || exit 1
