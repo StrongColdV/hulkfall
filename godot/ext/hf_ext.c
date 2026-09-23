@@ -202,8 +202,11 @@ typedef struct {
   hf_method_id id;
   hf_val_kind ret;
   int n_args;
-  hf_val_kind args[5];
-  const char *arg_names[5];
+  // Six, because `set_input` grew: the turn axis is a sixth argument. The table
+  // entry that did not fit was a *warning* rather than an error, and the method
+  // would have been registered with its last argument quietly cut off.
+  hf_val_kind args[6];
+  const char *arg_names[6];
 } hf_method_def;
 
 // The whole surface. Adding a method means adding a row here and a case in
@@ -227,8 +230,11 @@ static const hf_method_def METHODS[] = {
      {"index", "meta", "out"}},
     {"design_count", HF_M_DESIGN_COUNT, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
     {"reset_input", HF_M_RESET_INPUT, HF_V_VOID, 0, {HF_V_VOID}, {NULL}},
-    {"set_input", HF_M_SET_INPUT, HF_V_VOID, 5, {HF_V_FLOAT, HF_V_FLOAT, HF_V_FLOAT, HF_V_FLOAT, HF_V_BOOL},
-     {"thrust_x", "thrust_y", "aim_x", "aim_y", "firing"}},
+    // Six arguments now: the sixth is the keyboard's turn axis, which is how a
+    // player points a hull without pointing the mouse at where they want to go.
+    {"set_input", HF_M_SET_INPUT, HF_V_VOID, 6,
+     {HF_V_FLOAT, HF_V_FLOAT, HF_V_FLOAT, HF_V_FLOAT, HF_V_BOOL, HF_V_FLOAT},
+     {"thrust_x", "thrust_y", "aim_x", "aim_y", "firing", "turn"}},
     {"last_error", HF_M_LAST_ERROR, HF_V_STRING, 0, {HF_V_VOID}, {NULL}},
     {"sprite_table_size", HF_M_SPRITE_TABLE_SIZE, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
     // The caller must size the snapshot buffers before calling snapshot(). The
@@ -489,6 +495,7 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
         b->aim_y = (float)a[3].f;
         b->aim_valid = true;
         b->firing_hold = a[4].i != 0;
+        b->in_turn = (float)a[5].f;
       }
       return;
 
@@ -812,7 +819,7 @@ static void hf_method_ptrcall(void *method_userdata, GDExtensionClassInstancePtr
   hf_sim *s = sim_of(p_instance);
   if (!m || !s) return;
 
-  hf_value args[5];
+  hf_value args[6];
   memset(args, 0, sizeof args);
   for (int i = 0; i < m->n_args; i++) {
     args[i].kind = m->args[i];
@@ -870,7 +877,7 @@ static void hf_method_call(void *method_userdata, GDExtensionClassInstancePtr p_
   // writes and be destroyed, leaving the caller's array untouched. The failure
   // is invisible — no error, just an empty result — which is exactly the kind
   // of bug that costs an afternoon.
-  hf_value args[5];
+  hf_value args[6];
   memset(args, 0, sizeof args);
   for (int i = 0; i < m->n_args; i++) {
     const GDExtensionVariantType vt = variant_of(m->args[i]);

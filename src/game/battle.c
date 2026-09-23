@@ -2009,10 +2009,18 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   // player for control of their own guns: you would aim at something and the
   // hull would rotate away to face whatever the game preferred. With fixed
   // weapons that is not a quirk, it is an unplayable game.
+  // Steering, in the order the player expects it: a held turn key turns the hull
+  // and owns the decision; otherwise the pointer steers, as it always has. A fit
+  // built around barbettes never steers with the pointer — a broadside fights
+  // where it is pointed and the cursor is a gun aim, not a course.
+  const bool broadside = hf_fit_is_broadside(b->weapons, b->n_weapons);
   float want = p->rot;
-  if (b->aim_valid) {
+  if (b->in_turn > 0.01f || b->in_turn < -0.01f) {
+    const float rate = HF_PLAYER_TURN * hf_ship_manoeuvre(p) * dt;
+    want = p->rot + (b->in_turn > 0.0f ? rate : -rate);
+  } else if (b->aim_valid && !broadside) {
     want = atan2f(b->aim_x - p->x, -(b->aim_y - p->y));
-  } else if (sp2 > 100.0f) {
+  } else if (sp2 > 100.0f && !broadside) {
     want = atan2f(p->vx, -p->vy);
   }
   float d = want - p->rot;

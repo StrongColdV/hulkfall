@@ -1751,13 +1751,22 @@ var manual_mouse := Vector2.ZERO
 
 func sample_input() -> void:
 	var thrust := Vector2.ZERO
+	var turn := 0.0
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
 		thrust.y -= 1.0
 	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
 		thrust.y += 1.0
+	# A/D turn the hull and Q/E slide it sideways. WASD used to be a strafe pad
+	# with the nose following the pointer, which meant a ship could only be pointed
+	# at the cursor — and a broadside cruiser, whose guns are on its flanks, could
+	# not be fought at all.
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
-		thrust.x -= 1.0
+		turn -= 1.0
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		turn += 1.0
+	if Input.is_key_pressed(KEY_Q):
+		thrust.x -= 1.0
+	if Input.is_key_pressed(KEY_E):
 		thrust.x += 1.0
 
 	var firing := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_SPACE)
@@ -1798,7 +1807,7 @@ func sample_input() -> void:
 		else:
 			return
 
-	sim.set_input(thrust.x, thrust.y, mouse.x, mouse.y, firing)
+	sim.set_input(thrust.x, thrust.y, mouse.x, mouse.y, firing, turn)
 
 # ── drawing ──────────────────────────────────────────────────────────────────
 

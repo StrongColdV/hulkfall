@@ -224,6 +224,11 @@ typedef struct {
   // derived, because a person aims with the mouse and a bot aims at where its
   // target is going to be — and the ship cannot tell the difference.
   float in_x, in_y;
+  // Keyboard steering, -1..1. Held, it turns the hull at the ship's own turn
+  // rate and the pointer stops steering; released, the old behaviour is back.
+  // A fit built around barbettes never steers with the pointer at all — that is
+  // what a broadside is.
+  float in_turn;
   float aim_x, aim_y;
   bool aim_valid;
   bool firing_hold; // player asked to hold fire (unused for now, but wired)

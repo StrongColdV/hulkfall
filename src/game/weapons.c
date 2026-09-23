@@ -319,6 +319,14 @@ bool hf_mount_in_arc(uint8_t mount, float off, float arc) {
   return fabsf(off) <= arc;
 }
 
+bool hf_fit_is_broadside(const hf_weapon *weapons, int n) {
+  for (int i = 0; i < n; i++) {
+    if (weapons[i].id >= HF_WPN_COUNT) continue;
+    if (HF_WEAPONS[weapons[i].id].mount == HF_MOUNT_BROADSIDE) return true;
+  }
+  return false;
+}
+
 uint16_t hf_weapon_all_mods(const hf_weapon *w) {
   if (!w) return 0;
   uint16_t packed = 0;
