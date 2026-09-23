@@ -1585,7 +1585,14 @@ static void break_up(hf_ship *s, hf_hit_result *r) {
     s->n_alive--;
     any_core = true;
   }
-  if (any_core) {
+  // How the ship died decides what the player sees, and it used to be the same
+  // event either way: a hull whose spine failed and a hull whose reactor went
+  // off both ended in one blast at the centre, which is why the user reported
+  // that sometimes an enemy splits apart with sparks and drifts out of the
+  // fight and sometimes explodes, as if it were a coin toss. It is not a coin
+  // toss — it is the cause — so the two are drawn differently now.
+  const bool blew_up = (s->breaking == HF_CATA_DETONATION);
+  if (any_core && blew_up) {
     // The reactor is not left behind as an island: it goes off, at the middle
     // of the ship, as the last thing the hull does.
     if (r->n_detonations < HF_MAX_DETONATIONS) {
@@ -1593,6 +1600,31 @@ static void break_up(hf_ship *s, hf_hit_result *r) {
       det->x = s->x;
       det->y = s->y;
       det->r = s->design->length * 0.85f;
+    }
+    // And it is a *big* ship going up, so it goes up more than once. The radius
+    // of a blast already scaled with the hull; the number of them did not, and
+    // that is the half of "the explosion does not match the size of the ship"
+    // that a single fireball cannot fix. One secondary per dozen modules, up to
+    // what the record holds, thrown around the hull's own length.
+    const int secondaries = d->n_mods / 12;
+    for (int i = 0; i < secondaries && r->n_detonations < HF_MAX_DETONATIONS; i++) {
+      const int mod = (i * 7 + 3) % d->n_mods;
+      const float cr = cosf(s->rot), sr = sinf(s->rot);
+      hf_detonation *det = &r->detonations[r->n_detonations++];
+      det->x = s->x + d->mods[mod].wx * cr - d->mods[mod].wy * sr;
+      det->y = s->y + d->mods[mod].wx * sr + d->mods[mod].wy * cr;
+      det->r = s->design->length * (0.30f + 0.10f * (float)(i % 3));
+    }
+  } else if (any_core) {
+    // Structural death: the hull has nothing holding it together and it comes
+    // apart where it stands. A small flash at the break, no fireball — what the
+    // player is meant to see is the ship separating and drifting, with the
+    // pieces still lit by their own fires.
+    if (r->n_detonations < HF_MAX_DETONATIONS) {
+      hf_detonation *det = &r->detonations[r->n_detonations++];
+      det->x = s->x;
+      det->y = s->y;
+      det->r = s->design->length * 0.22f;
     }
   }
 
@@ -1826,14 +1858,20 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
       }
     }
     const bool command_lost = has_bridge ? !bridge_alive : !any_core;
+    // Why it died, recorded where the death happens. A hull that went up with
+    // its own reactor or magazine has to be drawn as an explosion and a hull
+    // whose frame failed has to be drawn as a hull coming apart — and until
+    // this line existed nothing ever set the detonation cause at all, so the
+    // two were the same event drawn once.
+    if (command_lost) {
+      s->breaking = (r.n_detonations > 0) ? HF_CATA_DETONATION : HF_CATA_BREAKUP;
+    }
     // A large hull does not vanish when its bridge goes: it stops fighting and
     // comes apart, on the same fuse the loss of its spine lights. That is the
     // difference between a ship being defeated and a ship being deleted, and it
     // is also what keeps the break-up — the thing this game is for — happening
     // when the player aims at the command section instead of at the frame.
-    if (command_lost && s->design->size >= HF_SIZE_DESTROYER && !s->destroyed && s->fuse <= 0.0f &&
-        s->breaking == HF_CATA_NONE) {
-      s->breaking = HF_CATA_BREAKUP;
+    if (command_lost && s->design->size >= HF_SIZE_DESTROYER && !s->destroyed && s->fuse <= 0.0f) {
       s->fuse = HF_BREAK_FUSE;
       r.fuse_lit = true;
       s->destroyed = false;
@@ -2061,7 +2099,10 @@ hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng
     fire_tick(s, &r, dt);
     if (r.mods_destroyed > 0) {
       s->destroyed = !any_core_alive(s);
-      if (s->destroyed) r.core_lost = true;
+      if (s->destroyed) {
+        r.core_lost = true;
+        s->breaking = (r.n_detonations > 0) ? HF_CATA_DETONATION : HF_CATA_BREAKUP;
+      }
     }
   }
 
