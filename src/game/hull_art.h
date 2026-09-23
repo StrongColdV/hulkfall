@@ -67,6 +67,12 @@ typedef struct {
   int size_class;  // hf_size_class, kept as int so this header owes ship.h nothing
   float length;    // world units, nose to tail
   SDL_Surface *sprite;
+  // The section map drawn in the shipyard: one flat colour per kind of module,
+  // painted over the artwork by the author. When it is there it *is* the
+  // anatomy — the bridge is where the author put it — and the guesses below
+  // (nearest the middle is the reactor, three straight rows are a flight deck)
+  // are what happens when a hull arrives without one.
+  SDL_Surface *sections;
   hf_hull_grid grid;
   // Where the hull sits inside its own sprite, normalized to -0.5..0.5 nose to
   // tail and across. The drawing is exported with whatever margin the author
