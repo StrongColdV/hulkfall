@@ -239,6 +239,31 @@ typedef struct {
   // nothing measures is a hope.
   uint32_t rebuilds;
 
+  // Fire, per module. Until this existed, "on fire" was a number on the hull:
+  // it made smoke and it told the player the wreck was about to come apart, and
+  // it did nothing at all. A fire that spreads along the module graph, eats hit
+  // points, and sets off what it reaches turns a hull that has been hurt into a
+  // hull that is *going*, which is the difference between a health bar and a
+  // ship coming apart.
+  //
+  //   fire   intensity 0..255. Grows where plates are torn open, spreads to
+  //          whatever is next to it, and dies down when there is nothing left
+  //          to burn.
+  //   cook   a fuse, in hundredths of a second, for the modules that go off when
+  //          they burn — fuel, magazines, the reactor. Deterministic: a burning
+  //          magazine has a known number of seconds left, which is what makes
+  //          "get clear of it" a decision the player can make.
+  //
+  // Nothing here draws from the battle's RNG. Fire is a consequence of where the
+  // damage is, not a roll, so a fight can be reasoned about and a change to the
+  // smoke cannot move it.
+  uint8_t fire[HF_MOD_MAX];
+  uint8_t cook[HF_MOD_MAX];
+  float fire_carry; // fractional hit point of burn damage, so a rate can be a rate
+  float spread_acc; // and the same idea for a fire crossing into the next module
+  float decay_carry; // and for a fire dying down, which is a rate like any other
+  uint8_t n_fires;
+
   float flash;    // 1 on the tick of a hit, decaying — drives the white flash
   float burn;     // 0..1, how badly the hull is on fire
   float burn_emit; // smoke accumulator, so burning costs particles at a rate
@@ -265,6 +290,12 @@ void hf_ship_detach(hf_ship *s);
 // Restores full durability, keeping the design, the position and the velocity.
 // Test seam: see damage.c. Kills one module and rebuilds, no damage model.
 void hf_ship_kill_module_for_test(hf_ship *s, SDL_Renderer *ren, int idx);
+// Test seam: sets a module alight, so a fire can be measured without first
+// arranging the hit that would have started it.
+void hf_ship_ignite_for_test(hf_ship *s, int idx, float strength);
+
+// How much of the hull is on fire, 0..1. For the HUD and for the tests.
+float hf_ship_fire_fraction(const hf_ship *s);
 
 void hf_ship_heal(hf_ship *s);
 

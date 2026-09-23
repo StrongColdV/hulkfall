@@ -87,6 +87,12 @@ void hf_ship_heal(hf_ship *s) {
   s->shield = s->shield_max;
   s->armor = s->armor_max;
   s->destroyed = false;
+  memset(s->fire, 0, sizeof s->fire);
+  memset(s->cook, 0, sizeof s->cook);
+  s->fire_carry = 0.0f;
+  s->spread_acc = 0.0f;
+  s->decay_carry = 0.0f;
+  s->n_fires = 0;
   s->burn = 0.0f;
   s->flash = 0.0f;
   s->dirty = true;
@@ -916,6 +922,15 @@ static int collect_chunks(hf_ship *s, hf_hit_result *r, const uint8_t *forced) {
 // than an exact grid lookup means a hit that lands just off the hull, or in a
 // hole that is already there, still finds something to break instead of
 // silently doing nothing.
+// A hull is alive while it has a core. Used by the fire path, which can kill a
+// module without anyone pulling a trigger.
+static bool any_core_alive(const hf_ship *s) {
+  for (int i = 0; i < s->design->n_mods; i++) {
+    if (s->alive[i] && (s->design->mods[i].flags & HF_MODF_CORE)) return true;
+  }
+  return false;
+}
+
 static int nearest_alive_module(const hf_ship *s, float lx, float ly, float max_dist) {
   const hf_ship_design *d = s->design;
   int best = -1;
@@ -1063,6 +1078,287 @@ static int detonate(hf_ship *s, hf_hit_result *r, int src, float radius, float p
 // truth: cells diagonally outboard of a dead spar are still connected *to each
 // other*, and the flood would happily hold a wing on through them. This is the
 // rule the module kind exists for.
+// ── fire ─────────────────────────────────────────────────────────────────────
+//
+// A hull that has been opened up burns, and the fire is a system rather than a
+// mood: it eats the module it is in, it crosses into whatever is next to it,
+// and it sets off the things that go off. All of it is deterministic — no draw
+// from the battle's RNG anywhere below — so a magazine that is burning has a
+// known number of seconds left on it and the player can decide what to do about
+// that.
+
+// Hit points a second, at full intensity, on something that burns readily.
+#define HF_FIRE_DPS 3.4f
+// Seconds between spread attempts. A fire that crossed a deck in a tick would
+// be a hull that dies the moment it is hit anywhere.
+// Neighbour-ignitions a second at full intensity, per burning module. A
+// periodic rate rather than a per-tick chance: the first version of this
+// accumulated per tick and crossed a whole deck in half a second.
+#define HF_FIRE_SPREAD_RATE 0.50f
+// Intensity below which a fire is out. Above it, it fades by HF_FIRE_DECAY a
+// second, so a hull with nothing left to burn stops smoking on its own.
+#define HF_FIRE_MIN 8
+// Intensity a fire needs before it can cross into the next module. Kept above
+// what a spread *gives* the next module, so a fire runs out of road after a
+// section unless something goes off inside it and starts it again.
+#define HF_FIRE_SPREAD_MIN 180
+#define HF_FIRE_DECAY 20.0f
+// Tenths of a second before a burning module of each kind detonates. The
+// magazine is the short one on purpose: it is the module worth aiming at, and a
+// fuse the player cannot see is a fuse that killed them unfairly.
+// In hundredths of a second, so a 60 Hz tick (1.67) is a whole count rather
+// than something an int cast rounds away to nothing.
+#define HF_COOK_MAGAZINE 220
+#define HF_COOK_FUEL 340
+#define HF_COOK_REACTOR 460
+
+// How readily a module burns, 0..1. What is in it decides: fuel and magazines
+// are the point of the mechanic, armour is a plate of steel with nothing behind
+// it, and the frame in between carries the fire along the hull.
+static float fire_flammability(uint8_t kind) {
+  switch (kind) {
+  case HF_CELL_FUEL:
+  case HF_CELL_MAGAZINE:
+    return 1.0f;
+  case HF_CELL_ENGINE:
+    return 0.85f;
+  case HF_CELL_REACTOR:
+    return 0.70f;
+  case HF_CELL_HANGAR:
+    return 0.65f;
+  case HF_CELL_BRIDGE:
+    return 0.50f;
+  case HF_CELL_SENSOR:
+  case HF_CELL_RCS:
+    return 0.35f;
+  case HF_CELL_STRUCTURE:
+  case HF_CELL_WEAPON:
+    return 0.32f;
+  case HF_CELL_SPAR:
+    return 0.22f;
+  case HF_CELL_ARMOR:
+    return 0.14f;
+  case HF_CELL_ARMOR_HEAVY:
+    return 0.07f;
+  default:
+    return 0.30f;
+  }
+}
+
+static void ignite_module(hf_ship *s, int idx, float strength) {
+  if (!s || !s->design || idx < 0 || idx >= s->design->n_mods) return;
+  if (!s->alive[idx]) return;
+  int v = (int)(strength * 255.0f);
+  if (v < HF_FIRE_MIN) v = HF_FIRE_MIN;
+  if (v > 255) v = 255;
+  // A module already burning hotter does not cool down because something
+  // smaller caught beside it.
+  if ((int)s->fire[idx] >= v) return;
+  if (s->fire[idx] == 0) s->n_fires++;
+  s->fire[idx] = (uint8_t)v;
+  // Burning metal is blackened metal: the scar pass draws from the hit marks,
+  // so a module that catches fire is marked as hit from every side. Without
+  // this a burning hull looked untouched until the fire had already eaten it.
+  s->dmg_marks[idx] = 0xFF;
+  s->dirty = true;
+}
+
+float hf_ship_fire_fraction(const hf_ship *s) {
+  if (!s || !s->design || s->design->n_mods <= 0) return 0.0f;
+  int hottest = 0;
+  for (int i = 0; i < s->design->n_mods; i++) {
+    if (!s->alive[i]) continue;
+    if (s->fire[i] > hottest) hottest = s->fire[i];
+  }
+  return (float)hottest / 255.0f;
+}
+
+// What a fire does to a hull in one tick: it burns what it is in, it crosses to
+// the next module when it is hot enough to, it sets off what cooks off, and it
+// dies down when there is nothing left to feed it.
+static void fire_tick(hf_ship *s, hf_hit_result *r, float dt) {
+  const hf_ship_design *d = s->design;
+
+  // One module at a time takes the burn damage of the whole fire, hottest
+  // first. Spreading a rate over every burning module and rounding each one
+  // down would let a hull with six fires burn slower than a hull with one.
+  if (s->n_fires > 0) {
+    int hottest = -1;
+    float hot_rate = 0.0f;
+    for (int i = 0; i < d->n_mods; i++) {
+      if (!s->alive[i] || s->fire[i] == 0) continue;
+      const float rate = ((float)s->fire[i] / 255.0f) * fire_flammability(d->mods[i].kind);
+      if (rate > hot_rate) {
+        hot_rate = rate;
+        hottest = i;
+      }
+    }
+    if (hottest >= 0) {
+      s->fire_carry += dt * HF_FIRE_DPS * hot_rate;
+      while (s->fire_carry >= 1.0f && s->alive[hottest]) {
+        s->fire_carry -= 1.0f;
+        if (s->hp[hottest] > 0) s->hp[hottest]--;
+        if (s->hp[hottest] == 0) {
+          const uint8_t kind = d->mods[hottest].kind;
+          s->alive[hottest] = 0;
+          s->n_alive--;
+          s->fire[hottest] = 0;
+          s->cook[hottest] = 0;
+          s->n_fires--;
+          r->mods_destroyed++;
+          note_flake(s, r, hottest);
+          // Whatever was in it is now loose in the hull: the modules around it
+          // catch, and a magazine takes its neighbourhood with it exactly as it
+          // would have if a round had done it.
+          for (int k = 0; k < 8; k++) {
+            const int nb = d->mods[hottest].nbr[k];
+            if (nb == HF_MOD_NONE) continue;
+            ignite_module(s, nb, 0.30f + 0.30f * fire_flammability(kind));
+          }
+          if (kind == HF_CELL_MAGAZINE) r->mods_destroyed += detonate(s, r, hottest, HF_DETON_RADIUS, 1.0f);
+          else r->mods_destroyed += splash_neighbours(s, hottest, 12.0f, r);
+          s->dirty = true;
+        }
+      }
+      if (s->fire_carry > 4.0f) s->fire_carry = 4.0f;
+    } else {
+      s->fire_carry = 0.0f;
+    }
+  }
+
+  // Cook-off. A fuse rather than a roll: the player who puts a burst into a
+  // magazine is owed the two seconds of warning that lets them back off.
+  for (int i = 0; i < d->n_mods; i++) {
+    if (!s->alive[i] || s->fire[i] == 0) continue;
+    int limit = 0;
+    switch (d->mods[i].kind) {
+    case HF_CELL_MAGAZINE:
+      limit = HF_COOK_MAGAZINE;
+      break;
+    case HF_CELL_FUEL:
+      limit = HF_COOK_FUEL;
+      break;
+    case HF_CELL_REACTOR:
+      limit = HF_COOK_REACTOR;
+      break;
+    default:
+      continue;
+    }
+    const float intensity = (float)s->fire[i] / 255.0f;
+    int c = s->cook[i] + (int)(dt * 100.0f * (0.35f + 0.65f * intensity));
+    if (c >= limit) {
+      s->cook[i] = 0;
+      s->fire[i] = 0;
+      s->n_fires--;
+      s->alive[i] = 0;
+      s->n_alive--;
+      r->mods_destroyed++;
+      note_flake(s, r, i);
+      const float radius = (d->mods[i].kind == HF_CELL_REACTOR) ? HF_DETON_RADIUS * 1.3f : HF_DETON_RADIUS;
+      r->mods_destroyed += detonate(s, r, i, radius, d->mods[i].kind == HF_CELL_REACTOR ? 1.5f : 1.0f);
+      for (int k = 0; k < 8; k++) {
+        const int nb = d->mods[i].nbr[k];
+        if (nb == HF_MOD_NONE) continue;
+        ignite_module(s, nb, 0.55f + 0.35f * fire_flammability(d->mods[nb].kind));
+      }
+      s->dirty = true;
+    } else {
+      s->cook[i] = (uint8_t)c;
+    }
+  }
+
+  // Spread, on a period rather than per tick. Each fire that is still going
+  // takes the most flammable thing next to it — not a random neighbour, because
+  // a fire that goes anywhere is weather and a fire that goes into the fuel is
+  // a mechanic.
+  if (s->n_fires > 0) {
+    for (int i = 0; i < d->n_mods; i++) {
+      // Only a fire that is properly going crosses. At a lower bar than this
+      // every ignition propagated and one hit eventually ate the whole hull
+      // with nobody shooting it — measured, a single magazine fire reached
+      // twenty-four modules and was still growing.
+      if (!s->alive[i] || s->fire[i] < HF_FIRE_SPREAD_MIN) continue;
+      int best = -1;
+      float best_f = -1.0f;
+      for (int k = 0; k < 8; k++) {
+        const int nb = d->mods[i].nbr[k];
+        if (nb == HF_MOD_NONE || !s->alive[nb] || s->fire[nb] > 0) continue;
+        const float f = fire_flammability(d->mods[nb].kind);
+        if (f > best_f) {
+          best_f = f;
+          best = nb;
+        }
+      }
+      if (best >= 0) {
+        // A chance in time rather than a coin: at 64 intensity a neighbour
+        // catches about a third of the time per period, at full intensity
+        // almost always, and the accumulator makes it independent of the tick
+        // rate.
+        s->spread_acc += dt * HF_FIRE_SPREAD_RATE * (0.35f + 0.65f * ((float)s->fire[i] / 255.0f));
+        if (s->spread_acc >= 1.0f) {
+          s->spread_acc -= 1.0f;
+          // Below the spreading threshold by construction, so a fire that
+          // crossed is a fire that is burning and not a fire that is growing:
+          // what makes it spread again is a detonation, which is the mechanic.
+          ignite_module(s, best, 0.22f + 0.28f * best_f);
+          // Heat is transferred, not created: the fire that lit it is smaller
+          // for having done so. Without this the count of fires only ever went
+          // up, and a burning hull was a hull that was going to die whatever
+          // anyone did about it.
+          s->fire[i] = (uint8_t)((float)s->fire[i] * 0.72f);
+        }
+      }
+    }
+    if (s->spread_acc > 1.0f) s->spread_acc = 1.0f;
+  }
+
+  // And it dies down. A hull with nothing left to burn stops burning, which is
+  // what keeps a fire a phase of a fight rather than a permanent state.
+  //
+  // Subtracted in whole points from a carry, because 20 a second at 60 Hz is a
+  // third of a point a tick and an int cast rounds that to nothing: the first
+  // version of this left six modules burning for the rest of the battle,
+  // forever, having gone out some time around the heat death of the universe.
+  s->decay_carry += dt * HF_FIRE_DECAY;
+  {
+    const int steps = (int)s->decay_carry;
+    if (steps > 0) {
+      s->decay_carry -= (float)steps;
+      for (int i = 0; i < d->n_mods; i++) {
+        if (s->fire[i] == 0) continue;
+        const int left = (int)s->fire[i] - steps;
+        if (left <= HF_FIRE_MIN) {
+          s->fire[i] = 0;
+          s->cook[i] = 0;
+          if (s->n_fires > 0) s->n_fires--;
+          s->dirty = true;
+        } else {
+          s->fire[i] = (uint8_t)left;
+        }
+      }
+    }
+  }
+
+  // The hull's mood, for the smoke and for anything that reads it: the worst of
+  // the structural fire and the fires themselves.
+  const float fire_frac = hf_ship_fire_fraction(s);
+  const float hull_burn = 1.0f - hf_ship_hull_fraction(s);
+  const float mood = fmaxf(hull_burn, fire_frac);
+  s->burn = (mood < 0.34f) ? 0.0f : mood;
+  s->burn_from = -1;
+  {
+    int hottest = -1;
+    uint8_t best = 0;
+    for (int i = 0; i < d->n_mods; i++) {
+      if (s->alive[i] && s->fire[i] > best) {
+        best = s->fire[i];
+        hottest = i;
+      }
+    }
+    if (hottest >= 0) s->burn_from = hottest;
+  }
+}
+
 static void force_outboard_of_dead_spars(const hf_ship *s, uint8_t *forced) {
   const hf_ship_design *d = s->design;
   const float center = ((float)d->gw - 1.0f) * 0.5f;
@@ -1306,6 +1602,14 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
     r.mods_destroyed = 1;
     note_flake(s, &r, idx);
 
+    // Whatever was inside it is now open to the air: the modules around a
+    // wrecked one catch, and how readily depends on what was wrecked.
+    for (int k = 0; k < 8; k++) {
+      const int nb = s->design->mods[idx].nbr[k];
+      if (nb == HF_MOD_NONE) continue;
+      ignite_module(s, nb, 0.45f + 0.55f * fire_flammability(killed_kind));
+    }
+
     if (killed_kind == HF_CELL_MAGAZINE) {
       // A magazine does not chip: it takes its neighbourhood with it.
       r.mods_destroyed += detonate(s, &r, idx, HF_DETON_RADIUS, 1.0f);
@@ -1366,6 +1670,15 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
     // takes half a module's remaining hit points now knocks a plate loose as
     // well, which is the piece the player watches tumble away.
     if (dmg * 2 >= before_hp) note_flake(s, &r, idx);
+
+    // A plate torn open far enough catches. The threshold is a share of what
+    // the module had left rather than of its maximum, so a module that has
+    // already been chewed down goes up on the next solid hit — which is what
+    // makes a sustained burst on one section worth more than the same rounds
+    // spread across a hull.
+    if (amount >= (float)before_hp * 0.35f) {
+      ignite_module(s, idx, 0.22f + 0.45f * fire_flammability(s->design->mods[idx].kind));
+    }
   }
 
   // A hull that has lost a third of itself is on fire; it is cheap drama and
@@ -1541,6 +1854,15 @@ hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng
   r.primary_mod = -1;
   if (!s->design || s->destroyed) return r;
 
+  // Fire first: it can take modules, and everything below reads what is left.
+  if (s->n_fires > 0) {
+    fire_tick(s, &r, dt);
+    if (r.mods_destroyed > 0) {
+      s->destroyed = !any_core_alive(s);
+      if (s->destroyed) r.core_lost = true;
+    }
+  }
+
   if (s->fuse > 0.0f) {
     s->fuse -= dt;
     // While the structure is going the hull burns hard and throws light from
@@ -1558,10 +1880,23 @@ hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng
       return r;
     }
   } else if (s->burn > 0.0f && fx) {
-    emit_burn(s, fx, rng, dt, 1.0f);
+    // The fire emits at a rate that follows how much of the hull is alight,
+    // rather than a fixed plume: a hull with three modules burning is a
+    // different picture from one with a single scorched plate.
+    emit_burn(s, fx, rng, dt, 1.0f + 1.6f * hf_ship_fire_fraction(s));
   }
+
+  if (r.mods_destroyed > 0 || s->dirty) {
+    rebuild_artwork(s, ren);
+    if (r.n_chunks == 0) collect_chunks(s, &r, NULL);
+  }
+  r.n_mods_alive = s->n_alive;
   return r;
 }
+
+// ── test seams ───────────────────────────────────────────────────────────────
+
+void hf_ship_ignite_for_test(hf_ship *s, int idx, float strength) { ignite_module(s, idx, strength); }
 
 // Test seam: kill one module and rebuild the artwork, with none of the damage
 // model in the way.

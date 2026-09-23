@@ -3430,6 +3430,115 @@ static void test_damage_follows_the_skin(hf_gfx *g) {
          d.mods[skin_rect_idx].pw, d.mods[skin_rect_idx].ph);
 }
 
+// Fire is a system, not a mood.
+//
+// Before this test existed, "on fire" was a number on the hull that made smoke.
+// What is claimed now: a fire eats hit points, it crosses into the module next
+// to it, and a magazine that is burning goes off on a fuse — and none of it
+// draws from the battle's RNG, so two identical hulls treated identically burn
+// identically.
+static void test_fire(hf_gfx *g) {
+  hf_ship_design d;
+  hf_rng rng;
+  hf_ship s;
+  memset(&d, 0, sizeof d);
+  int mag = -1, plain = -1;
+  // A hull with a magazine and something ordinary to burn, found by rolling
+  // rather than by naming a hull: what the test needs is the module kinds.
+  for (int seed = 1; seed < 80; seed++) {
+    hf_rng_seed(&rng, seed, 0x33);
+    if (!hf_ship_generate(&d, g->ren, &rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER)) continue;
+    mag = -1;
+    plain = -1;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (d.mods[i].kind == HF_CELL_MAGAZINE) mag = i;
+      // Something that burns at a rate worth measuring. Armour is a plate of
+      // steel with nothing behind it: it smoulders at half a hit point a
+      // second, which is the right behaviour and a bad test subject.
+      else if (d.mods[i].kind == HF_CELL_STRUCTURE) plain = i;
+      else if (plain < 0 && d.mods[i].kind == HF_CELL_ARMOR) plain = i;
+    }
+    if (mag >= 0 && plain >= 0) break;
+    hf_ship_design_free(&d);
+    memset(&d, 0, sizeof d);
+  }
+  check(mag >= 0 && plain >= 0, "fire: a hull with a magazine and ordinary plating turns up");
+  if (mag < 0 || plain < 0) {
+    hf_ship_design_free(&d);
+    return;
+  }
+
+  // ── a fire eats the module it is in ────────────────────────────────────────
+  hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+  const int hp_before = s.hp[plain];
+  hf_ship_ignite_for_test(&s, plain, 1.0f);
+  check(s.n_fires == 1, "fire: a module can be set alight");
+  check(hf_ship_fire_fraction(&s) > 0.9f, "fire: and the hull reports itself on fire");
+  for (int i = 0; i < 180; i++) {
+    hf_rng tick_rng;
+    hf_rng_seed(&tick_rng, 5, 0x44);
+    hf_ship_tick(&s, g->ren, NULL, &tick_rng, 1.0f / 60.0f);
+  }
+  check(s.hp[plain] < hp_before, "fire: three seconds of burning costs the module hit points");
+
+  // And it goes out. A fire that fed itself forever would be a hull that dies
+  // with nobody shooting at it, and the first version of this one did exactly
+  // that: the decay was subtracted a third of a point at a time and an int cast
+  // threw the third away, so nothing ever stopped burning.
+  for (int i = 0; i < 1800; i++) {
+    hf_rng tick_rng;
+    hf_rng_seed(&tick_rng, 7, 0x77);
+    hf_ship_tick(&s, g->ren, NULL, &tick_rng, 1.0f / 60.0f);
+  }
+  check(s.n_fires == 0, "fire: a fire with nothing to feed on goes out on its own");
+  check(s.alive[plain], "fire: and the module it started in is still there afterwards");
+  hf_ship_detach(&s);
+
+  // ── a burning magazine goes off, on a fuse ─────────────────────────────────
+  hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+  hf_ship_ignite_for_test(&s, mag, 1.0f);
+  int detonated_at = -1;
+  int spread_to = 1;
+  for (int i = 0; i < 600 && detonated_at < 0; i++) {
+    hf_rng tick_rng;
+    hf_rng_seed(&tick_rng, 6, 0x55);
+    hf_hit_result r = hf_ship_tick(&s, g->ren, NULL, &tick_rng, 1.0f / 60.0f);
+    if (r.n_detonations > 0) detonated_at = i;
+    if (s.n_fires > spread_to) spread_to = s.n_fires;
+  }
+  check(detonated_at >= 0, "fire: a burning magazine detonates on its own");
+  check(detonated_at > 30, "fire: and it burns for a moment first, rather than going off at once");
+  check(spread_to > 1, "fire: a fire crosses into the modules beside it");
+  const int dead = d.n_mods - s.n_alive;
+  check(dead > 0, "fire: and the detonation takes modules with it");
+  hf_ship_detach(&s);
+
+  // ── and it is deterministic, with nothing drawn from the battle's RNG ──────
+  {
+    hf_ship a, b;
+    hf_ship_attach(&a, &d, 0.0f, 0.0f, 0.0f);
+    hf_ship_attach(&b, &d, 0.0f, 0.0f, 0.0f);
+    hf_ship_ignite_for_test(&a, mag, 1.0f);
+    hf_ship_ignite_for_test(&b, mag, 1.0f);
+    for (int i = 0; i < 240; i++) {
+      hf_rng ra, rb;
+      hf_rng_seed(&ra, 11, 0x66);
+      hf_rng_seed(&rb, 11, 0x66);
+      hf_ship_tick(&a, g->ren, NULL, &ra, 1.0f / 60.0f);
+      hf_ship_tick(&b, g->ren, NULL, &rb, 1.0f / 60.0f);
+    }
+    int diff = 0;
+    for (int i = 0; i < d.n_mods; i++) {
+      if (a.hp[i] != b.hp[i] || a.fire[i] != b.fire[i] || a.alive[i] != b.alive[i]) diff++;
+    }
+    check(diff == 0, "fire: two identical fires burn identically, module for module");
+    hf_ship_detach(&a);
+    hf_ship_detach(&b);
+  }
+
+  hf_ship_design_free(&d);
+}
+
 // The hull painter is deterministic, and it paints the whole hull.
 //
 // Two claims, and both of them have to hold or the game breaks in a way nobody
@@ -5435,6 +5544,7 @@ static int run_selftest(void) {
   test_section_split(&g);
   test_damage_follows_the_skin(&g);
   test_hull_paint(&g);
+  test_fire(&g);
   test_sound();
   test_ship_growth(&g);
   test_rarity_and_luck();

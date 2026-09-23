@@ -1176,9 +1176,16 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
 // all for a hull that is undamaged.
 static void tick_ship_damage(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_player, float dt) {
   if (!ship->design || ship->destroyed) return;
-  if (ship->burn <= 0.0f && ship->fuse <= 0.0f && !ship->dirty) return;
+  // A hull that is on fire is ticked even when nothing is hitting it: the fire
+  // is doing damage of its own, and it is the only thing in the game that can
+  // kill a ship nobody is shooting at.
+  if (ship->burn <= 0.0f && ship->fuse <= 0.0f && ship->n_fires == 0 && !ship->dirty) return;
 
-  hf_hit_result hit = hf_ship_tick(ship, ren, &b->fx, &b->rng, dt);
+  // The FX stream, not the battle's. A fire's smoke used to be drawn from the
+  // battle's RNG, which meant the number of smoke puffs a burning hull happened
+  // to emit shifted every later decision in the run — the one thing the whole
+  // determinism contract says cosmetics must never do.
+  hf_hit_result hit = hf_ship_tick(ship, ren, &b->fx, &b->fx_rng, dt);
 
   if (hit.fuse_lit) {
     // The structure just went. Nothing has come off yet: this is the warning,
