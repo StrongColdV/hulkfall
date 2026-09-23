@@ -569,12 +569,15 @@ func _draw_front() -> void:
 							false, Color(col.r, col.g, col.b, life * 0.085))
 				draw_texture_rect(soft, Rect2(pos.x - s, pos.y - s, s * 2.0, s * 2.0), false,
 						Color(col.r, col.g, col.b, life * 0.9))
-				# A white core sitting inside the coloured body. Without it the
-				# middle of a fireball is the same orange as its edge, and the
-				# reference's is a warm white — the one part of an explosion that
-				# is hot rather than merely bright.
-				draw_texture_rect(soft, Rect2(pos.x - s * 0.42, pos.y - s * 0.42, s * 0.84, s * 0.84), false,
-						Color(1.0, 0.98, 0.93, life))
+				# A warm core inside the coloured body, and deliberately a small
+				# one. It used to be a full-strength white disc at 42 per cent of
+				# the particle — which, with the simulation emitting three large
+				# fireball lobes, was the bright expanding circle the player asked
+				# to stop seeing: one fill, growing, with a white middle. The
+				# blast is a cloud of small puffs now, so this is the hot centre
+				# of each fleck rather than the middle of a fireball.
+				draw_texture_rect(soft, Rect2(pos.x - s * 0.30, pos.y - s * 0.30, s * 0.60, s * 0.60), false,
+						Color(1.0, 0.97, 0.90, life * 0.75))
 			HulkfallBattle.FX_FLARE:
 				# The camera failing to render a bright thing, not a bright thing.
 				# Its own kind rather than a branch inside FLASH, because a blast is

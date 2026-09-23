@@ -324,8 +324,8 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
     // взрыва немного увеличь": the round sparks below got smaller at the same
     // time, so the flash is now the biggest single thing in a blast and the
     // grain around it is finer than it was.
-    f->size = r * 0.60f;
-    f->growth = r * 0.66f;
+    f->size = r * 0.30f;
+    f->growth = r * 0.40f;
     f->drag = 0.0f;
     f->kind = HF_FX_FLASH;
     f->color = hf_rgba(255, 244, 214, 245);
@@ -348,7 +348,11 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   //    the cheapest honest way to say that — the outline stops being a circle
   //    as soon as no two of them share a centre.
   {
-    const int lobes = r >= 40.0f ? 3 : 1;
+    // A cloud rather than a fireball. It was one to three large discs, which is
+    // the shape the player asked to stop seeing: a smooth bright circle growing
+    // outward. The same light spread over two dozen small puffs has a torn
+    // outline, holes in it, and something to look at while it fades.
+    const int lobes = 6 + (int)(r * 0.22f);
     for (int i = 0; i < lobes; i++) {
       hf_fx *f = claim(p);
       // The first sits at the centre so the fireball never drifts off the ship
@@ -364,8 +368,8 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
       // measurement that decides it is the area of the largest bright blob in a
       // staged frame: three overlapping discs of r * 0.5 growing at r * 0.7 merge
       // into one smooth lobe the size of the ship that died.
-      f->size = r * (i == 0 ? 0.34f : hf_rng_range(rng, 0.20f, 0.34f));
-      f->growth = r * (i == 0 ? 0.45f : hf_rng_range(rng, 0.28f, 0.46f));
+      f->size = r * hf_rng_range(rng, 0.06f, 0.15f);
+      f->growth = r * hf_rng_range(rng, 0.12f, 0.30f);
       f->drag = 0.0f;
       f->kind = HF_FX_FLASH;
       f->color = hf_rgba(255, hf_rng_int(rng, 158, 196), hf_rng_int(rng, 70, 108), 190);
@@ -377,7 +381,9 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   //     rather than glanced at, and each costs a particle rather than a
   //     texture.
   {
-    const int n = 7 + (int)(r * 0.30f);
+    // More of it: the fine layer is what carries the blast now that the big
+    // discs are gone, so it gets the particles they gave up.
+    const int n = 16 + (int)(r * 0.60f);
     for (int i = 0; i < n; i++) {
       hf_fx *f = claim(p);
       const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
@@ -388,8 +394,8 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
       f->vx = cosf(a) * s;
       f->vy = sinf(a) * s;
       f->life_max = f->life = fire_life * hf_rng_range(rng, 0.55f, 1.15f);
-      f->size = hf_rng_range(rng, 0.8f, 2.0f);
-      f->growth = 0.4f;
+      f->size = hf_rng_range(rng, 0.7f, 1.7f);
+      f->growth = 0.5f;
       f->drag = 1.1f;
       f->kind = HF_FX_EMBER;
       f->color = hf_rgba(255, hf_rng_int(rng, 150, 200), hf_rng_int(rng, 76, 124), 205);
@@ -401,7 +407,7 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
   //     went off, contracting rather than merely fading, and two light layers
   //     that both die inside half a second leave nothing to contract.
   if (r >= 24.0f) {
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 4; i++) {
       hf_fx *f = claim(p);
       const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
       const float d = i == 0 ? 0.0f : r * hf_rng_range(rng, 0.20f, 0.60f);
@@ -412,11 +418,34 @@ void hf_fx_blast(hf_fx_pool *p, hf_rng *rng, float x, float y, float radius, int
       // Smaller than it was. At r * 0.44 this was the largest round shape in
       // the game after the flash itself, and a round shape that outlives
       // everything else is a balloon rather than an explosion.
-      f->size = r * 0.34f;
-      f->growth = r * hf_rng_range(rng, 0.14f, 0.24f);
+      f->size = r * hf_rng_range(rng, 0.10f, 0.18f);
+      f->growth = r * hf_rng_range(rng, 0.08f, 0.16f);
       f->drag = 0.0f;
       f->kind = HF_FX_FLASH;
       f->color = hf_rgba(255, hf_rng_int(rng, 112, 140), 54, 150);
+    }
+  }
+
+  // 2c. Chunks: hot pieces thrown clear, drawn as short streaks. They are what
+  //     keeps a blast reading as *a thing that came apart* rather than as light:
+  //     each is bigger than a spark, dimmer than the core, and gone in a third
+  //     of a second, so the eye follows them out of the fireball.
+  {
+    const int n = 5 + (int)(r * 0.16f);
+    for (int i = 0; i < n; i++) {
+      hf_fx *f = claim(p);
+      const float a = hf_rng_range(rng, 0.0f, 6.2831853f);
+      const float sp = r * hf_rng_range(rng, 1.1f, 2.6f);
+      f->x = x + cosf(a) * r * hf_rng_range(rng, 0.10f, 0.45f);
+      f->y = y + sinf(a) * r * hf_rng_range(rng, 0.10f, 0.45f);
+      f->vx = cosf(a) * sp;
+      f->vy = sinf(a) * sp;
+      f->life_max = f->life = fire_life * hf_rng_range(rng, 0.30f, 0.55f);
+      f->size = hf_rng_range(rng, 1.6f, 3.4f);
+      f->growth = 0.0f;
+      f->drag = 1.8f;
+      f->kind = HF_FX_EMBER;
+      f->color = hf_rgba(255, hf_rng_int(rng, 170, 215), hf_rng_int(rng, 96, 150), 230);
     }
   }
 
