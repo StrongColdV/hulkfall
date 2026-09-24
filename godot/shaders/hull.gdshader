@@ -174,6 +174,12 @@ uniform bool u_has_mask = false;
 // already darkened.
 uniform sampler2D u_before_tex;
 uniform bool u_has_before = false;
+// Whether anything on this hull has been hit. A hull at full health draws
+// exactly as it always did and pays two texture samples for the privilege of
+// being checked; a wounded one pays seven to have its wound drawn properly.
+// On a software rasteriser that difference is the difference between a fight and
+// a slideshow, and most of the field is intact most of the time.
+uniform bool u_hurt = false;
 uniform vec2 u_grid = vec2(0.0, 0.0);
 uniform vec2 u_mask_origin = vec2(0.0, 0.0);
 uniform vec2 u_mask_scale = vec2(1.0, 1.0);
@@ -338,7 +344,7 @@ void fragment() {
 		// blend a wounded module with its healthy neighbour and the boundary
 		// between them — which is the whole thing being drawn — would arrive as a
 		// gradient instead of an edge.
-		if (u_has_mask) {
+		if (u_has_mask && u_hurt) {
 			// VERTEX is a vec3 in Godot's canvas dialect and the arithmetic
 			// here is two-dimensional: the third component is zero and taking
 			// .xy of it is what makes the types meet. Found by compiling the

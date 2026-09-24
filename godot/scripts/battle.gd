@@ -1883,7 +1883,14 @@ func _touch_mask(handle: int) -> void:
 	# cell is. Both are C's constants, not this script's: HF_SPRITE_MARGIN and
 	# HF_PX_PER_CELL describe how the art is baked, and a second copy of them
 	# here is a second copy to keep in step.
-	mask_geom[handle] = Vector4(gw, gh, float(meta[2]), float(meta[3]))
+	# The sign of `px_per_cell` is how C says "something on this hull has been
+	# hit": a hull at full health needs two texture samples to draw its damage
+	# and a wounded one needs seven, and most of the field is intact most of the
+	# time. The value itself is a constant of the art and is never negative.
+	var hurt := int(meta[3]) < 0
+	mask_geom[handle] = Vector4(gw, gh, float(meta[2]), float(absi(int(meta[3]))))
+	if hurt:
+		mask_geom[handle].w = -mask_geom[handle].w
 
 # The field a hull wears, in hull-local world units. Empty when the hull has no
 # sprite of its own yet, which cannot happen for a ship the draw layer can see:

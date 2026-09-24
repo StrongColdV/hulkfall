@@ -106,8 +106,13 @@ func set_mask(t: Texture2D, geom: Vector4, pristine: Texture2D = null) -> void:
 		# one cell. The shader subtracts the corner and divides by the size to
 		# turn a pixel into a cell index.
 		mat.set_shader_parameter("u_mask_origin", Vector2(geom.z, geom.z))
-		mat.set_shader_parameter("u_mask_scale", Vector2(geom.w, geom.w))
+		# A negative w is C saying the hull has taken damage somewhere: only then
+		# is the undamaged copy worth sampling per pixel. See set_mask's caller.
+		var hurt := geom.w < 0.0
+		var cell := absf(geom.w)
+		mat.set_shader_parameter("u_mask_scale", Vector2(cell, cell))
 		mat.set_shader_parameter("u_has_mask", true)
+		mat.set_shader_parameter("u_hurt", hurt)
 		# The hull as it was built, before anything was shot off it. Present only
 		# when there is a mask to say which cells are gone, which is exactly when
 		# it is worth sampling.

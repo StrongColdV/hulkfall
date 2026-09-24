@@ -116,6 +116,7 @@ static void mask_rebuild(hf_damage_mask *m, const hf_ship_design *d, uint32_t st
   m->margin = HF_SPRITE_MARGIN;
   m->px_per_cell = HF_PX_PER_CELL;
   m->stamp = stamp;
+  m->hit = false;
   memset(m->rgba, 0, sizeof m->rgba);
   for (int i = 0; i < d->n_mods; i++) {
     const hf_module *mod = &d->mods[i];
@@ -129,6 +130,7 @@ static void mask_rebuild(hf_damage_mask *m, const hf_ship_design *d, uint32_t st
     t[1] = (uint8_t)((frac <= 0.0f ? 0.0f : (frac >= 1.0f ? 1.0f : frac)) * 255.0f + 0.5f);
     t[2] = (uint8_t)(hurt * 255.0f + 0.5f);
     t[3] = mod->hp > 0 ? 255 : 0;
+    if (hurt > 0.0f) m->hit = true;
   }
   m->ready = true;
 }
@@ -866,7 +868,7 @@ bool hf_bridge_sprite_mask(hf_bridge *br, int handle, int32_t meta[4], uint8_t *
   meta[0] = m->gw;
   meta[1] = m->gh;
   meta[2] = m->margin;
-  meta[3] = m->px_per_cell;
+  meta[3] = m->hit ? -m->px_per_cell : m->px_per_cell;
   if (out) {
     const size_t n = (size_t)m->gw * (size_t)m->gh * 4u;
     memcpy(out, m->rgba, n);

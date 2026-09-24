@@ -430,6 +430,11 @@ typedef struct {
   int px_per_cell; // HF_PX_PER_CELL, likewise
   uint32_t stamp;  // health checksum the mask was built from
   int16_t owner;   // sprite handle this was built for, or 0
+  // Whether anything on this hull has been hit at all. A hull at full health —
+  // and most of the field is, most of the time — needs two texture samples to
+  // draw; a wounded one needs seven. Reported through the sign of
+  // `px_per_cell`, which is a constant of the art and cannot be negative.
+  bool hit;
   // Which frame last asked for it, so the pool can hand a stale slot to a new
   // hull instead of running out. Not a clock: the bridge's own frame counter.
   uint64_t used_frame;
