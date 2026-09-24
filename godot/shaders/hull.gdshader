@@ -493,10 +493,21 @@ void fragment() {
 		// is stable frame to frame and the same seed still draws the same PNG —
 		// a TIME-driven flicker here would have broken the one rule this whole
 		// renderer is built on.
-		if (u_charred && u_burn > 0.02) {
+		//
+		// And it is scaled by the *damage* and not only by the fire, which was
+		// the first version's mistake and the reason a hull with a section shot
+		// away had no charring on the break at all. `u_burn` says how hard the
+		// ship is burning; a hull that has just lost its bow is not burning
+		// anywhere near as hard as one that is about to come apart, and the
+		// break is exactly where the player looks. Where there is a mask, the
+		// wound in the cell under this pixel is the right measure; where there is
+		// not — a debris shard, an unclaimed cell — the ship's own burn is all
+		// there is to go on, which is what it always was.
+		if (u_charred && (u_burn > 0.02 || (u_hurt && cell_known && m.b > 0.02))) {
 			float edge = edge_of(TEXTURE, UV, TEXTURE_PIXEL_SIZE, out_col.a);
 			if (edge > 0.01) {
-				float wear = edge * u_burn;
+				float wound = (u_hurt && cell_known) ? max(1.0 - m.g, m.b) : 0.0;
+				float wear = edge * max(u_burn, wound);
 				// Soot first, and it darkens what it lands on rather than
 				// covering it, so the ship's own colour still reads through.
 				lit = mix(lit, u_soot * (0.55 + 0.45 * out_col.rgb), wear * 0.85);
@@ -505,7 +516,7 @@ void fragment() {
 				float h1 = fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453);
 				float h2 = fract(sin(dot(px, vec2(39.3468, 11.135))) * 24634.6345);
 				float hot = smoothstep(0.35, 0.95, h1) * (0.35 + 0.65 * h2);
-				lit += u_ember * (wear * wear * hot * (0.55 + 1.4 * u_burn));
+				lit += u_ember * (wear * wear * hot * (0.55 + 1.4 * max(u_burn, wound)));
 			}
 		}
 
