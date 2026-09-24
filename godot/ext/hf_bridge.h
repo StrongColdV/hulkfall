@@ -396,6 +396,47 @@ enum { HF_SR_LX = 0, HF_SR_LY, HF_SR_AGE, HF_SR_POWER };
 #define HF_SPRITE_DEBRIS_BASE 2048
 #define HF_SPRITE_MAX 3072
 
+// The per-module state of one hull, at one texel per grid cell.
+//
+// This is the data the CPU renderer never had to send and the GPU renderer
+// cannot work without. C bakes a hull by *drawing modules*, so when one dies it
+// repaints the pixels around it and the knowledge of which cell died stays in
+// the draw call. A fragment shader has no cells: it is handed a texture and a
+// pixel and has to work out on its own whether that pixel is intact plating or
+// the rim of a hole, which it can only do if something tells it where the cells
+// are.
+//
+// So each sprite slot carries its hull's grid — one RGBA texel per cell, where
+// R is the module's kind, G its remaining fraction of health, B is 1 for a cell
+// that has taken any damage at all, and A is 1 for a living module. A hull that
+// was never hit still has a mask, and it is cheaper to send it once than to make
+// the shader guess.
+//
+// `stamp` is what makes this affordable: a checksum over every module's health,
+// which changes exactly when the mask does. A battle with sixty hulls in it
+// rebuilds two or three masks a frame and not sixty.
+#define HF_MASK_MAX (HF_GRID_MAX * HF_GRID_MAX)
+
+// The pool is bounded because the sprite table is not: there are three thousand
+// sprite handles and at most a couple of hundred live hulls, and a mask inside
+// every slot cost nine megabytes of the bridge — which is a struct that gets
+// allocated on the stack in a few places, so the cost of putting it there was a
+// segfault in a harness that had been fine the day before.
+#define HF_MASK_SLOTS 256
+
+typedef struct {
+  int gw, gh;      // grid dimensions, one texel each
+  int margin;      // HF_SPRITE_MARGIN, so the shader can map pixels to cells
+  int px_per_cell; // HF_PX_PER_CELL, likewise
+  uint32_t stamp;  // health checksum the mask was built from
+  int16_t owner;   // sprite handle this was built for, or 0
+  // Which frame last asked for it, so the pool can hand a stale slot to a new
+  // hull instead of running out. Not a clock: the bridge's own frame counter.
+  uint64_t used_frame;
+  bool ready;
+  uint8_t rgba[HF_MASK_MAX * 4];
+} hf_damage_mask;
+
 typedef struct {
   bool used;
   const hf_sprite *spr; // identity, for change detection only
@@ -408,6 +449,10 @@ typedef struct {
   // of living modules: the one thing that changes exactly when the pixels do.
   int hint;
   uint64_t version; // bumps whenever the pixels change
+
+  // Which mask in the pool, if any, describes this handle's hull. An index
+  // rather than the mask itself: see HF_MASK_SLOTS.
+  int16_t mask;
 } hf_sprite_slot;
 
 typedef struct {
@@ -420,6 +465,11 @@ typedef struct {
   // then diffed against the previous frame to decide what to re-upload.
   hf_sprite_slot slots[HF_SPRITE_MAX];
   bool slot_dirty[HF_SPRITE_MAX]; // pixels changed since the last upload
+  // The module grids, one per hull that has one. Handed out on demand and never
+  // freed: a handle is a slot that gets recycled, and a mask that was dropped
+  // when its ship died would have to be rebuilt from scratch on the next frame
+  // for a hull that is still there.
+  hf_damage_mask masks[HF_MASK_SLOTS];
   uint64_t frame;
 
   // The saved record, loaded on first use and written back when it changes.
@@ -477,6 +527,19 @@ bool hf_bridge_design_normal(hf_bridge *br, int design_idx, int32_t meta[4], uin
 // Reads a design's pristine artwork directly, for the hangar and for previews
 // where no ship instance exists yet.
 bool hf_bridge_design_sprite(hf_bridge *br, int design_idx, int32_t meta[4], uint8_t *out);
+
+// The module grid behind a handle's artwork, for a renderer that has to decide
+// per pixel what the hull is made of.
+//
+// `meta` receives {gw, gh, margin, px_per_cell} and `out` the grid as RGBA8,
+// gw × gh texels, 4 bytes each — R kind, G health left, B damaged, A alive.
+// Returns false for a handle with no grid, which is every handle that is not a
+// ship's hull: the caller draws those as it did before.
+//
+// There is no version here on purpose. The mask is keyed to the sprite's own
+// version, which the caller already tracks, so a second counter could only
+// disagree with the first.
+bool hf_bridge_sprite_mask(hf_bridge *br, int handle, int32_t meta[4], uint8_t *out);
 
 // ── between runs ─────────────────────────────────────────────────────────────
 //

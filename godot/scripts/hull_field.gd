@@ -78,6 +78,12 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 		# luminance fallback for one frame and then switching.
 		var nrm: Texture2D = battle.normals.get(i[base + HulkfallBattle.SI_SPRITE]) if _normal else null
 		node.set_normal(nrm)
+		# The module grid, where the simulation has one for this hull. Without it
+		# the shader falls back to finding the edge in the sprite's own alpha,
+		# which cannot tell a fresh wound from the ship's outline.
+		var handle := i[base + HulkfallBattle.SI_SPRITE]
+		var mtex: Texture2D = battle.masks.get(handle)
+		node.set_mask(mtex, battle.mask_geom.get(handle, Vector4.ZERO))
 		node.place(tex, f[b + HulkfallBattle.SH_WORLD_PER_PX],
 				Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y]),
 				f[b + HulkfallBattle.SH_ROT])

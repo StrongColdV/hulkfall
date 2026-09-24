@@ -339,6 +339,22 @@ var sprite_buf := PackedByteArray()
 # `textures` rather than inside it because the two have different lifetimes: the
 # artwork is re-uploaded every time a hull is holed, the relief never.
 var normals := {}
+# One module grid per sprite handle, where the hull has one: an RGBA texel per
+# cell, R kind, G health left, B wounded, A alive. Re-uploaded whenever the
+# artwork's version moves, because a hull that has just been hit is exactly when
+# the grid changes. The layout is {gw, gh, origin_x, origin_y, cell_px} so the
+# shader can reach a pixel's cell by arithmetic. See hf_bridge.h.
+var masks := {}
+# Reused across uploads like `sprite_buf`, so a hull taking fire allocates
+# nothing. HF_GRID_MAX squared is 3136 bytes; the extra room is for the growth
+# check below rather than for a bigger grid.
+var mask_buf := PackedByteArray()
+const MASK_META_CAP := 4
+const MASK_BUF_CAP := 4096
+# The pixel size of one module in the artwork, and the border around the grid.
+# Both come from C with the mask itself; these are only the fallback for a
+# build whose mask has not arrived yet.
+var mask_geom := {}
 
 var accumulator := 0.0
 var running := false
@@ -1727,6 +1743,13 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 					nimg.save_png("res://shots/dbg-normal-%d.png" % handle)
 					_normal_dumps += 1
 		sprite_buf.resize(0)
+	# The module grid behind those pixels. Re-read on every version move, which
+	# is every time the hull is hit: the mask is what the shader draws the wound
+	# from, so a mask that lagged the artwork would show a repaired ship for a
+	# frame. When the C side has none — debris, and anything else that is not a
+	# hull — the handle is filed as empty and the shader goes back to guessing
+	# the edge from the sprite's own alpha.
+	_touch_mask(handle)
 	# Built on the first upload for a handle and never again, so a hit — which
 	# re-uploads the artwork — costs nothing here. The first upload of a design's
 	# handle is its pristine sprite, which is the shape the emitter was built to
@@ -1739,6 +1762,51 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 		# flames were invisible — drawn inside the hull, under the hull.
 		extents[handle] = SHIELD.hull_extent(img, world_per_px)
 	tex_version[handle] = version
+
+# Reads a hull's module grid out of the simulation and turns it into a texture.
+#
+# Two C calls, in this order, because the size of the grid is not known until
+# the first one answers: the metadata is asked for with a null buffer, the
+# buffer is sized, and then the bytes are asked for. `sim_pixels_for` on the C
+# side is what makes the second call cheap enough to do here at all.
+func _touch_mask(handle: int) -> void:
+	var meta := PackedInt32Array()
+	meta.resize(MASK_META_CAP)
+	if not sim.sprite_mask(handle, meta, PackedByteArray()):
+		# Not a hull, or a hull whose grid has not been built yet: it keeps no
+		# mask, and any it had is dropped so the shader cannot draw last ship's
+		# wound on this one when a slot is recycled.
+		masks.erase(handle)
+		mask_geom.erase(handle)
+		return
+	var gw := int(meta[0])
+	var gh := int(meta[1])
+	if gw <= 0 or gh <= 0:
+		return
+	var need := gw * gh * 4
+	# Grown once and reused: the biggest grid in the game is 28 by 28, and this
+	# is checked rather than assumed because a design that outgrew the cap would
+	# otherwise be truncated by C — silently, as a grid with holes in it.
+	if mask_buf.size() < need:
+		mask_buf.resize(maxi(MASK_BUF_CAP, need))
+	if not sim.sprite_mask(handle, meta, mask_buf):
+		return
+	var img := Image.create_from_data(gw, gh, false, Image.FORMAT_RGBA8, mask_buf.slice(0, need))
+	if img == null:
+		return
+	# Point filtered on purpose: a cell is a hard edge between one module and the
+	# next, and the wound the shader draws lives on that edge. Mipmaps would blur
+	# it into a gradient, which is the opposite of what this is for.
+	var tex: ImageTexture = masks.get(handle)
+	if tex != null and tex.get_width() == gw and tex.get_height() == gh:
+		tex.update(img)
+	else:
+		masks[handle] = ImageTexture.create_from_image(img)
+	# The shader needs to know where the grid sits in the artwork and how big a
+	# cell is. Both are C's constants, not this script's: HF_SPRITE_MARGIN and
+	# HF_PX_PER_CELL describe how the art is baked, and a second copy of them
+	# here is a second copy to keep in step.
+	mask_geom[handle] = Vector4(gw, gh, float(meta[2]), float(meta[3]))
 
 # The field a hull wears, in hull-local world units. Empty when the hull has no
 # sprite of its own yet, which cannot happen for a ship the draw layer can see:

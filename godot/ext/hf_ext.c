@@ -146,6 +146,7 @@ typedef enum {
   HF_M_SPRITE_PIXELS,
   HF_M_DESIGN_SPRITE,
   HF_M_SPRITE_NORMAL,
+  HF_M_SPRITE_MASK,
   HF_M_DESIGN_COUNT,
   HF_M_RESET_INPUT,
   HF_M_SET_INPUT,
@@ -227,6 +228,11 @@ static const hf_method_def METHODS[] = {
     {"sprite_meta", HF_M_SPRITE_META, HF_V_BOOL, 2, {HF_V_INT, HF_V_PACKED_I32}, {"handle", "out"}},
     {"sprite_pixels", HF_M_SPRITE_PIXELS, HF_V_BOOL, 2, {HF_V_INT, HF_V_PACKED_U8}, {"handle", "out"}},
     {"sprite_normal", HF_M_SPRITE_NORMAL, HF_V_BOOL, 2, {HF_V_INT, HF_V_PACKED_U8}, {"handle", "out"}},
+    // The module grid behind a hull's artwork: one RGBA texel per grid cell.
+    // Two calls like design_sprite — meta first, then the bytes — because the
+    // caller has to know gw and gh before it can size its buffer.
+    {"sprite_mask", HF_M_SPRITE_MASK, HF_V_BOOL, 3, {HF_V_INT, HF_V_PACKED_I32, HF_V_PACKED_U8},
+     {"handle", "meta", "out"}},
     {"design_sprite", HF_M_DESIGN_SPRITE, HF_V_BOOL, 3, {HF_V_INT, HF_V_PACKED_I32, HF_V_PACKED_U8},
      {"index", "meta", "out"}},
     {"design_count", HF_M_DESIGN_COUNT, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
@@ -447,6 +453,38 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
       if (!tmp) return;
       if (!hf_bridge_sprite_normal(&s->br, (int)a[0].i, tmp)) return;
       memcpy(out, tmp, (size_t)need);
+      r->i = 1;
+      return;
+    }
+
+    case HF_M_SPRITE_MASK: {
+      int32_t *meta = i32_view(a[1].obj);
+      uint8_t *out = u8_view(a[2].obj);
+      int32_t local[4] = {0, 0, 0, 0};
+      r->kind = HF_V_BOOL;
+      r->i = 0;
+      if (!s->started) return;
+      if (!hf_bridge_sprite_mask(&s->br, (int)a[0].i, local, NULL)) return;
+      if (meta) {
+        meta[0] = local[0];
+        meta[1] = local[1];
+        meta[2] = local[2];
+        meta[3] = local[3];
+      }
+      if (!out) {
+        r->i = 1;
+        return;
+      }
+      // The buffer's size cannot be asked for — there is no packed-array size in
+      // the interface — so it is capped from the model instead: a grid is at
+      // most HF_GRID_MAX square, which is 3136 bytes, and the caller is told to
+      // hand in 4096. A grid that claimed to need more than that would be a
+      // corrupt design rather than a big one, and writing past the end of a
+      // packed array is silent corruption.
+      if (local[0] <= 0 || local[1] <= 0) return;
+      const int need = local[0] * local[1] * 4;
+      if (need <= 0 || need > HF_MASK_MAX * 4) return;
+      if (!hf_bridge_sprite_mask(&s->br, (int)a[0].i, local, out)) return;
       r->i = 1;
       return;
     }

@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "engine/snd.h"
@@ -45,10 +46,117 @@ static void set_error(const char *fmt, ...) {
 // ship that is the count of living modules, which is exactly the thing that
 // changes when a hull is holed. Using it rather than hashing pixels keeps the
 // per-frame cost at zero and the detection exact.
-static void sprite_claim(hf_bridge *br, int handle, const hf_sprite *spr, const hf_sprite *nrm, int hint) {
+// A checksum over every module's health: the one number that changes exactly
+// when a hull's damage mask does.
+//
+// `hint` — the count of living modules — is not enough on its own. A module can
+// be worn down without dying, and a mask that only moved when something died
+// would show a hull at full health with half its plating chewed off. The sum
+// moves on every wound and never moves otherwise.
+static uint32_t design_health_stamp(const hf_ship_design *d) {
+  uint32_t sum = 2166136261u;
+  for (int i = 0; i < d->n_mods; i++) {
+    sum ^= (uint32_t)(uint16_t)d->mods[i].hp;
+    sum *= 16777619u;
+  }
+  return sum ? sum : 1u;
+}
+
+// Rebuilds a slot's damage mask from the design behind its current pixels.
+//
+// One texel per grid cell, not per pixel: a hull is at most 28 by 28 cells, so
+// the whole grid is 3 KB, and a shader can find a pixel's cell by arithmetic
+// because the cell size is a constant of the art.
+static hf_damage_mask *mask_for(hf_bridge *br, int handle, bool create, const hf_ship_design *d,
+                                uint32_t stamp) {
+  hf_sprite_slot *s = &br->slots[handle];
+  if (s->mask > 0 && s->mask < HF_MASK_SLOTS) {
+    hf_damage_mask *m = &br->masks[s->mask];
+    if (m->owner == (int16_t)handle) {
+      m->used_frame = br->frame;
+      return m;
+    }
+  }
+  if (!create) return NULL;
+  // A free slot, or the oldest one: a hull that has been in the fight longest
+  // loses its mask before a hull that has just arrived does. Rebuilding one is
+  // a pass over at most 256 modules.
+  int pick = -1;
+  for (int i = 1; i < HF_MASK_SLOTS; i++) {
+    if (!br->masks[i].ready) {
+      pick = i;
+      break;
+    }
+  }
+  if (pick < 0) {
+    uint64_t oldest = 0;
+    for (int i = 1; i < HF_MASK_SLOTS; i++) {
+      const uint64_t used = br->masks[i].used_frame;
+      if (pick < 0 || used < oldest) {
+        oldest = used;
+        pick = i;
+      }
+    }
+  }
+  hf_damage_mask *m = &br->masks[pick];
+  m->owner = (int16_t)handle;
+  m->used_frame = br->frame;
+  m->stamp = 0;
+  s->mask = (int16_t)pick;
+  (void)d;
+  (void)stamp;
+  return m;
+}
+
+static void mask_rebuild(hf_damage_mask *m, const hf_ship_design *d, uint32_t stamp) {
+  const int gw = d->gw > HF_GRID_MAX ? HF_GRID_MAX : d->gw;
+  const int gh = d->gh > HF_GRID_MAX ? HF_GRID_MAX : d->gh;
+  m->gw = gw;
+  m->gh = gh;
+  m->margin = HF_SPRITE_MARGIN;
+  m->px_per_cell = HF_PX_PER_CELL;
+  m->stamp = stamp;
+  memset(m->rgba, 0, sizeof m->rgba);
+  for (int i = 0; i < d->n_mods; i++) {
+    const hf_module *mod = &d->mods[i];
+    const int gx = (int)mod->gx;
+    const int gy = (int)mod->gy;
+    if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) continue;
+    const float frac = mod->hp_max > 0 ? (float)mod->hp / (float)mod->hp_max : 0.0f;
+    const float hurt = frac >= 1.0f ? 0.0f : 1.0f;
+    uint8_t *t = &m->rgba[(gy * gw + gx) * 4];
+    t[0] = mod->kind;
+    t[1] = (uint8_t)((frac <= 0.0f ? 0.0f : (frac >= 1.0f ? 1.0f : frac)) * 255.0f + 0.5f);
+    t[2] = (uint8_t)(hurt * 255.0f + 0.5f);
+    t[3] = mod->hp > 0 ? 255 : 0;
+  }
+  m->ready = true;
+}
+
+static void sprite_claim(hf_bridge *br, int handle, const hf_sprite *spr, const hf_sprite *nrm, int hint,
+                         const hf_ship_design *design, uint32_t stamp) {
   if (handle <= HF_SPRITE_NONE || handle >= HF_SPRITE_MAX || !spr) return;
   hf_sprite_slot *s = &br->slots[handle];
-  if (s->used && s->spr == spr && s->hint == hint) return;
+  const bool same = s->used && s->spr == spr && s->hint == hint;
+
+  // The mask is rebuilt even on the frames the artwork does not move: the
+  // artwork is repainted when a module dies, and the mask has to follow a module
+  // that is merely being worn down.
+  if (design) {
+    hf_damage_mask *m = mask_for(br, handle, true, design, stamp);
+    if (m && (m->stamp != stamp || m->gw != design->gw)) {
+      mask_rebuild(m, design, stamp);
+      m->used_frame = br->frame;
+      // The host keys its texture on the sprite's version, so a mask that
+      // changed on its own has to move it or the new grid never reaches the GPU.
+      s->version++;
+      br->slot_dirty[handle] = true;
+    }
+  } else {
+    s->mask = 0;
+  }
+
+  if (same) return;
 
   const bool new_identity = !s->used || s->spr != spr;
   s->used = true;
@@ -297,7 +405,7 @@ static void write_ship(hf_bridge *br, writer *w, const hf_ship *s, const hf_enem
   if (spr) {
     const bool pristine = (spr == d->sprite);
     handle = pristine ? (int)(HF_SPRITE_DESIGN_BASE + design_slot) : own_slot;
-    sprite_claim(br, handle, spr, d->normal, pristine ? 0 : s->n_alive);
+    sprite_claim(br, handle, spr, d->normal, pristine ? 0 : s->n_alive, d, design_health_stamp(d));
   }
 
   const uint32_t flags = ship_flags(&br->battle, e, is_player);
@@ -560,7 +668,7 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
     const hf_debris *d = &b->debris.items[i];
     if (!d->alive || !d->sprite) continue;
     const int handle = (int)(HF_SPRITE_DEBRIS_BASE + i);
-    sprite_claim(br, handle, d->sprite, NULL, 0);
+    sprite_claim(br, handle, d->sprite, NULL, 0, NULL, 0);
     wf(&w, d->x);
     wf(&w, d->y);
     wf(&w, d->rot * 57.29578f);
@@ -747,6 +855,23 @@ bool hf_bridge_design_normal(hf_bridge *br, int design_idx, int32_t meta[4], uin
   meta[3] = (int32_t)d->size;
   if (!out) return true;
   return sprite_read_rgba(br, d->normal, out);
+}
+
+bool hf_bridge_sprite_mask(hf_bridge *br, int handle, int32_t meta[4], uint8_t *out) {
+  if (!br || handle <= HF_SPRITE_NONE || handle >= HF_SPRITE_MAX) return false;
+  const hf_sprite_slot *s = &br->slots[handle];
+  if (!s->used || s->mask <= 0 || s->mask >= HF_MASK_SLOTS) return false;
+  const hf_damage_mask *m = &br->masks[s->mask];
+  if (!m->ready || m->owner != (int16_t)handle) return false;
+  meta[0] = m->gw;
+  meta[1] = m->gh;
+  meta[2] = m->margin;
+  meta[3] = m->px_per_cell;
+  if (out) {
+    const size_t n = (size_t)m->gw * (size_t)m->gh * 4u;
+    memcpy(out, m->rgba, n);
+  }
+  return true;
 }
 
 bool hf_bridge_design_sprite(hf_bridge *br, int design_idx, int32_t meta[4], uint8_t *out) {

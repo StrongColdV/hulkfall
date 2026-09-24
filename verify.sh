@@ -102,6 +102,20 @@ else
   bad "bridge harness" "see $TMP/bridge.log"
 fi
 
+# ── every shader compiles ────────────────────────────────────────────────────
+#
+# Before the scripts and before anything is launched, because the renderer on
+# this machine is the one that has frozen the desktop and a shader that does not
+# compile does not stop the game: it stops the *material*, and every hull drawn
+# with it comes out unlit or invisible while the run carries on. glslangValidator
+# is a real GLSL front end, so the arithmetic is checked here instead of by
+# launching the thing that cannot afford to be launched.
+if python3 "$ROOT/tools/check-shader.py" >"$TMP/shaders.log" 2>&1; then
+  ok "shaders" "$(grep -c 'compiles' "$TMP/shaders.log") compile"
+else
+  bad "shaders" "$(grep -m1 FAILED "$TMP/shaders.log" | sed 's/^ *//') — see $TMP/shaders.log"
+fi
+
 # ── every GDScript parses ────────────────────────────────────────────────────
 #
 # A parse error in one file does not stop the game the way it sounds like it

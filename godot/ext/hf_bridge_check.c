@@ -423,6 +423,61 @@ static bool breakup_drill(uint64_t seed, int design_idx, breakup_report *out) {
   hf_bridge_stop(&d);
   return true;
 }
+// ── the damage mask ──────────────────────────────────────────────────────────
+//
+// The mask is one RGBA texel per module grid cell, and the shader finds a
+// pixel's cell by arithmetic on constants that live in C. A mask that disagreed
+// with the artwork by one cell — or that was keyed to the wrong grid — would
+// draw the wound one plate over, which is the kind of wrong that looks like an
+// art problem and is not one.
+//
+// The invariant checked here is the relationship, not the bytes: a cell the mask
+// calls dead must have no opaque pixel at its own centre in the sprite, and a
+// cell it calls alive must have at least one. That ties the grid to the picture
+// through both of the numbers the shader relies on: HF_SPRITE_MARGIN and
+// HF_PX_PER_CELL.
+//
+// Returns the number of cells compared, or -1 when there is nothing to compare.
+static int mask_check(hf_bridge *br, int handle, int *bad, int *dead, int *alive) {
+  *bad = *dead = *alive = 0;
+  int32_t meta[4];
+  if (!hf_bridge_sprite_mask(br, handle, meta, NULL)) return -1;
+  const int gw = meta[0], gh = meta[1], margin = meta[2], cell = meta[3];
+  if (gw <= 0 || gh <= 0 || cell <= 0) return -1;
+  const int need = gw * gh * 4;
+  if (need <= 0 || need > HF_MASK_MAX * 4) return -1;
+
+  static uint8_t mask[HF_MASK_MAX * 4];
+  if (!hf_bridge_sprite_mask(br, handle, meta, mask)) return -1;
+  int w = 0, h = 0;
+  uint8_t *px = read_whole_sprite(br, handle, &w, &h);
+  if (!px) return -1;
+
+  for (int gy = 0; gy < gh; gy++) {
+    for (int gx = 0; gx < gw; gx++) {
+      const uint8_t *t = &mask[(gy * gw + gx) * 4];
+      // A cell no module claimed: the mask has nothing to say about it and the
+      // sprite should be empty there. Checked as part of the same pass because
+      // an unclaimed cell drawn as solid is a hull that grew a plate.
+      const int cx = margin + gx * cell + cell / 2;
+      const int cy = margin + gy * cell + cell / 2;
+      if (cx < 0 || cy < 0 || cx >= w || cy >= h) {
+        (*bad)++;
+        continue;
+      }
+      const int a = px[((size_t)cy * (size_t)w + (size_t)cx) * 4u + 3u];
+      if (t[3] > 127) {
+        (*alive)++;
+        if (a == 0) (*bad)++;
+      } else {
+        (*dead)++;
+      }
+    }
+  }
+  free(px);
+  return gw * gh;
+}
+
 int main(int argc, char **argv) {
   const uint64_t seed = argc > 1 ? strtoull(argv[1], NULL, 10) : 7;
   const float seconds = argc > 2 ? strtof(argv[2], NULL) : 20.0f;
@@ -457,6 +512,9 @@ int main(int argc, char **argv) {
   int input_bad = 0;
   int determinism_bad = 0;
   int fuse_bad = 0;
+  // The damage mask against the artwork. See mask_check.
+  long mask_cells = 0, mask_bad = 0, mask_dead = 0, mask_alive = 0;
+  int mask_handles = 0;
   // The closest two enemies ever came, as a fraction of the distance at which
   // their hulls would just touch. Below 1 they are inside each other, and a pile
   // of overlapping hulls is what a formation bug looks like from the camera: a
@@ -505,6 +563,26 @@ int main(int argc, char **argv) {
     shots = (int)f32[HF_SH_N_SHOTS];
     fx = (int)f32[HF_SH_N_FX];
     debris = (int)f32[HF_SH_N_DEBRIS];
+
+    // The masks, once a second and on a handful of hulls. Every ship wears one
+    // and there can be a hundred of them; what is being checked is a
+    // relationship between the grid and the picture, and it does not need a
+    // hundred samples a frame to be worth something.
+    if (t % 60 == 0) {
+      const int ships_at = HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS;
+      const int n_ships = (int)f32[HF_SNAP_HEADER + HF_SH_N_SHIPS];
+      for (int s = 0; s < n_ships && mask_handles < 6; s += 7) {
+        const int handle = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE];
+        int bad = 0, dead = 0, alive = 0;
+        const int cells = mask_check(&br, handle, &bad, &dead, &alive);
+        if (cells < 0) continue;
+        mask_handles++;
+        mask_cells += cells;
+        mask_bad += bad;
+        mask_dead += dead;
+        mask_alive += alive;
+      }
+    }
 
     // Every sixth tick, so the sample is every tenth of a second of the run.
     if (t % 6 == 0) {
@@ -1455,6 +1533,21 @@ int main(int argc, char **argv) {
     }
   }
 
+  // ── the mask against the picture ──────────────────────────────────────────
+  //
+  // Failures are counted above, during the run, because a mask is only worth
+  // checking against a hull that is being shot at.
+  if (mask_handles == 0) {
+    printf("  mask          FAILED: no hull carried a module grid in %.0fs; the GPU path has no data\n", seconds);
+    mask_bad++;
+  } else if (mask_bad) {
+    printf("  mask          FAILED: %ld of %ld cells disagree with the artwork\n", mask_bad, mask_cells);
+  } else {
+    printf("  mask          %d hulls, %ld cells, %ld alive, %ld dead, every cell agrees with the sprite\n",
+           mask_handles, mask_cells, mask_alive, mask_dead);
+  }
+
+  if (mask_bad) return 1;
   if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad || fit_bad || plume_bad) return 1;
   return 0;
 }

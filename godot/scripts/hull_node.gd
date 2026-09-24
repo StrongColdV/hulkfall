@@ -91,6 +91,26 @@ func set_flash(v: float) -> void:
 func set_fuse(v: float) -> void:
 	mat.set_shader_parameter("u_fuse", clampf(v, 0.0, 1.0))
 
+# The hull's module grid, one texel per cell, and where that grid sits in the
+# artwork: `geom` is {gw, gh, margin_px, cell_px}, all four from C.
+#
+# With this the shader knows what each pixel is made of, so a wound can be drawn
+# on the module that took it instead of on the whole silhouette. Without it — a
+# debris shard, or a hull whose mask has not arrived — `u_has_mask` is false and
+# the shader falls back to the alpha-edge approximation.
+func set_mask(t: Texture2D, geom: Vector4) -> void:
+	if t != null and geom.x > 0.0 and geom.y > 0.0:
+		mat.set_shader_parameter("u_mask_tex", t)
+		mat.set_shader_parameter("u_grid", Vector2(geom.x, geom.y))
+		# The top-left corner of cell (0, 0), in sprite pixels, and the size of
+		# one cell. The shader subtracts the corner and divides by the size to
+		# turn a pixel into a cell index.
+		mat.set_shader_parameter("u_mask_origin", Vector2(geom.z, geom.z))
+		mat.set_shader_parameter("u_mask_scale", Vector2(geom.w, geom.w))
+		mat.set_shader_parameter("u_has_mask", true)
+	else:
+		mat.set_shader_parameter("u_has_mask", false)
+
 # How badly the hull is burning. Drives the charred rim: soot inside every hole
 # and a line of embers along it, scaled by how far gone the ship is. See the
 # note on u_burn in hull.gdshader for why the edge is inferred rather than sent.

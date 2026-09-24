@@ -143,6 +143,26 @@ uniform vec3 u_flash_col : source_color = vec3(1.0, 0.93, 0.85);
 // along the seams and the silhouette, where a hull that is coming apart would
 // show its light first. It is off in --flat-hull, which by definition draws the
 // sprite and nothing else.
+// ── the module grid ──────────────────────────────────────────────────────────
+//
+// One texel per grid cell, straight out of the simulation: R is the module's
+// kind, G how much of its health is left, B whether it has been hit at all, A
+// whether it is still alive. Until this existed, the shader could only guess
+// where a hull's damage was — it found the silhouette in the sprite's own alpha
+// and lit the whole rim, because a hole and the ship's outline look the same to
+// a fragment. Now it knows which pixels belong to which module, and can tell a
+// fresh wound from the edge of the ship.
+//
+// The mapping is arithmetic, not a lookup: the artwork is baked on a fixed grid,
+// one module is HF_PX_PER_CELL pixels square, and the grid starts HF_SPRITE_MARGIN
+// pixels in from each edge. All four numbers come from C, so the shader owns no
+// copy of the art's construction.
+uniform sampler2D u_mask_tex;
+uniform bool u_has_mask = false;
+uniform vec2 u_grid = vec2(0.0, 0.0);
+uniform vec2 u_mask_origin = vec2(0.0, 0.0);
+uniform vec2 u_mask_scale = vec2(1.0, 1.0);
+
 // How badly this hull is burning, straight out of the snapshot, and the switch
 // for the charred edge below.
 //
@@ -240,7 +260,10 @@ void fragment() {
 			if (i >= u_light_n) {
 				break;
 			}
-			vec2 d = u_light_pos[i] - VERTEX;
+			// VERTEX is a vec3 in Godot's canvas dialect; the light arithmetic
+			// is two-dimensional. The component was implied and the offline
+			// compiler refuses implied — see tools/check-shader.py.
+			vec2 d = u_light_pos[i] - VERTEX.xy;
 			float dist = length(d);
 			float radius = max(u_light_radius[i], 0.001);
 			if (dist >= radius) {
@@ -268,7 +291,7 @@ void fragment() {
 		// the hit flash does: light is reflected by the surface it lands on.
 		if (u_wash.w > 0.5) {
 			float reach = 220.0 + 260.0 * u_wash.z;
-			float d = length(u_wash.xy - VERTEX);
+			float d = length(u_wash.xy - VERTEX.xy);
 			float flood = clamp(1.0 - d / reach, 0.0, 1.0);
 			lit += u_wash_col * (flood * flood * u_wash.z * 0.55) * (0.30 + 0.70 * out_col.rgb);
 		}
@@ -287,6 +310,49 @@ void fragment() {
 		// picks out the seams and the holes instead of erasing them.
 		lit += u_flash_col * u_flash * (0.22 + 0.80 * out_col.rgb);
 
+		// ── the module the pixel belongs to ──
+		//
+		// Sampled with an explicit LOD of zero. The grid is one texel per module
+		// and the cells are sixteen pixels across, so a mipmapped fetch would
+		// blend a wounded module with its healthy neighbour and the boundary
+		// between them — which is the whole thing being drawn — would arrive as a
+		// gradient instead of an edge.
+		if (u_has_mask) {
+			// VERTEX is a vec3 in Godot's canvas dialect and the arithmetic
+			// here is two-dimensional: the third component is zero and taking
+			// .xy of it is what makes the types meet. Found by compiling the
+			// shader offline rather than by launching the game — see
+			// tools/check-shader.py.
+			vec2 cell = (VERTEX.xy - u_mask_origin) / u_mask_scale;
+			vec4 m = textureLod(u_mask_tex, (cell + 0.5) / u_grid, 0.0);
+			bool inside = cell.x >= 0.0 && cell.y >= 0.0 && cell.x < u_grid.x && cell.y < u_grid.y;
+			if (inside && m.a < 0.5) {
+				// A dead module whose pixels are still in the sprite: the
+				// artwork lags the model by the tick it takes to repaint, and
+				// for that tick a hole would otherwise be a lit plate.
+				discard;
+			}
+			if (inside && m.b > 0.02) {
+				// The wound itself: soot where it has been hit, in proportion to
+				// how much of the module is gone, and embers at the hottest end.
+				// The live plume of a burning hull is added on top of this
+				// because `u_burn` is the ship's own state and this is one plate.
+				float gone = 1.0 - m.g;
+				// The rim of the wound, in the module's own pixels: bright in the
+				// last few texels before the cell boundary.
+				vec2 in_cell = fract(cell);
+				vec2 edge = min(in_cell, 1.0 - in_cell);
+				float rim = 1.0 - smoothstep(0.0, 0.28, min(edge.x, edge.y));
+				float heat = gone * gone;
+				lit = mix(lit, u_soot * (0.5 + 0.5 * out_col.rgb), gone * 0.75);
+				vec2 px = VERTEX.xy;
+				float h1 = fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453);
+				float h2 = fract(sin(dot(px, vec2(39.3468, 11.135))) * 24634.6345);
+				float flick = smoothstep(0.45, 0.95, h1) * (0.4 + 0.6 * h2);
+				lit += u_ember * (heat * (0.20 + 0.55 * rim) + u_burn * 0.35) * (0.5 + 1.2 * flick);
+			}
+		}
+
 		// The charred edge: soot inside the rim of every hole, and a thin line
 		// of embers along it. Drawn before the fuse, which is layered on top.
 		//
@@ -302,7 +368,7 @@ void fragment() {
 				// covering it, so the ship's own colour still reads through.
 				lit = mix(lit, u_soot * (0.55 + 0.45 * out_col.rgb), wear * 0.85);
 				// Then the embers, on a narrower band again: a rim, not a glow.
-				vec2 px = VERTEX;
+				vec2 px = VERTEX.xy;
 				float h1 = fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453);
 				float h2 = fract(sin(dot(px, vec2(39.3468, 11.135))) * 24634.6345);
 				float hot = smoothstep(0.35, 0.95, h1) * (0.35 + 0.65 * h2);
