@@ -105,10 +105,22 @@ func _bar(r: Rect2, frac: float, fill: Color, back: Color = Color(0.10, 0.11, 0.
 		draw_rect(Rect2(r.position, Vector2(w, 1.0)), Color(fill.r, fill.g, fill.b, 1.0).lightened(0.35), true)
 	draw_rect(r, Color(0.0, 0.0, 0.0, 0.5), false, 1.0)
 
+# Every readout is drawn twice, once as a dark copy a pixel down and right.
+#
+# The interface sits over a fight: engine plumes, explosion light and a nebula
+# that is bright in places, and a single bright glyph over a bright plume is a
+# glyph that is not there. It was measured the hard way — the bar labels were
+# legible in every frame that was checked and unreadable in the one the player
+# was looking at. One extra draw per string is the cheapest fix in the file, and
+# it costs nothing when the sky behind it is dark.
+const SHADOW := Color(0.0, 0.0, 0.0, 0.55)
+
 func _text(pos: Vector2, s: String, col: Color, size: int = 14) -> void:
+	draw_string(font, pos + Vector2(1.0, 1.0), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, SHADOW)
 	draw_string(font, pos, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
 
 func _text_right(pos: Vector2, s: String, col: Color, size: int = 14) -> void:
+	draw_string(font, pos + Vector2(1.0, 1.0), s, HORIZONTAL_ALIGNMENT_RIGHT, -1, size, SHADOW)
 	draw_string(font, pos, s, HORIZONTAL_ALIGNMENT_RIGHT, -1, size, col)
 
 # ── panels ───────────────────────────────────────────────────────────────────
