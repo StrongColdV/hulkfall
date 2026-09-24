@@ -43,7 +43,7 @@ window/stretch/aspect="keep"
 
 [rendering]
 
-renderer/rendering_method="forward_plus"
+renderer/rendering_method="gl_compatibility"
 ; The glow is the point of the port, so the environment that carries it is a
 ; project-wide default rather than something a scene has to remember to add.
 environment/defaults/default_clear_color=Color(0.02, 0.02, 0.035, 1)

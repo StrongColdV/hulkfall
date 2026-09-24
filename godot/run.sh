@@ -8,8 +8,24 @@
 # thing self-contained and disposable.
 #
 #   ./run.sh                 software rendering; cannot take the session down
-#   ./run.sh --gpu           render on the machine's 3D driver
+#   ./run.sh --gpu           render on the machine's 3D driver (see the warning)
 #   ./run.sh -- --shot x.png --shot-at 30     everything after -- goes to the game
+#
+# The default path is the one that matters, and it is no longer a matter of
+# remembering a flag. Left alone, Godot uses `forward_plus`, which is Vulkan;
+# Vulkan on this host means Venus, whose work runs on the *host's* GPU through
+# virtio-gpu. The queue that carries it is the same one the desktop compositor
+# draws through, so a render that saturates it stops the desktop repainting —
+# and that is not a theory. It has frozen this machine three times, twice in one
+# night, the second time with the game itself running under this script with no
+# flags at all, which is what made the cause certain: the "safe" default was not
+# safe, because `forward_plus` never consults the software-GL variables this
+# script sets below.
+#
+# So the safe path is now the *only* path unless someone says otherwise out
+# loud, and saying so is deliberately awkward: HF_ALLOW_VENUS=1, and only then
+# --gpu. A renderer that can end the session is not one to reach for by accident,
+# and the accident already happened.
 here=$(cd "$(dirname "$0")" && pwd)
 export XDG_DATA_HOME="$here/.godothome/data"
 export XDG_CONFIG_HOME="$here/.godothome/config"
@@ -27,6 +43,21 @@ for arg in "$@"; do
 done
 # shellcheck disable=SC2086
 set -- $args
+
+if [ "$use_gpu" = 1 ] && [ "${HF_ALLOW_VENUS:-}" != "1" ]; then
+  cat >&2 <<'EOF'
+hulkfall: refusing --gpu.
+
+  Vulkan on this host is Venus, and Venus has frozen this desktop three times,
+  the last time from this very script with no flags. If you want it anyway:
+
+      HF_ALLOW_VENUS=1 ./run.sh --gpu
+
+  and understand that a frozen machine is the likely outcome. The default path —
+  no flags — renders in software and cannot take the session down.
+EOF
+  exit 2
+fi
 
 if [ "$use_gpu" = 1 ]; then
   # ── the machine's 3D, which on this host means OpenGL ──────────────────────
