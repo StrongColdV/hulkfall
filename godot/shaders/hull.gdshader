@@ -143,6 +143,29 @@ uniform vec3 u_flash_col : source_color = vec3(1.0, 0.93, 0.85);
 // along the seams and the silhouette, where a hull that is coming apart would
 // show its light first. It is off in --flat-hull, which by definition draws the
 // sprite and nothing else.
+// How badly this hull is burning, straight out of the snapshot, and the switch
+// for the charred edge below.
+//
+// The hull sprite is baked in C and carries its own damage: holes, scorch, the
+// broken plating. What it cannot carry is the *edge* of a fresh wound — the C
+// artwork draws a hole as an absence and has nothing to say about the rim of it,
+// which is why a hull with a section shot away reads as a hull with a section
+// missing rather than as a hull that is on fire along the break. That is the
+// whole of what the player described as "пиксельные лестницы" and "куски просто
+// разбиваются": the break has no material story.
+//
+// This is a first, honest attempt at that story. It finds the silhouette from
+// the sprite's own alpha — a pixel is on the edge when a neighbour is absent —
+// and darkens what is inside it, then lights a thin line along it. It cannot
+// know which edge is a fresh break and which is the ship's own outline, so it is
+// scaled by `burn`: an intact hull has none of it, a hull on fire wears it all
+// the way round, which is roughly true of a burning ship anyway.
+uniform float u_burn : hint_range(0.0, 1.0) = 0.0;
+uniform bool u_charred = true;
+uniform vec3 u_soot : source_color = vec3(0.30, 0.20, 0.16);
+uniform vec3 u_ember : source_color = vec3(1.0, 0.42, 0.10);
+
+// The fuse glow rides on top of the charred edge.
 uniform float u_fuse : hint_range(0.0, 1.0) = 0.0;
 uniform vec3 u_fuse_cool : source_color = vec3(1.0, 0.38, 0.08);
 uniform vec3 u_fuse_hot : source_color = vec3(1.0, 0.88, 0.66);
@@ -156,6 +179,22 @@ uniform vec3 u_fuse_hot : source_color = vec3(1.0, 0.88, 0.66);
 // compile.
 float height_of(vec4 t) {
 	return dot(t.rgb, vec3(0.299, 0.587, 0.114)) * t.a;
+}
+
+// How much of the hull is next to nothing, 0 in the middle of a plate and 1 on
+// the rim of a hole. Four taps: enough to find a one-pixel edge and cheap enough
+// to do on every hull in a fight, and the sprite is point-filtered so a
+// neighbouring texel is exactly one pixel of artwork away.
+// The sampler is handed in for the same reason `height_of` takes its texel:
+// TEXTURE is a built-in that exists only inside fragment(), and a helper that
+// reaches for it does not compile.
+float edge_of(sampler2D src, vec2 uv, vec2 texel, float own) {
+	float n = texture(src, uv - vec2(texel.x, 0.0)).a;
+	float s = texture(src, uv + vec2(texel.x, 0.0)).a;
+	float w = texture(src, uv - vec2(0.0, texel.y)).a;
+	float e = texture(src, uv + vec2(0.0, texel.y)).a;
+	float gap = 4.0 - (min(n, own) + min(s, own) + min(w, own) + min(e, own)) / max(own, 0.004);
+	return clamp(gap, 0.0, 1.0) * 0.5;
 }
 
 void fragment() {
@@ -247,6 +286,29 @@ void fragment() {
 		// reflected by that surface, which is also why a flash on the albedo
 		// picks out the seams and the holes instead of erasing them.
 		lit += u_flash_col * u_flash * (0.22 + 0.80 * out_col.rgb);
+
+		// The charred edge: soot inside the rim of every hole, and a thin line
+		// of embers along it. Drawn before the fuse, which is layered on top.
+		//
+		// The flicker is a hash of the fragment's own position in pixels, so it
+		// is stable frame to frame and the same seed still draws the same PNG —
+		// a TIME-driven flicker here would have broken the one rule this whole
+		// renderer is built on.
+		if (u_charred && u_burn > 0.02) {
+			float edge = edge_of(TEXTURE, UV, TEXTURE_PIXEL_SIZE, out_col.a);
+			if (edge > 0.01) {
+				float wear = edge * u_burn;
+				// Soot first, and it darkens what it lands on rather than
+				// covering it, so the ship's own colour still reads through.
+				lit = mix(lit, u_soot * (0.55 + 0.45 * out_col.rgb), wear * 0.85);
+				// Then the embers, on a narrower band again: a rim, not a glow.
+				vec2 px = VERTEX;
+				float h1 = fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453);
+				float h2 = fract(sin(dot(px, vec2(39.3468, 11.135))) * 24634.6345);
+				float hot = smoothstep(0.35, 0.95, h1) * (0.35 + 0.65 * h2);
+				lit += u_ember * (wear * wear * hot * (0.55 + 1.4 * u_burn));
+			}
+		}
 
 		// The last second. `heat` is how far into the fuse the hull is, so the
 		// light grows, whitens and quickens as the breakup approaches.

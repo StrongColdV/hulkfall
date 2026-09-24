@@ -91,6 +91,12 @@ func set_flash(v: float) -> void:
 func set_fuse(v: float) -> void:
 	mat.set_shader_parameter("u_fuse", clampf(v, 0.0, 1.0))
 
+# How badly the hull is burning. Drives the charred rim: soot inside every hole
+# and a line of embers along it, scaled by how far gone the ship is. See the
+# note on u_burn in hull.gdshader for why the edge is inferred rather than sent.
+func set_burn(v: float) -> void:
+	mat.set_shader_parameter("u_burn", clampf(v, 0.0, 1.0))
+
 # The light a blast throws on the whole hull at once.
 #
 # A point light in the list above has a direction and grazes the plates it faces

@@ -83,6 +83,7 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 				f[b + HulkfallBattle.SH_ROT])
 		node.shade(tint)
 		node.set_flash(f[b + HulkfallBattle.SH_FLASH])
+		node.set_burn(f[b + HulkfallBattle.SH_BURN])
 		node.set_fuse(f[b + HulkfallBattle.SH_FUSE])
 		node.light_with(lpos, lcol, lrad, n_lights)
 		node.wash_by(blast)
