@@ -92,6 +92,16 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 		node.shade(tint)
 		node.set_flash(f[b + HulkfallBattle.SH_FLASH])
 		node.set_burn(f[b + HulkfallBattle.SH_BURN])
+		battle.note_hull_alive(handle, int(i[base + HulkfallBattle.SI_MODS]))
+		# Living modules over the design's total. The design's total is not in the
+		# snapshot — the mask is where it would come from, and a hull at full
+		# health carries no mask — so the count of living modules is used against
+		# the highest count this hull has ever had, which the sprite's own version
+		# history already tracks. Falling back to 1 is right for a hull nothing has
+		# ever shot at.
+		var alive := float(i[base + HulkfallBattle.SI_MODS])
+		var peak := battle.hull_peak(handle)
+		node.set_hull_frac(1.0 if peak <= 0.0 else clampf(alive / peak, 0.0, 1.0))
 		node.set_fuse(f[b + HulkfallBattle.SH_FUSE])
 		node.light_with(lpos, lcol, lrad, n_lights)
 		node.wash_by(blast)

@@ -1795,6 +1795,26 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 		extents[handle] = SHIELD.hull_extent(img, world_per_px)
 	tex_version[handle] = version
 
+# The most living modules a hull has been seen with, per sprite handle.
+#
+# The colour bleed needs a denominator and the snapshot does not carry one: the
+# design's module count is C's, and a hull at full health deliberately has no
+# mask to read it from. The highest count seen so far is the honest stand-in —
+# a hull is never seen with more modules than it was built with, and the first
+# frame it appears is the frame it is whole.
+var hull_peaks := {}
+
+func hull_peak(handle: int) -> float:
+	return float(hull_peaks.get(handle, 0))
+
+# Called once a frame per hull, before the colour bleed asks for the peak. A hull
+# is never seen with more modules than it was built with and the first frame it
+# appears is the frame it is whole, so the highest count seen is the denominator
+# the fraction needs.
+func note_hull_alive(handle: int, alive: int) -> void:
+	if alive > int(hull_peaks.get(handle, 0)):
+		hull_peaks[handle] = alive
+
 # The undamaged artwork of a design, keyed by the design's own index.
 #
 # This is the other half of the GPU damage path: the sprite a hull wears has been

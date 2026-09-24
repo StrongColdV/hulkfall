@@ -120,6 +120,20 @@ uniform vec4 u_modulate : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform vec4 u_wash = vec4(0.0, 0.0, 0.0, 0.0);
 uniform vec3 u_wash_col : source_color = vec3(1.0, 0.86, 0.62);
 
+// How much of this hull's structure is still there, straight out of the
+// snapshot's own count of living modules.
+//
+// The hull's colour on screen is the ship's own: it is repainted by C as it is
+// shot, and the fade the draw layer applies on death is a fade to nothing. What
+// this adds is the step before that — a hull that has lost half its modules
+// reads as greyed and bled of colour before it reads as broken, which is how a
+// losing fight looks from across the field rather than from the health bar.
+//
+// Applied to the albedo and not added on top, so it desaturates what is there
+// instead of washing it out, and it never goes to zero: a wreck is still the
+// colour of the ship it was.
+uniform float u_hull : hint_range(0.0, 1.0) = 1.0;
+
 // How hard the hull was just hit, 0..1, straight out of the snapshot. Added on
 // top of everything else rather than multiplied into it: a hit is light coming
 // off the plate, not the plate changing colour, and it has to read even where
@@ -238,9 +252,24 @@ float edge_of(sampler2D src, vec2 uv, vec2 texel, float own) {
 	return clamp(gap, 0.0, 1.0) * 0.5;
 }
 
+// How colourless a hull is at a given fraction of its structure: 1 at full,
+// 0.35 at nothing, reached on a curve so the greying is invisible until a ship
+// is genuinely in trouble. Linear would tint the first scratch.
+float colour_left(float frac) {
+	float worn = clamp(1.0 - frac, 0.0, 1.0);
+	return 1.0 - 0.65 * worn * worn * (3.0 - 2.0 * worn);
+}
+
 void fragment() {
 	vec4 tex = texture(TEXTURE, UV);
 	vec4 out_col = tex * u_modulate;
+
+	// Bled of colour, and warmed very slightly as it goes: damaged plating is
+	// not grey, it is scorched, and a hull that has lost its paint shows the
+	// metal and the heat under it.
+	float left = colour_left(u_hull);
+	float luma = dot(out_col.rgb, vec3(0.299, 0.587, 0.114));
+	out_col.rgb = mix(vec3(luma) * vec3(1.0, 0.94, 0.88), out_col.rgb, left);
 
 	// What this pixel was made of, if the mask is here to say. Everything below
 	// that draws a wound uses it; an intact hull never looks at it.

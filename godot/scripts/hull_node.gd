@@ -122,6 +122,15 @@ func set_mask(t: Texture2D, geom: Vector4, pristine: Texture2D = null) -> void:
 		mat.set_shader_parameter("u_has_mask", false)
 		mat.set_shader_parameter("u_has_before", false)
 
+# How much of the hull is still there, 0..1, from the snapshot's count of living
+# modules over the design's own total. Drives the colour bleed: a ship that is
+# losing reads as greyed before it reads as broken.
+#
+# The total is the design's, which the node does not know, so the fraction is
+# computed by the caller and handed in — see hull_field.gd.
+func set_hull_frac(v: float) -> void:
+	mat.set_shader_parameter("u_hull", clampf(v, 0.0, 1.0))
+
 # How badly the hull is burning. Drives the charred rim: soot inside every hole
 # and a line of embers along it, scaled by how far gone the ship is. See the
 # note on u_burn in hull.gdshader for why the edge is inferred rather than sent.
