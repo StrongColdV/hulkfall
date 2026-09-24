@@ -636,7 +636,35 @@ static int dump_wounded(hf_bridge *br, const float *f32, const int32_t *i32, con
     if (!hf_bridge_sprite_mask(br, i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE], meta, NULL)) continue;
     if (meta[3] < 0) hurt++;
   }
-  if (getenv("HF_DUMP_TRACE")) printf("  dump          %d of %d hulls carry a wound\n", hurt, n_ships);
+  if (getenv("HF_DUMP_TRACE")) {
+    printf("  dump          %d of %d hulls carry a wound\n", hurt, n_ships);
+    // Why the other ones do not. A mask can be missing altogether, present but
+    // built for a design the ship is not flying, or built and genuinely
+    // untouched — and those are three different problems.
+    int no_mask = 0, ok_mask = 0, shown = 0;
+    for (int s = 0; s < n_ships; s++) {
+      const int handle = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE];
+      const int design = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_DESIGN];
+      const int alive = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_MODS_ALIVE];
+      int32_t meta[4];
+      if (!hf_bridge_sprite_mask(br, handle, meta, NULL)) {
+        no_mask++;
+        if (shown < 4 && design >= 0) {
+          printf("  dump          ship %d handle %d design %d alive %d: NO MASK\n", s, handle, design, alive);
+          shown++;
+        }
+        continue;
+      }
+      ok_mask++;
+      const int n_mods = (design >= 0 && design < br->battle.n_designs) ? br->battle.designs[design].n_mods : -1;
+      if (shown < 4 && alive < n_mods) {
+        printf("  dump          ship %d handle %d design %d alive %d/%d mask %dx%d sign %+d\n", s, handle, design,
+               alive, n_mods, meta[0], meta[1], meta[3]);
+        shown++;
+      }
+    }
+    printf("  dump          handles: %d with a mask, %d without\n", ok_mask, no_mask);
+  }
   for (int s = 0; s < n_ships && dumped < 4; s++) {
     const int handle = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE];
     const int design = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_DESIGN];

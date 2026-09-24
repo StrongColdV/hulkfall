@@ -53,10 +53,18 @@ static void set_error(const char *fmt, ...) {
 // be worn down without dying, and a mask that only moved when something died
 // would show a hull at full health with half its plating chewed off. The sum
 // moves on every wound and never moves otherwise.
-static uint32_t design_health_stamp(const hf_ship_design *d) {
+// The health lives on the *instance*, not on the design.
+//
+// This is the bug that cost a whole evening, and it explains four dumps that all
+// came back with every module at full health. `hf_ship_damage` writes into
+// `s->hp[i]`; the design's `mods[i].hp` is the *starting* health and never moves.
+// A mask built from the design therefore describes a pristine ship for the whole
+// of a fight, and would draw a hull with holes as untouched — which is worse than
+// having no mask at all, because the shader would believe it.
+static uint32_t ship_health_stamp(const hf_ship *s) {
   uint32_t sum = 2166136261u;
-  for (int i = 0; i < d->n_mods; i++) {
-    sum ^= (uint32_t)(uint16_t)d->mods[i].hp;
+  for (int i = 0; i < s->design->n_mods; i++) {
+    sum ^= (uint32_t)s->hp[i];
     sum *= 16777619u;
   }
   return sum ? sum : 1u;
@@ -108,7 +116,8 @@ static hf_damage_mask *mask_for(hf_bridge *br, int handle, bool create, const hf
   return m;
 }
 
-static void mask_rebuild(hf_damage_mask *m, const hf_ship_design *d, uint32_t stamp) {
+static void mask_rebuild(hf_damage_mask *m, const hf_ship *s, uint32_t stamp) {
+  const hf_ship_design *d = s->design;
   const int gw = d->gw > HF_GRID_MAX ? HF_GRID_MAX : d->gw;
   const int gh = d->gh > HF_GRID_MAX ? HF_GRID_MAX : d->gh;
   m->gw = gw;
@@ -123,20 +132,21 @@ static void mask_rebuild(hf_damage_mask *m, const hf_ship_design *d, uint32_t st
     const int gx = (int)mod->gx;
     const int gy = (int)mod->gy;
     if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) continue;
-    const float frac = mod->hp_max > 0 ? (float)mod->hp / (float)mod->hp_max : 0.0f;
+    const int hp = (int)s->hp[i];
+    const float frac = mod->hp_max > 0 ? (float)hp / (float)mod->hp_max : 0.0f;
     const float hurt = frac >= 1.0f ? 0.0f : 1.0f;
     uint8_t *t = &m->rgba[(gy * gw + gx) * 4];
     t[0] = mod->kind;
     t[1] = (uint8_t)((frac <= 0.0f ? 0.0f : (frac >= 1.0f ? 1.0f : frac)) * 255.0f + 0.5f);
     t[2] = (uint8_t)(hurt * 255.0f + 0.5f);
-    t[3] = mod->hp > 0 ? 255 : 0;
+    t[3] = s->alive[i] ? 255 : 0;
     if (hurt > 0.0f) m->hit = true;
   }
   m->ready = true;
 }
 
 static void sprite_claim(hf_bridge *br, int handle, const hf_sprite *spr, const hf_sprite *nrm, int hint,
-                         const hf_ship_design *design, uint32_t stamp) {
+                         const hf_ship *ship, uint32_t stamp) {
   if (handle <= HF_SPRITE_NONE || handle >= HF_SPRITE_MAX || !spr) return;
   hf_sprite_slot *s = &br->slots[handle];
   const bool same = s->used && s->spr == spr && s->hint == hint;
@@ -144,10 +154,13 @@ static void sprite_claim(hf_bridge *br, int handle, const hf_sprite *spr, const 
   // The mask is rebuilt even on the frames the artwork does not move: the
   // artwork is repainted when a module dies, and the mask has to follow a module
   // that is merely being worn down.
-  if (design) {
-    hf_damage_mask *m = mask_for(br, handle, true, design, stamp);
-    if (m && (m->stamp != stamp || m->gw != design->gw)) {
-      mask_rebuild(m, design, stamp);
+  // Only a hull that is wearing its own damaged artwork gets a grid. The design's
+  // shared handle cannot have one: it is the same texture for every ship of that
+  // design, and they are not all in the same state of repair.
+  if (ship && spr != ship->design->sprite) {
+    hf_damage_mask *m = mask_for(br, handle, true, ship->design, stamp);
+    if (m && (m->stamp != stamp || m->gw != ship->design->gw)) {
+      mask_rebuild(m, ship, stamp);
       m->used_frame = br->frame;
       // The host keys its texture on the sprite's version, so a mask that
       // changed on its own has to move it or the new grid never reaches the GPU.
@@ -407,7 +420,7 @@ static void write_ship(hf_bridge *br, writer *w, const hf_ship *s, const hf_enem
   if (spr) {
     const bool pristine = (spr == d->sprite);
     handle = pristine ? (int)(HF_SPRITE_DESIGN_BASE + design_slot) : own_slot;
-    sprite_claim(br, handle, spr, d->normal, pristine ? 0 : s->n_alive, d, design_health_stamp(d));
+    sprite_claim(br, handle, spr, d->normal, pristine ? 0 : s->n_alive, s, ship_health_stamp(s));
   }
 
   const uint32_t flags = ship_flags(&br->battle, e, is_player);
@@ -990,6 +1003,41 @@ bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id) {
   br->battle.pending_weapon = (uint8_t)weapon_id;
   br->battle.open_choosing = true;
   return true;
+}
+
+bool hf_bridge_debug_wound(hf_bridge *br, float frac) {
+  if (!br->running) return false;
+  hf_battle *b = &br->battle;
+  int best = -1;
+  float best_d2 = 1e18f;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    hf_enemy *e = &b->enemies.items[i];
+    if (!e->alive || e->ship.destroyed || !e->ship.design) continue;
+    if (e->ship.n_alive < 8) continue;
+    const float dx = e->ship.x - b->player.x, dy = e->ship.y - b->player.y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      best = i;
+    }
+  }
+  if (best < 0) return false;
+  hf_enemy *e = &b->enemies.items[best];
+  const hf_ship_design *d = e->ship.design;
+  const int want = (int)((float)d->n_mods * (frac < 0.1f ? 0.1f : (frac > 0.95f ? 0.95f : frac)));
+  hf_rng rng;
+  hf_rng_seed(&rng, 11, 0x5c);
+  // One module at a time, and the loop stops the moment enough of them are
+  // gone: the point is a hull with holes in it, not a hull that has died.
+  for (int i = 0; i < d->n_mods && e->ship.n_alive > want && !e->ship.destroyed; i++) {
+    if (!e->ship.alive[i]) continue;
+    const hf_module *m = &d->mods[i];
+    for (int t = 0; t < 60 && e->ship.alive[i]; t++) {
+      hf_ship_damage(&e->ship, br->gfx.ren, e->ship.x + m->wx, e->ship.y + m->wy, 400.0f, 0.0f, 1.0f, &rng,
+                     HF_PEN_HEAVY);
+    }
+  }
+  return e->ship.n_alive < d->n_mods;
 }
 
 bool hf_bridge_debug_break(hf_bridge *br) {

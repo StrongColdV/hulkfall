@@ -372,12 +372,24 @@ void fragment() {
 			// the player's cruiser and twenty-seven of an interceptor's — which
 			// is the mask deleting artwork the hull legitimately has.
 			bool module = inside && m.r > 0.0;
-			if (module && m.a < 0.5) {
-				// A dead module whose pixels are still in the sprite: the
-				// artwork lags the model by the tick it takes to repaint, and
-				// for that tick a hole would otherwise be a lit plate.
-				discard;
-			}
+			// A dead module is *not* erased here, and that is a measured decision
+			// rather than an omission.
+			//
+			// The first version discarded every pixel of a module the mask calls
+			// dead, on the reasoning that the artifact is the truth about holes.
+			// Measured against what C painted on three wounded hulls out of a
+			// live fight: 537, 171 and 167 pixels erased that C still draws —
+			// because C does not erase a module on death either. It repaints the
+			// hull with that module's plating gone, and neighbouring plating and
+			// the outline pass then cover much of the cell. The mask knows which
+			// modules died; it does not know which of their pixels survived the
+			// repaint, and on the evidence most of them do.
+			//
+			// So C's artwork stays the authority on where the holes are, and the
+			// grid is used for what it can actually answer: which pixels belong
+			// to a module that has been hit, and how badly. Making the shader the
+			// authority on holes means porting C's five damage passes — the spike
+			// did exactly that, byte for byte, and it is the rest of item 0.5.
 			if (module && m.b > 0.02) {
 				// The wound itself: soot where it has been hit, in proportion to
 				// how much of the module is gone, and embers at the hottest end.

@@ -738,6 +738,19 @@ bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id);
 // damage model should not have to grind a capital down to see it come apart.
 bool hf_bridge_debug_break(hf_bridge *br);
 
+// Development and verification only: wears the nearest enemy down to `frac` of
+// its modules and stops there, so a hull with holes in it can be looked at while
+// it is still a hull.
+//
+// This exists because the damage model has no such state. A module in this game
+// is not worn down, it is killed — measured, six light rounds leave modules at
+// zero health and the mask's health field is 255 or 0 on every hull the game
+// produces — and a hull that has lost modules is replaced by the wave system on
+// the tick it dies. So a wounded hull cannot be waited for; it has to be made.
+//
+// Returns false when there is no enemy to wound.
+bool hf_bridge_debug_wound(hf_bridge *br, float frac);
+
 // Turns the run's own card and chest resolution off, so a window can answer
 // them. Idempotent.
 void hf_bridge_set_interactive(hf_bridge *br, bool on);
