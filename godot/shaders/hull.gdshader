@@ -354,7 +354,7 @@ void fragment() {
 			m = textureLod(u_mask_tex, (cell + 0.5) / u_grid, 0.0);
 			bool inside = cell.x >= 0.0 && cell.y >= 0.0 && cell.x < u_grid.x && cell.y < u_grid.y;
 			cell_known = inside;
-			if (inside && u_has_before) {
+			if (inside && u_has_before && m.r > 0.0) {
 				// The plate as it was built, brought back for the cells that have
 				// been hit — and *only* those: `damage` is 1 on a dead module and
 				// on one that has been wounded, 0 on the rest, so an untouched
@@ -364,13 +364,21 @@ void fragment() {
 				vec4 before = texture(u_before_tex, UV);
 				out_col = mix(out_col, before * u_modulate, clamp(damage * 1.6, 0.0, 1.0));
 			}
-			if (inside && m.a < 0.5) {
+			// `m.r > 0` is not decoration. A grid cell with no module in it
+			// writes nothing, and the drawn hulls are irregular: a wedge tapers,
+			// so most of the corners of the grid hold no module at all, and the
+			// mask says zero for every one of them. Treating that zero as a hole
+			// would erase the corners of the picture — measured, five cells of
+			// the player's cruiser and twenty-seven of an interceptor's — which
+			// is the mask deleting artwork the hull legitimately has.
+			bool module = inside && m.r > 0.0;
+			if (module && m.a < 0.5) {
 				// A dead module whose pixels are still in the sprite: the
 				// artwork lags the model by the tick it takes to repaint, and
 				// for that tick a hole would otherwise be a lit plate.
 				discard;
 			}
-			if (inside && m.b > 0.02) {
+			if (module && m.b > 0.02) {
 				// The wound itself: soot where it has been hit, in proportion to
 				// how much of the module is gone, and embers at the hottest end.
 				// The live plume of a burning hull is added on top of this

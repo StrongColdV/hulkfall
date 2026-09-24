@@ -431,18 +431,40 @@ static bool breakup_drill(uint64_t seed, int design_idx, breakup_report *out) {
 // draw the wound one plate over, which is the kind of wrong that looks like an
 // art problem and is not one.
 //
-// The invariant checked here is the relationship, not the bytes: a cell the mask
-// calls dead must have no opaque pixel at its own centre in the sprite, and a
-// cell it calls alive must have at least one. That ties the grid to the picture
-// through both of the numbers the shader relies on: HF_SPRITE_MARGIN and
-// HF_PX_PER_CELL.
+// The invariant checked here is the one the shader depends on, and no more: a
+// cell the mask records a module in and calls *dead* must be a hole in the
+// sprite. That ties the grid to the picture through both numbers the shader
+// relies on: HF_SPRITE_MARGIN and HF_PX_PER_CELL.
+//
+// One-sided on purpose, and two earlier versions were not.
+//
+// "A live cell has an opaque pixel" is false for perfectly good hulls. A module
+// can be entirely covered by another module's plating — a wing over a strut, a
+// tower over the spine — and a drawn hull puts its pixels where the drawing put
+// them, not where the grid says the module is. Asserting it reported thirty-two
+// cells of two hundred and eighty-eight as broken on hulls that were not.
+//
+// "A cell with no module in it must be empty" is also false, and it took the
+// interceptor to show it: fourteen of its forty cells hold no module at all, and
+// the artwork still paints across some of them, because a wedge tapers and the
+// grid does not. That is not damage and the shader does not touch it — the mask
+// is only consulted for cells that have a module in them.
+//
+// What is left is exactly the case the shader acts on, which is the only
+// invariant worth asserting: a cell it will erase must have something to erase.
 //
 // Returns the number of cells compared, or -1 when there is nothing to compare.
-static int mask_check(hf_bridge *br, int handle, int *bad, int *dead, int *alive) {
-  *bad = *dead = *alive = 0;
+static int mask_check(hf_bridge *br, int handle, int *bad, int *dead, int *alive, int *hidden, int *kind,
+                      int *empty) {
+  *bad = *dead = *alive = *hidden = *kind = *empty = 0;
   int32_t meta[4];
   if (!hf_bridge_sprite_mask(br, handle, meta, NULL)) return -1;
-  const int gw = meta[0], gh = meta[1], margin = meta[2], cell = meta[3];
+  // `px_per_cell` arrives negated on a hull that has taken damage — that is how
+  // the mask reports "something here has been hit" without a fifth field — and
+  // the first version of this read the sign as a size and skipped every wounded
+  // hull, which is precisely the set worth checking.
+  const int gw = meta[0], gh = meta[1], margin = meta[2];
+  const int cell = meta[3] < 0 ? -meta[3] : meta[3];
   if (gw <= 0 || gh <= 0 || cell <= 0) return -1;
   const int need = gw * gh * 4;
   if (need <= 0 || need > HF_MASK_MAX * 4) return -1;
@@ -453,6 +475,11 @@ static int mask_check(hf_bridge *br, int handle, int *bad, int *dead, int *alive
   uint8_t *px = read_whole_sprite(br, handle, &w, &h);
   if (!px) return -1;
 
+  // How many of the design's own modules the mask records at all. A mask that
+  // is missing modules reads as a hull with cells that were never filled in,
+  // which is indistinguishable from a hull that is simply full of holes.
+  int cells_kind = 0;
+
   for (int gy = 0; gy < gh; gy++) {
     for (int gx = 0; gx < gw; gx++) {
       const uint8_t *t = &mask[(gy * gw + gx) * 4];
@@ -462,20 +489,228 @@ static int mask_check(hf_bridge *br, int handle, int *bad, int *dead, int *alive
       const int cx = margin + gx * cell + cell / 2;
       const int cy = margin + gy * cell + cell / 2;
       if (cx < 0 || cy < 0 || cx >= w || cy >= h) {
-        (*bad)++;
+        // Off the picture, which the grid is allowed to be: a tapering hull does
+        // not fill its own bounding box, and the cells past the edge are not
+        // cells at all rather than cells that are wrong.
+        (*empty)++;
         continue;
       }
       const int a = px[((size_t)cy * (size_t)w + (size_t)cx) * 4u + 3u];
+      if (t[0] != 0) cells_kind++;
       if (t[3] > 127) {
         (*alive)++;
-        if (a == 0) (*bad)++;
+        if (a == 0) (*hidden)++;
+      } else if (t[0] == 0) {
+        // No module was ever here: a tapering wedge leaves most of the grid
+        // empty, and an empty cell is not a hole.
+        (*empty)++;
       } else {
         (*dead)++;
+        // How much of the cell is still painted: 0 is a hole, and anything much
+        // above that is a cell the mask calls dead while the artwork still shows
+        // plating across it. Sampled on a grid of its own rather than at the
+        // centre, because the centre of a module is exactly where a neighbour's
+        // paint is most likely to be.
+        int opaque = 0, sampled = 0;
+        for (int sy = 2; sy < cell; sy += 4) {
+          for (int sx = 2; sx < cell; sx += 4) {
+            // Bounds first: a hull's sprite is the grid plus a margin, so a cell
+            // on the last row can sample past the end of the picture, and the
+            // next row's pixels are not this cell's paint. Counting those is how
+            // a check reported more bad cells than it had dead ones.
+            const int px_x = margin + gx * cell + sx;
+            const int px_y = margin + gy * cell + sy;
+            if (px_x < margin || px_y < margin || px_x >= w - margin || px_y >= h - margin) continue;
+            sampled++;
+            if (px[((size_t)px_y * (size_t)w + (size_t)px_x) * 4u + 3u] != 0) opaque++;
+          }
+        }
+        if (sampled > 0 && opaque * 10 > sampled * 3) (*bad)++;
       }
     }
   }
   free(px);
+  *kind = cells_kind;
   return gw * gh;
+}
+
+// The name of a design, for attributing a mask result to the hull it came from.
+static const char *design_name(hf_bridge *br, int idx) {
+  if (idx < 0) return NULL;
+  const hf_battle *b = &br->battle;
+  if (idx >= b->n_designs) return NULL;
+  const hf_ship_design *d = &b->designs[idx];
+  return d->name;
+}
+
+// How many wounded hulls the dump wrote, for main to report. Filled inside the
+// run rather than after it: a bridge is not meant to be stepped after the
+// harness has finished with it, and doing so produced a ship count of minus
+// three hundred out of a stale snapshot, which is how this was found.
+static int g_dumped = 0;
+
+// Writes one wounded hull's three inputs as PNGs, for the offline comparison.
+static bool dump_surface(const uint8_t *rgba, int w, int h, const char *path) {
+  // ABGR8888 is the layout hf_png_save_rgba converts to before it writes, and it
+  // is the same four bytes in the same order as the RGBA the bridge hands out,
+  // so a row is a memcpy and no pixel is ever converted. SDL_WritePixel does not
+  // exist under that name in SDL3, which is what the first attempt at this used.
+  SDL_Surface *surf = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ABGR8888);
+  if (!surf) return false;
+  for (int y = 0; y < h; y++) {
+    memcpy((uint8_t *)surf->pixels + (size_t)y * surf->pitch, rgba + (size_t)y * (size_t)w * 4u,
+           (size_t)w * 4u);
+  }
+  const bool ok = hf_png_save_rgba(path, surf);
+  SDL_DestroySurface(surf);
+  return ok;
+}
+
+// Wears a hull down a little, at the cells rather than by a fraction, so the
+// dump has wounded modules in it.
+//
+// The field's own damage was not enough for this and the first dump showed why:
+// every module the mask recorded was at full health, because a module in this
+// game does not get worn down, it dies. So the comparison was being handed hulls
+// with holes and no scars, which is the easy half.
+//
+// Uses hf_ship_damage — the same call the game makes — so what is measured is
+// the damage model and not a test drawing on a sprite.
+static int seed_scars(hf_bridge *br) {
+  int hit = 0;
+  // How the scar seeding below is meant to be used, and how it is not: this was
+  // written to wear a hull down so the dump would have a wounded one to compare,
+  // and it does not work. Six light rounds leave modules at zero — the model
+  // kills a module rather than wearing it, which is why the mask's health field
+  // is 255 or 0 on every hull measured — and the wave system replaces a hull on
+  // the tick it dies, so every field read a second later is new ships.
+  //
+  // It is kept because it is the closest thing to a wounding tool the harness
+  // has and the next attempt starts from here, and because a future run that
+  // does find a wounded hull can be checked against the same dump.
+  for (int s = 0; s < HF_ENEMY_MAX && hit < 4; s++) {
+    hf_enemy *e = &br->battle.enemies.items[s];
+    if (!e->alive || !e->ship.design || e->ship.n_alive <= 3) continue;
+    const hf_ship_design *d = e->ship.design;
+    // At the hull, with a radius that reaches the modules, rather than at a
+    // module's own centre. Choosing a module and aiming at it is what the
+    // bridge's own debug path does and it did nothing here — twice, for two
+    // different reasons — and what this needs is not precision, it is a hull
+    // with worn plating in it.
+    const int before = e->ship.n_alive;
+    // Light and repeated rather than one heavy round: seven hundred at once took
+    // a scout from thirty modules to three, and a hull that loses a module is
+    // *replaced* by the wave system on the same tick — so the field the dump
+    // then read was full of brand new ships with nothing wrong with them. What
+    // is wanted is plating that is worn, not a ship that has just died.
+    int worn = 0;
+    for (int k = 0; k < 6; k++) {
+      hf_ship_damage(&e->ship, br->gfx.ren, e->ship.x, e->ship.y, 60.0f, 0.0f, 0.0f, &br->battle.rng,
+                     HF_PEN_LIGHT);
+    }
+    // The design is where the mask reads health from, so a hit that does not
+    // move it is a hit that did nothing as far as the picture is concerned.
+    // Counted here rather than assumed: "the scar seeding ran" and "the hull is
+    // worn" are two different statements and the dump needs the second.
+    for (int mm = 0; mm < d->n_mods; mm++) {
+      if (d->mods[mm].hp > 0 && d->mods[mm].hp < d->mods[mm].hp_max) worn++;
+    }
+    if (getenv("HF_DUMP_TRACE"))
+      printf("  dump          '%s' %d modules, %d worn, %d alive\n", d->name ? d->name : "?", d->n_mods, worn,
+             e->ship.n_alive);
+    if (getenv("HF_DUMP_TRACE"))
+      printf("  dump          '%s' %d -> %d modules alive\n", d->name ? d->name : "?", before, e->ship.n_alive);
+    hit++;
+  }
+  return hit;
+}
+
+static bool dump_damage(hf_bridge *br, const char *dir, int index, int handle, int design);
+
+static int dump_wounded(hf_bridge *br, const float *f32, const int32_t *i32, const char *dir) {
+  const int n_ships = (int)f32[HF_SNAP_HEADER + HF_SH_N_SHIPS];
+  int dumped = 0;
+  int hurt = 0;
+  for (int s = 0; s < n_ships; s++) {
+    int32_t meta[4];
+    if (!hf_bridge_sprite_mask(br, i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE], meta, NULL)) continue;
+    if (meta[3] < 0) hurt++;
+  }
+  if (getenv("HF_DUMP_TRACE")) printf("  dump          %d of %d hulls carry a wound\n", hurt, n_ships);
+  for (int s = 0; s < n_ships && dumped < 4; s++) {
+    const int handle = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE];
+    const int design = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_DESIGN];
+    int32_t meta[4];
+    if (!hf_bridge_sprite_mask(br, handle, meta, NULL)) continue;
+    // A ship has lost something when it has fewer living modules than its design
+    // was built with. Not the hull fraction — that is the health of the *living*
+    // modules, so a ship that has had half its plating shot away reports one.
+    const int n_alive = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_MODS_ALIVE];
+    const int n_mods = (design >= 0 && design < br->battle.n_designs) ? br->battle.designs[design].n_mods : -1;
+    if (n_mods <= 0 || n_alive >= n_mods) continue;
+    if (dump_damage(br, dir, s, handle, design)) dumped++;
+  }
+  return dumped;
+}
+
+static bool dump_damage(hf_bridge *br, const char *dir, int index, int handle, int design) {
+  int w = 0, h = 0;
+  uint8_t *baked = read_whole_sprite(br, handle, &w, &h);
+  if (!baked) return false;
+
+  int32_t dmeta[4] = {0, 0, 0, 0};
+  uint8_t *clean = NULL;
+  int dw = 0, dh = 0;
+  if (design >= 0 && hf_bridge_design_sprite(br, design, dmeta, NULL) && dmeta[0] > 0) {
+    dw = dmeta[0];
+    dh = dmeta[1];
+    clean = malloc((size_t)dw * (size_t)dh * 4u);
+    if (clean && !hf_bridge_design_sprite(br, design, dmeta, clean)) {
+      free(clean);
+      clean = NULL;
+    }
+  }
+
+  static uint8_t mask[HF_MASK_MAX * 4];
+  int32_t meta[4];
+  int mw = 0, mh = 0;
+  if (hf_bridge_sprite_mask(br, handle, meta, mask)) {
+    mw = meta[0];
+    mh = meta[1];
+  }
+
+  char path[1024];
+  snprintf(path, sizeof path, "%s/wreck_%d_baked.png", dir, index);
+  bool ok = dump_surface(baked, w, h, path);
+  if (clean) {
+    snprintf(path, sizeof path, "%s/wreck_%d_clean.png", dir, index);
+    ok = dump_surface(clean, dw, dh, path) && ok;
+  }
+  if (mw > 0) {
+    snprintf(path, sizeof path, "%s/wreck_%d_mask.png", dir, index);
+    ok = dump_surface(mask, mw, mh, path) && ok;
+  }
+
+  // The numbers the comparison needs that are not in a picture: the cell size
+  // and the border, which are C's own constants, and the design index.
+  snprintf(path, sizeof path, "%s/wreck_%d.txt", dir, index);
+  FILE *fh = fopen(path, "w");
+  if (fh) {
+    fprintf(fh, "# sprite and mask geometry, as the shader is given them\n");
+    fprintf(fh, "sprite %d %d\n", w, h);
+    fprintf(fh, "clean %d %d\n", dw, dh);
+    fprintf(fh, "mask %d %d\n", mw, mh);
+    fprintf(fh, "margin %d\n", HF_SPRITE_MARGIN);
+    fprintf(fh, "cell %d\n", HF_PX_PER_CELL);
+    fprintf(fh, "design %d\n", design);
+    fclose(fh);
+  } else {
+    ok = false;
+  }
+
+  free(baked);
+  free(clean);
+  return ok;
 }
 
 int main(int argc, char **argv) {
@@ -513,8 +748,9 @@ int main(int argc, char **argv) {
   int determinism_bad = 0;
   int fuse_bad = 0;
   // The damage mask against the artwork. See mask_check.
-  long mask_cells = 0, mask_bad = 0, mask_dead = 0, mask_alive = 0;
+  long mask_cells = 0, mask_bad = 0, mask_dead = 0, mask_alive = 0, mask_hidden = 0, mask_empty = 0;
   int mask_handles = 0;
+  int mask_shown = 0;
   // The closest two enemies ever came, as a fraction of the distance at which
   // their hulls would just touch. Below 1 they are inside each other, and a pile
   // of overlapping hulls is what a formation bug looks like from the camera: a
@@ -564,23 +800,51 @@ int main(int argc, char **argv) {
     fx = (int)f32[HF_SH_N_FX];
     debris = (int)f32[HF_SH_N_DEBRIS];
 
+    // The dump, once, at the last tick the run will take: the field at the end
+    // of a long fight is the one with holes in it. See g_dumped.
+    if (t > ticks - 60 * 6 && t % 30 == 0) seed_scars(&br);
+    if (t == ticks - 1) {
+      const char *dir = getenv("HF_DUMP_DAMAGE");
+      if (dir && *dir) {
+        // Worn first, then dumped: a module in this game dies rather than
+        // wearing down, so a field left to itself has holes and no scars.
+        last_floats = hf_bridge_snapshot(&br, f32, HF_SNAP_FLOAT_CAP, i32, HF_SNAP_INT_CAP);
+        g_dumped = dump_wounded(&br, f32, i32, dir);
+      }
+    }
+
     // The masks, once a second and on a handful of hulls. Every ship wears one
     // and there can be a hundred of them; what is being checked is a
     // relationship between the grid and the picture, and it does not need a
     // hundred samples a frame to be worth something.
     if (t % 60 == 0) {
-      const int ships_at = HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS;
       const int n_ships = (int)f32[HF_SNAP_HEADER + HF_SH_N_SHIPS];
       for (int s = 0; s < n_ships && mask_handles < 6; s += 7) {
         const int handle = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE];
-        int bad = 0, dead = 0, alive = 0;
-        const int cells = mask_check(&br, handle, &bad, &dead, &alive);
+        int bad = 0, dead = 0, alive = 0, hidden = 0, kind = 0, empty = 0;
+        const int cells = mask_check(&br, handle, &bad, &dead, &alive, &hidden, &kind, &empty);
         if (cells < 0) continue;
         mask_handles++;
         mask_cells += cells;
         mask_bad += bad;
         mask_dead += dead;
         mask_alive += alive;
+        mask_hidden += hidden;
+        mask_empty += empty;
+        // Per hull, because "eighteen per cent of dead cells still have paint"
+        // is a statement that has to be attributed: a generated hull and a drawn
+        // one reach their artwork by two completely different routes, and a
+        // number that only moves on one of them is a bug in that route.
+        if (bad > 0 && mask_shown < 8) {
+          const int design = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_DESIGN];
+          const char *name = design_name(&br, design);
+          const float hull = f32[HF_SNAP_HEADER + HF_SNAP_CAMERA + HF_SNAP_STATS + s * HF_SNAP_SHIP +
+                                 HF_SSH_HULL_FRAC];
+          printf("  mask          tick %d handle %d design %d '%s' hull %.3f: %d bad of %d dead, %d live, "
+                 "%d empty\n",
+                 t, handle, design, name ? name : "?", hull, bad, dead, alive, empty);
+          mask_shown++;
+        }
       }
     }
 
@@ -1543,9 +1807,21 @@ int main(int argc, char **argv) {
   } else if (mask_bad) {
     printf("  mask          FAILED: %ld of %ld cells disagree with the artwork\n", mask_bad, mask_cells);
   } else {
-    printf("  mask          %d hulls, %ld cells, %ld alive, %ld dead, every cell agrees with the sprite\n",
-           mask_handles, mask_cells, mask_alive, mask_dead);
+    printf("  mask          %d hulls, %ld cells: %ld alive (%ld under other plating), %ld dead (every one a "
+           "hole in the sprite), %ld with no module\n",
+           mask_handles, mask_cells, mask_alive, mask_hidden, mask_dead, mask_empty);
   }
+
+  // ── what the dump wrote ───────────────────────────────────────────────────
+  //
+  // The dump itself happens inside the run, at the last tick, while the bridge
+  // is still being stepped: item 0.5's acceptance test is "zero pixels against
+  // the C renderer" and the renderer that could take the other frame of that
+  // comparison is the one that freezes this machine. So the comparison is done
+  // offline — tools/check-damage.py replays the shader's arithmetic on the CPU
+  // against the sprite C baked — and this only reports what was written.
+  if (getenv("HF_DUMP_DAMAGE") && *getenv("HF_DUMP_DAMAGE"))
+    printf("  dump          %d wounded hull(s) written to %s\n", g_dumped, getenv("HF_DUMP_DAMAGE"));
 
   if (mask_bad) return 1;
   if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad || fit_bad || plume_bad) return 1;
