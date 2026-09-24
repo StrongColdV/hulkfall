@@ -20,6 +20,30 @@ var tex: Texture2D
 var span := Vector2.ZERO
 var _tex_normal: Texture2D
 var _use_normal := true
+# Which faction's grade this hull wears, or -1 for a hull with no faction.
+var _grade := -1
+
+# The grade itself, by faction index.
+#
+# Every ship in the game is painted by the same generator from the same palette
+# under the same light, so a Hegemony frigate and a pirate frigate read as the
+# same object in two colours — and the player's job is to tell at a glance which
+# of the six things on screen is about to shoot them. Warmth and dirt for the
+# scavengers, cold and clean for the navy, sick green for the living hulls.
+#
+# Deliberately small: within a tenth of one, multiplying the artwork rather than
+# replacing it, and a hull with no faction gets exactly the tint it always got.
+const GRADES := [
+	Vector3(1.06, 0.97, 0.90),   # 0 PIRATE: warm, rusty, scavenged
+	Vector3(0.95, 0.99, 1.06),   # 1 HEGEMONY: cold and clean
+	Vector3(1.00, 1.03, 1.06),   # 2 TRI-TACHYON: sleek, high-blue
+	Vector3(1.02, 0.99, 0.93),   # 3 LUDD: drab, bulbous, rebuilt
+	Vector3(1.03, 0.95, 1.07),   # 4 REMNANT: violet, grown over
+	Vector3(0.97, 1.06, 0.96),   # 5 SWARM: sick green, living
+]
+
+func set_faction(f: int) -> void:
+	_grade = f
 
 func _init() -> void:
 	mat = ShaderMaterial.new()
@@ -75,7 +99,8 @@ func place(t: Texture2D, world_per_px: float, at: Vector2, rot_deg: float) -> vo
 		queue_redraw()
 
 func shade(tint: Color) -> void:
-	mat.set_shader_parameter("u_modulate", tint)
+	var g: Vector3 = GRADES[_grade] if _grade >= 0 and _grade < GRADES.size() else Vector3.ONE
+	mat.set_shader_parameter("u_modulate", Color(tint.r * g.x, tint.g * g.y, tint.b * g.z, tint.a))
 
 # How hard the hull was just hit, from the snapshot's own counter. A uniform of
 # its own rather than something folded into the tint, because a hit adds light

@@ -93,6 +93,7 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 		node.place(tex, f[b + HulkfallBattle.SH_WORLD_PER_PX],
 				Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y]),
 				f[b + HulkfallBattle.SH_ROT])
+		node.set_faction(i[base + HulkfallBattle.SI_FACTION])
 		node.shade(tint)
 		node.set_flash(f[b + HulkfallBattle.SH_FLASH])
 		node.set_burn(f[b + HulkfallBattle.SH_BURN])
