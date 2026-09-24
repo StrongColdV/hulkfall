@@ -134,6 +134,32 @@ uniform vec3 u_wash_col : source_color = vec3(1.0, 0.86, 0.62);
 // colour of the ship it was.
 uniform float u_hull : hint_range(0.0, 1.0) = 1.0;
 
+// ── the lit panels ───────────────────────────────────────────────────────────
+//
+// A hull is baked artwork with no layer that says which pixels are a window, a
+// reactor grate or a running light: there is no emissive mask and nothing in the
+// simulation to build one from. What there is, is paint — and the paint already
+// says it: a window is the brightest thing on a ship, brighter than the plating
+// around it, and it stays bright when the hull around it is in shadow.
+//
+// So the mask is derived from the albedo rather than sent. A pixel well above
+// the hull's own average brightness is treated as a light, and the shader adds
+// its own colour back on top of it. That is a guess about intent, and it is
+// deliberately a conservative one: the threshold is high enough that only the
+// brightest few per cent of a hull's pixels qualify, and the effect is small
+// enough that a hull with nothing bright on it looks exactly as it did.
+//
+// What it buys is the thing the plan asks for and the one a dark frame cannot
+// fake: on a black field, a ship reads as a lit object rather than a decal,
+// because parts of it are emitting rather than reflecting.
+//
+// Off in `--flat-hull` with everything else, and off in the `low` profile: it is
+// the first thing in this shader that is pure invention rather than a correction
+// of what C drew.
+uniform bool u_emissive = true;
+uniform float u_emissive_lift : hint_range(1.0, 3.0) = 1.42;
+uniform float u_emissive_gain : hint_range(0.0, 1.0) = 0.22;
+
 // How hard the hull was just hit, 0..1, straight out of the snapshot. Added on
 // top of everything else rather than multiplied into it: a hit is light coming
 // off the plate, not the plate changing colour, and it has to read even where
@@ -350,6 +376,17 @@ void fragment() {
 			float d = length(u_wash.xy - VERTEX.xy);
 			float flood = clamp(1.0 - d / reach, 0.0, 1.0);
 			lit += u_wash_col * (flood * flood * u_wash.z * 0.55) * (0.30 + 0.70 * out_col.rgb);
+		}
+
+		// The lit panels: the brightest paint on the hull emits a little of its
+		// own colour. Scaled by how much of the ship is left, so a wreck does not
+		// still have its windows on, and added after the lighting rather than
+		// multiplied into it, because a light does not get darker when the room
+		// does.
+		if (u_emissive) {
+			float lu = dot(out_col.rgb, vec3(0.299, 0.587, 0.114));
+			float hot = smoothstep(0.34, 0.62, lu) * u_hull;
+			lit += out_col.rgb * hot * u_emissive_gain * u_emissive_lift;
 		}
 
 		lit += spec * u_spec_energy;

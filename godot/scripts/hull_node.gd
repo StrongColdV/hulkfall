@@ -24,6 +24,7 @@ var _use_normal := true
 func _init() -> void:
 	mat = ShaderMaterial.new()
 	mat.shader = load("res://shaders/hull.gdshader")
+	mat.set_shader_parameter("u_emissive", HFQuality.emissive)
 	material = mat
 	# The sprite arrives with mipmaps and is drawn at about two fifths of its
 	# baked size. Sampling it linearly without them is what made the hulls
@@ -128,6 +129,12 @@ func set_mask(t: Texture2D, geom: Vector4, pristine: Texture2D = null) -> void:
 #
 # The total is the design's, which the node does not know, so the fraction is
 # computed by the caller and handed in — see hull_field.gd.
+# Whether the brightest paint on this hull is treated as a lit panel. A profile
+# switch and a development view, not a per-hull property: see u_emissive in
+# hull.gdshader for why the mask is derived from the albedo at all.
+func set_emissive(on: bool) -> void:
+	mat.set_shader_parameter("u_emissive", on)
+
 func set_hull_frac(v: float) -> void:
 	mat.set_shader_parameter("u_hull", clampf(v, 0.0, 1.0))
 

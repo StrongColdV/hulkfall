@@ -18,6 +18,7 @@ func set_flat(on: bool) -> void:
 	_flat = on
 	for node in _pool:
 		node.set_flat(on)
+		node.set_emissive(HFQuality.emissive and not on)
 
 # Development only, reached through --no-normal. Puts every hull back on the
 # luminance-derived normal, so the same seed and tick can be rendered with the
@@ -78,6 +79,9 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 		# luminance fallback for one frame and then switching.
 		var nrm: Texture2D = battle.normals.get(i[base + HulkfallBattle.SI_SPRITE]) if _normal else null
 		node.set_normal(nrm)
+		# A hull that has been switched to the flat view draws the sprite and
+		# nothing else, which by definition includes the lit panels.
+		node.set_emissive(HFQuality.emissive and not _flat)
 		# The module grid, where the simulation has one for this hull. Without it
 		# the shader falls back to finding the edge in the sprite's own alpha,
 		# which cannot tell a fresh wound from the ship's outline.

@@ -72,6 +72,11 @@ static var streaks := true
 static var shake := true
 static var shake_gain := 1.0
 
+# Whether the hull shader treats the brightest paint on a hull as a lit panel.
+# Pure invention on top of what C drew — see the note in hull.gdshader — so it is
+# the first thing the low profile switches off.
+static var emissive := true
+
 # How hard the hull shader works the charred edge of a wreck: the ember glow on
 # a freshly broken seam and the soot that creeps back from it. Off leaves the
 # sprite exactly as C baked it, which is what --no-char records.
@@ -153,6 +158,7 @@ static func _apply(level: String) -> void:
 		shake = true
 		shake_gain = 1.0
 		charred_edges = true
+		emissive = true
 		texture_smoothing = false
 	else:
 		glow_enabled = true
@@ -167,4 +173,7 @@ static func _apply(level: String) -> void:
 		shake = true
 		shake_gain = 0.6
 		charred_edges = true
+		# Off in the cheap profile: it is the one term in the hull shader that is
+		# invention rather than a correction, and it is the cheapest to lose.
+		emissive = false
 		texture_smoothing = false
