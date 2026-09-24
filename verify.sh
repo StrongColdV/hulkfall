@@ -222,22 +222,28 @@ fi
 if [ "$quick" = "0" ]; then
   cd "$ROOT/godot" || exit 1
   shots="$ROOT/.verify"
-  # The GPU path when the card is reachable, and the check is skipped rather than
-  # run on llvmpipe when it is not. The software renderer is what froze this
-  # machine's desktop five times in one evening: a 1600x900 frame with bloom on
-  # llvmpipe is minutes of every core, and the frames here are for the eye and
-  # for byte-identity — the arithmetic they check is already checked above, by
-  # the harness, from the snapshot both builds write from. A verification loop
-  # that can take the desktop with it is not worth the second opinion.
-  render_gpu=0
-  [ -w /dev/dri/renderD128 ] 2>/dev/null && render_gpu=1
-  if [ "$render_gpu" = "1" ]; then
-    timeout 600 ./run.sh --gpu -- --shot "$shots/ga.png" --shot-at 150 --seed 7 >"$TMP/ga.log" 2>&1
-    timeout 600 ./run.sh --gpu -- --shot "$shots/gb.png" --shot-at 150 --seed 7 >"$TMP/gb.log" 2>&1
-  else
-    row "Godot renders" "skipped (no card: llvmpipe is what freezes this desktop)"
-    rm -f "$shots/ga.png" "$shots/gb.png"
-  fi
+  # Software, always, and never through the card.
+  #
+  # This used to render on the GPU whenever /dev/dri was writable, which is what
+  # froze this desktop three times: Vulkan here is Venus, its work runs on the
+  # host's GPU through virtio-gpu, and the queue it uses is the compositor's. The
+  # frames below are for the eye and for byte-identity, and the arithmetic they
+  # would check is checked above by the harness from the snapshot both builds
+  # write from — so a verification loop that can take the desktop with it buys
+  # nothing. Four threads and a low priority keep the desktop drawing.
+  export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=4
+  export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+  render_gpu=1
+  timeout 900 nice -n 15 ./godot --path . --rendering-method gl_compatibility \
+    --rendering-driver opengl3 -- --shot "$shots/ga.png" --shot-at 150 --seed 7 >"$TMP/ga.log" 2>&1
+  timeout 900 nice -n 15 ./godot --path . --rendering-method gl_compatibility \
+    --rendering-driver opengl3 -- --shot "$shots/gb.png" --shot-at 150 --seed 7 >"$TMP/gb.log" 2>&1
+  # And the same frame at the other quality, which is the claim the profile makes:
+  # it decides what is drawn, never what happens. The simulation half of that is
+  # already proven by the C suite; this is the picture half.
+  HF_QUALITY=high timeout 900 nice -n 15 ./godot --path . --rendering-method gl_compatibility \
+    --rendering-driver opengl3 -- --shot "$shots/gc.png" --shot-at 150 --seed 7 >"$TMP/gc.log" 2>&1
+  unset HF_QUALITY
   # Three kinds of failure, and the third is the one this project keeps having.
   #
   # `SCRIPT ERROR` is a script that will not run, and a render that writes no
@@ -264,6 +270,13 @@ if [ "$quick" = "0" ]; then
     ok "Godot determinism" "same seed, byte-identical PNG"
   else
     bad "Godot determinism" "two runs of seed 7 differ"
+  fi
+  if [ -f "$shots/gc.png" ]; then
+    if python3 "$ROOT/tools/check-profiles.py" "$shots/ga.png" "$shots/gc.png" >"$TMP/profiles.log" 2>&1; then
+      ok "quality profiles" "$(grep -m1 'mean channel delta' "$TMP/profiles.log" | sed 's/^ *//')"
+    else
+      bad "quality profiles" "$(grep -m1 FAIL "$TMP/profiles.log" | sed 's/^ *//') — see $TMP/profiles.log"
+    fi
   fi
 else
   row "Godot renders" "skipped (quick)"
