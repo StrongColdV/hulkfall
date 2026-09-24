@@ -683,6 +683,54 @@ func _draw_fx(f: PackedFloat32Array, i: PackedInt32Array) -> void:
 				draw_texture_rect(core, Rect2(pos.x - r * 0.6, pos.y - r * 0.6, r * 1.2, r * 1.2), false,
 						Color(1.0, 0.88, 0.66, cool))
 			HulkfallBattle.FX_FLASH:
+				# What kind of death this is, read off the particle rather than
+				# sent for it.
+				#
+				# The simulation already draws three different deaths and it
+				# emits them differently: an explosion has a flare particle and a
+				# cloud of sparks around it, a hull cracking apart has neither,
+				# and a hull burning to death is mostly smoke and embers with no
+				# hot core at all. So the classification costs nothing and needs
+				# no new data — but it has to be a function of the particle's own
+				# position and index, because the renderer may draw the same
+				# frame twice and must draw the same thing twice.
+				#
+				# `phase` is that function: a fixed scatter per particle, stable
+				# frame to frame, from the same hash the debris shader uses.
+				var reach := maxf(size, 8.0)
+				var phase := _noise(pos.x * 0.25 + pos.y * 0.17)
+				var flavour := _noise(pos.x * 0.11 - pos.y * 0.07 + float(p) * 0.37)
+				var detonation := false
+				var cracking := false
+				for q in n_fx:
+					var ob := fx_at + q * HulkfallBattle.SH_FX
+					var okind := i[battle.i_fx + q * HulkfallBattle.SFI_STRIDE]
+					if okind != HulkfallBattle.FX_FLARE:
+						continue
+					if absf(f[ob + HulkfallBattle.SF_X] - pos.x) > reach * 2.0 or \
+							absf(f[ob + HulkfallBattle.SF_Y] - pos.y) > reach * 2.0:
+						continue
+					detonation = true
+					break
+				for q in n_fx:
+					var ob2 := fx_at + q * HulkfallBattle.SH_FX
+					var okind2 := i[battle.i_fx + q * HulkfallBattle.SFI_STRIDE]
+					if okind2 != HulkfallBattle.FX_SPARK:
+						continue
+					if absf(f[ob2 + HulkfallBattle.SF_X] - pos.x) < reach * 2.6:
+						cracking = not detonation
+						break
+				# The core's temperature: a magazine going off is white and blue,
+				# a hull cracking open is the colour of hot metal, and a burning
+				# wreck is dull. This is the one place in the explosion that is
+				# allowed to be non-linear, and it is what the eye reads first.
+				var fcol := col
+				if detonation:
+					fcol = col.lerp(Color(0.86, 0.93, 1.0), 0.55 + 0.25 * phase)
+				elif cracking:
+					fcol = col.lerp(Color(1.0, 0.72, 0.42), 0.30 + 0.20 * flavour)
+				else:
+					fcol = col.lerp(Color(0.60, 0.34, 0.20), 0.30 * flavour)
 				# A single hot puff, the core of an explosion. `size` has already
 				# grown in the simulation — hf_fx_tick adds growth * dt every tick —
 				# so the 1.5x this used to apply on top of that was a second growth
@@ -720,7 +768,7 @@ func _draw_fx(f: PackedFloat32Array, i: PackedInt32Array) -> void:
 					# event in the sky or a bright shape laid on top of it.
 					var spread := s * 2.3
 					draw_texture_rect(soft, Rect2(pos.x - spread, pos.y - spread, spread * 2.0, spread * 2.0),
-							false, Color(col.r, col.g, col.b, life * 0.085))
+							false, Color(fcol.r, fcol.g, fcol.b, life * 0.085))
 				# The flash itself. It is the one particle in the game that is
 				# allowed to be violently non-linear: two thirds of its light is
 				# spent in the first fifth of its life, which is what makes it a
@@ -728,7 +776,7 @@ func _draw_fx(f: PackedFloat32Array, i: PackedInt32Array) -> void:
 				# the embers, the smoke — is what is left after it has gone.
 				var snap := pow(life, 1.0 + s / 16.0)
 				draw_texture_rect(soft, Rect2(pos.x - s, pos.y - s, s * 2.0, s * 2.0), false,
-						Color(col.r, col.g, col.b, snap * 0.9))
+						Color(fcol.r, fcol.g, fcol.b, snap * 0.9))
 				# The hot centre, on the tight brush. It used to be a soft disc
 				# at 30 per cent of the particle, which is the bright expanding
 				# circle the player asked to stop seeing; a core that is a tenth
