@@ -311,6 +311,9 @@ var _normal_debug := OS.get_environment("HF_DBG_NORMAL") != ""
 var _normal_dumps := 0
 var glow_behind: Node2D
 var debris_layer: Node2D
+# The wreckage, one node per shard: see debris_field.gd for why it is not drawn
+# by the layer above it.
+var debris_field: Node2D
 var hull_field: Node2D
 var ships_layer: Node2D
 var glow_front: Node2D
@@ -985,6 +988,18 @@ func _ripple_peak(base: int) -> float:
 # Where the blast fronts begin. The same running sum as everything else, and
 # public because the sky shader reads them for its lensing: a front that the
 # background cannot see is a front that is only a drawn ring.
+# Where the wreckage begins. Public for the same reason `shock_at` is: the
+# wreckage field is its own node and needs the same offset the writer used, and
+# a second copy of this running sum is the mistake that has already cost this
+# project two bugs.
+func debris_at(f: PackedFloat32Array) -> int:
+	var at := SH_HEADER + SH_CAMERA + SH_STATS
+	at += int(f[H_N_SHIPS]) * SH_SHIP
+	at += int(f[H_N_SHOTS]) * SH_SHOT
+	at += int(f[H_N_FLASH]) * SH_MUZZLE
+	at += int(f[H_N_FX]) * SH_FX
+	return at
+
 func shock_at(f: PackedFloat32Array) -> int:
 	var at := SH_HEADER + SH_CAMERA + SH_STATS
 	at += int(f[H_N_SHIPS]) * SH_SHIP
@@ -1103,6 +1118,16 @@ func _build_scene() -> void:
 	debris_layer = _make_layer("Debris", 1, false)
 	# The hulls are their own node rather than a layer, because each one carries a
 	# material and the lighting needs a material per hull.
+	# Wreckage sits between the additive pass behind it and the living hulls: a
+	# shard belongs under a ship and over the sky, and it is deliberately unlit.
+	# Its own node rather than being drawn by the debris layer, because a shard's
+	# broken edge needs a material and a material cannot be applied per draw call.
+	debris_field = Node2D.new()
+	debris_field.name = "Wreckage"
+	debris_field.set_script(load("res://scripts/debris_field.gd"))
+	debris_field.battle = self
+	world.add_child(debris_field)
+
 	hull_field = Node2D.new()
 	hull_field.name = "Hulls"
 	hull_field.set_script(load("res://scripts/hull_field.gd"))
@@ -1115,6 +1140,7 @@ func _build_scene() -> void:
 	glow_front = _make_layer("GlowFront", 3, true)
 	glow_behind.visible = not _hide_behind
 	debris_layer.visible = not _hide_ships
+	debris_field.visible = not _hide_ships and HFQuality.charred_edges
 	hull_field.visible = not _hide_ships
 	ships_layer.visible = not _hide_ships
 	glow_front.visible = not _hide_front
@@ -1628,6 +1654,12 @@ func _maybe_save_shot() -> void:
 func _sync_hulls() -> void:
 	if hull_field == null:
 		return
+	# The wreckage first: it is drawn under the hulls, and its nodes take their
+	# places from the same snapshot the hulls do. Guarded on the field being
+	# visible so the `low` profile pays nothing for it — a pool that is stepped
+	# every frame for a field nobody can see is a cost with no picture.
+	if debris_field != null and debris_field.visible:
+		debris_field.sync()
 	# Typed explicitly: the layer is held as a plain Node2D, so the call's return
 	# type is not known here and `:=` cannot infer it.
 	var n: int = ships_layer.gather_lights()

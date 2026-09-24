@@ -432,6 +432,13 @@ func _draw_debris() -> void:
 	var f: PackedFloat32Array = battle.floats
 	var i: PackedInt32Array = battle.ints
 
+	# The wreckage has its own field of nodes when the profile can afford one —
+	# a shard's broken edge needs a material per piece, which a shared layer
+	# cannot give it. See debris_field.gd. In the `low` profile this pass is
+	# still what draws the wreckage, and it draws exactly what it always did.
+	if HFQuality.charred_edges and battle.debris_field != null and battle.debris_field.visible:
+		return
+
 	var n_debris := int(f[HulkfallBattle.H_N_DEBRIS])
 	var debris_at := _debris_at(f)
 	for d in n_debris:
