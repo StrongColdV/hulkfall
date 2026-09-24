@@ -37,34 +37,38 @@ uint32_t hf_meta_track_cost(hf_meta_track t, int current_level) {
 // The scout is fast and starts with the two easiest weapons; the lancer trades
 // toughness for a railgun; the bulwark is slow and hard to kill; the nexus
 // begins with the strangest weapons in the game.
+// The roster of hulls the player can fly.
+//
+// Empty on purpose. It held five starting ships — four generated ones and the
+// drawn K-03_BROADSIDE cruiser — and the player's next hull is being drawn by
+// hand instead. Keeping the old entries "just in case" would leave four ships in
+// the hangar that nothing intends to support, and the game would keep starting
+// people in a fighter that is about to stop existing.
+//
+// The table is read through hf_player_ship_at() everywhere, so an empty roster is
+// a supported state rather than a crash: a run still flies, in the fallback hull
+// defined below.
 const hf_player_ship HF_PLAYER_SHIPS[] = {
-    // The default has to be forgiving, because it is what a first run gets.
-    // A fighter hull with two guns measured at zero kills and a twenty-three
-    // second life: the flywheel could not start, so the game never began.
-    // Long-ranged, because a starting kit that cannot reach the enemy is not
-    // forgiving. A short-range point-defence laser in this slot measured at
-    // five kills in five minutes: the guns were fine and never in range.
-    // Every hull starts as a fighter, because the run is about growing out of
-    // one. What the roster picks is the faction — which decides the silhouette
-    // the player will be looking at for twenty minutes — and the opening guns.
-    {"SCOUT", "quick, thin-skinned, forgiving guns", HF_FACTION_TRI, HF_SIZE_FIGHTER,
-     {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_MISSILES}, 3, 0, NULL},
-    {"LANCER", "closes in and shreds", HF_FACTION_HEGEMONY, HF_SIZE_FIGHTER,
-     {HF_WPN_PD_LASER, HF_WPN_FLAK, HF_WPN_AUTOCANNON}, 3, 400, NULL},
-    {"BULWARK", "slow, armoured, area denial", HF_FACTION_LUDD, HF_SIZE_FIGHTER,
-     {HF_WPN_MORTAR, HF_WPN_FLAK, HF_WPN_MISSILES}, 3, 1200, NULL},
-    {"NEXUS", "strange weapons, stranger hull", HF_FACTION_REMNANT, HF_SIZE_FIGHTER,
-     {HF_WPN_ARC, HF_WPN_DRONES, HF_WPN_BEAM}, 3, 3000, NULL},
-    // The author's own cruiser: six heavy barbettes a side, autocannons forward
-    // and four point-defence mounts, drawn in the shipyard and flown here.
-    // Unlocked from the start on purpose — it is the hull being tested.
-    // Three heavy twin turrets to start: the six barbettes on the drawing are
-    // what the hull is built around, and a starting kit that did not use them
-    // would make the cruiser fly like a fat scout. The other three arrive as
-    // cards, like everything else.
-    {"K-03_BROADSIDE", "broadside cruiser: six heavy turrets, drawn by hand", HF_FACTION_PIRATE, HF_SIZE_CAPITAL,
-     {HF_WPN_TWIN_HEAVY, HF_WPN_TWIN_HEAVY, HF_WPN_TWIN_HEAVY}, 3, 0, "K-03_BROADSIDE"},
+    // Intentionally empty: see above. `sizeof` of a table with no entries is a
+    // GNU extension used here only so the array stays a real array; the count
+    // below is what everything reads.
 };
+
+// The hull a run flies while the roster is empty.
+//
+// Generated, not drawn, and it says so in its own name — a placeholder that
+// looks like a decision is how a placeholder survives into a release. It is a
+// Hegemony frigate with the kit that measured best for a hull nobody has chosen
+// yet: a round that bites, a mount that fires often, and something that reaches.
+static const hf_player_ship FALLBACK_SHIP = {
+    "RESERVE CUTTER", "a stand-in hull while the roster is empty", HF_FACTION_HEGEMONY, HF_SIZE_FRIGATE,
+    {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_MISSILES}, 3, 0, NULL,
+};
+
+const hf_player_ship *hf_player_ship_at(int index) {
+  if (index >= 0 && index < HF_PLAYER_SHIPS_N) return &HF_PLAYER_SHIPS[index];
+  return &FALLBACK_SHIP;
+}
 
 const int HF_PLAYER_SHIPS_N = (int)(sizeof HF_PLAYER_SHIPS / sizeof HF_PLAYER_SHIPS[0]);
 
@@ -101,8 +105,17 @@ bool hf_meta_valid(const hf_meta *m) {
   if (!m) return false;
   if (m->magic != HF_META_MAGIC) return false;
   if (m->version != 1) return false;
-  if (m->ships_unlocked == 0) return false;
-  if (m->selected_ship >= (uint32_t)HF_PLAYER_SHIPS_N) return false;
+  // "One hull unlocked" and "the chosen hull is in the roster" were both true
+  // statements about a record when the roster had five entries and are both
+  // false ones now that it is empty — a save written by a build with the old
+  // roster would be refused by this one, which is exactly what the record is not
+  // for. What the record has to guarantee is that it is a record: a known magic,
+  // a version this build understands, tracks inside their limits, and a checksum
+  // that matches its own contents.
+  if (HF_PLAYER_SHIPS_N > 0) {
+    if (m->ships_unlocked == 0) return false;
+    if (m->selected_ship >= (uint32_t)HF_PLAYER_SHIPS_N) return false;
+  }
   for (int i = 0; i < HF_META_TRACK_COUNT; i++) {
     if (m->tracks[i] > HF_META_TRACKS[i].max_level) return false;
   }
@@ -204,14 +217,14 @@ void hf_meta_record_run(hf_meta *m, uint64_t kills, int level, float survived_s,
 
 bool hf_meta_ship_unlocked(const hf_meta *m, int ship_index) {
   if (ship_index < 0 || ship_index >= HF_PLAYER_SHIPS_N) return false;
-  if (HF_PLAYER_SHIPS[ship_index].unlock_cost == 0) return true;
+  if (hf_player_ship_at(ship_index)->unlock_cost == 0) return true;
   return (m->ships_unlocked & (1u << ship_index)) != 0;
 }
 
 bool hf_meta_buy_ship(hf_meta *m, int ship_index) {
   if (ship_index < 0 || ship_index >= HF_PLAYER_SHIPS_N) return false;
   if (hf_meta_ship_unlocked(m, ship_index)) return false;
-  const uint32_t cost = HF_PLAYER_SHIPS[ship_index].unlock_cost;
+  const uint32_t cost = hf_player_ship_at(ship_index)->unlock_cost;
   if (m->scrap < cost) return false;
   m->scrap -= cost;
   m->ships_unlocked |= (1u << ship_index);

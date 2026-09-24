@@ -339,7 +339,7 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   // what makes two starting ships look different and not merely shoot
   // different.
   {
-    const hf_player_ship *ps = &HF_PLAYER_SHIPS[b->ship_index];
+    const hf_player_ship *ps = hf_player_ship_at(b->ship_index);
     // The hull the player flies: a drawing from the art registry when the ship
     // names one, a generated hull otherwise. The registry is loaded above, before
     // this — a player hull that is not in it yet is a silently generated hull
@@ -351,6 +351,18 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
       return false;
     }
   }
+
+  // Where the run's ladder starts, and it is the *hull's* rung rather than the
+  // bottom one. The ladder was written when every run began in a fighter, so
+  // "step zero" and "the hull you are flying" were the same thing; the reserve
+  // hull is a frigate, and a first boss kill that rebuilt it into a frigate
+  // again was a reward that did nothing visible — measured, 49 modules to 49.
+  //
+  // A hull already at the top of the ladder has nowhere to climb, so its step is
+  // parked past the end rather than at the last rung: leaving it at the top rung
+  // let one more boss kill "grow" a capital into the same capital, which is a
+  // reward that does nothing and a `growth_step` that lies about it.
+  b->growth_step = (int)b->player_design.size >= HF_SIZE_CAPITAL ? 4 : (int)b->player_design.size;
 
   hf_ship_attach(&b->player, &b->player_design, 0.0f, 0.0f, 0.0f);
   b->player.shield_max = HF_PLAYER_SHIELD;
@@ -386,7 +398,7 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     // swarm, so the opening kit needs both a round that bites and a mount that
     // fires often. One gun can come back when the enemy roster is tuned around
     // it; the measurement that says so is in docs/plan.md.
-    const hf_player_ship *ps = &HF_PLAYER_SHIPS[b->ship_index];
+    const hf_player_ship *ps = hf_player_ship_at(b->ship_index);
     b->n_weapons = 0;
     for (int i = 0; i < ps->n_start && b->n_weapons < HF_WEAPON_SLOTS; i++) {
       if (ps->start[i] >= HF_WPN_COUNT) continue;

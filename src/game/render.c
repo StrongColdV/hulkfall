@@ -1966,7 +1966,7 @@ static void draw_run_summary(hf_gfx *g, const hf_battle *b, const hf_meta *meta,
   ROW("MODULES DESTROYED", buf);
   snprintf(buf, sizeof buf, "%llu", (unsigned long long)b->chunks_detached);
   ROW("SECTIONS TORN OFF", buf);
-  snprintf(buf, sizeof buf, "%s", HF_PLAYER_SHIPS[b->ship_index].name);
+  snprintf(buf, sizeof buf, "%s", hf_player_ship_at(b->ship_index)->name);
   ROW("HULL", buf);
 
   y += 6.0f;

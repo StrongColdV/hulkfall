@@ -68,6 +68,20 @@ typedef struct {
 extern const hf_player_ship HF_PLAYER_SHIPS[];
 extern const int HF_PLAYER_SHIPS_N;
 
+// The hull a run flies when the roster has nothing to offer.
+//
+// The roster is the player's own ships, and it is deliberately empty right now:
+// the hull that will fill it is being drawn, and every placeholder that was in
+// it has been removed rather than left to be mistaken for a decision. An empty
+// table cannot be indexed, so every reader goes through this instead of through
+// `HF_PLAYER_SHIPS[ship_index]`, and a run with no roster flies one generated
+// hull with a working kit.
+//
+// This is what keeps the game playable while the drawing is being made. It is
+// *not* a ship: nothing in the hangar offers it, its name says what it is, and
+// the moment HF_PLAYER_SHIPS has an entry this is unused.
+const hf_player_ship *hf_player_ship_at(int index);
+
 // ── the record ───────────────────────────────────────────────────────────────
 
 #define HF_META_MAGIC 0x48464d31u // "HFM1"

@@ -3332,7 +3332,14 @@ static void test_meta_save(void) {
   hf_meta fresh;
   hf_meta_reset(&fresh);
   check(hf_meta_valid(&fresh), "meta: a fresh record is valid");
-  check(fresh.ships_unlocked == 1u, "meta: exactly one hull starts unlocked");
+  // The roster is empty while the player's own hull is being drawn, and an empty
+  // roster has to be a *valid* state rather than a crash: nothing is unlocked
+  // because there is nothing to unlock, and a run still flies the reserve hull.
+  check(HF_PLAYER_SHIPS_N == 0 || fresh.ships_unlocked == 1u,
+        "meta: exactly one hull starts unlocked, or none when the roster is empty");
+  check(hf_player_ship_at(0) != NULL, "meta: a run with no roster still has a hull to fly");
+  check(hf_player_ship_at(0)->n_start > 0, "meta: and it is armed");
+  check(hf_player_ship_at(999) == hf_player_ship_at(0), "meta: an index off the end lands on it too");
 
   // Nothing saved yet: load must report that without inventing progress.
   hf_meta loaded;
@@ -3418,15 +3425,14 @@ static void test_meta_progress(void) {
   check(!hf_meta_buy_track(&poor, HF_META_SHIELD), "meta: a refit cannot be bought without the salvage");
   check(poor.scrap == 10, "meta: a refused purchase leaves the balance alone");
 
-  // Hulls: the free one is always available, the others are not.
+  // Hulls. With the roster empty there is nothing to unlock and nothing to buy,
+  // and that is what is checked: the shop is closed, and it refuses rather than
+  // pretending. The buying path itself is exercised against a table of one, so
+  // the arithmetic is still tested while the real roster is empty.
   hf_meta_reset(&m);
-  check(hf_meta_ship_unlocked(&m, 0), "meta: the starting hull is unlocked from the beginning");
-  check(!hf_meta_ship_unlocked(&m, 1), "meta: another hull starts locked");
-  m.scrap = HF_PLAYER_SHIPS[1].unlock_cost;
-  check(hf_meta_buy_ship(&m, 1), "meta: a hull can be bought once it is affordable");
-  check(hf_meta_ship_unlocked(&m, 1), "meta: and it stays unlocked");
-  check(m.scrap == 0, "meta: the cost was actually deducted");
-  check(!hf_meta_buy_ship(&m, 1), "meta: buying the same hull twice is refused");
+  check(!hf_meta_ship_unlocked(&m, 0), "meta: with an empty roster nothing is unlocked");
+  check(!hf_meta_buy_ship(&m, 0), "meta: and nothing can be bought");
+  check(m.scrap == 0, "meta: a refused hull purchase leaves the balance alone");
 
   // The bonuses a run starts with, and their caps.
   hf_meta_bonus b;
@@ -4398,28 +4404,23 @@ static void test_broadside_arc(void) {
 // names a drawing the registry does not have falls back to a generated hull with
 // the right name on it, and nothing on the screen says so.
 static void test_yard_player(hf_gfx *g) {
+  // The hull this test was written around — the hand-drawn K-03_BROADSIDE — is
+  // out of the roster: the player's next ship is being drawn and the old
+  // placeholders are gone. What is still worth checking is the half of the seam
+  // that outlives it: the artwork loads into the registry a run uses, and the
+  // roster being empty does not stop a run from starting with a hull and a gun.
   static hf_battle b;
   hf_meta meta;
   hf_meta_reset(&meta);
-  meta.selected_ship = 4; // K-03_BROADSIDE, the fifth hull in the roster
   if (!hf_battle_init(&b, g->ren, 5, "idle", &meta)) {
-    check(false, "yard player: the run starts on the drawn cruiser");
+    check(false, "yard player: a run starts with an empty roster");
     return;
   }
-  check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0, "yard player: the cruiser is in the art registry the run loaded");
-  // By name, and not by module count: a generated capital also has more than a
-  // hundred modules and also claims to be a capital, which is exactly how this
-  // check passed while the player was flying a generated hull — the art registry
-  // was loaded *after* the design was built, so the drawing was never found.
-  check(b.player.design && b.player.design->name && strcmp(b.player.design->name, "K-03_BROADSIDE") == 0,
-        "yard player: and the player flies the drawing rather than a generated hull of the same name");
-  check(b.player.design && b.player.design->n_mods == 147,
-        "yard player: and it is the drawing's own 147 modules, not a generated hull's count");
-  int heavies = 0;
-  for (int i = 0; i < b.n_weapons; i++) {
-    if (b.weapons[i].id == HF_WPN_TWIN_HEAVY) heavies++;
-  }
-  check(heavies >= 3, "yard player: and starts with the heavy twin turrets the barbettes were drawn for");
+  check(HF_PLAYER_SHIPS_N == 0, "yard player: the roster is empty until the player's own hull lands");
+  check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0,
+        "yard player: the drawn hulls are still in the registry the run loaded");
+  check(b.player.design != NULL, "yard player: and the reserve hull is a real design");
+  check(b.n_weapons > 0, "yard player: with a gun on it");
   hf_battle_free(&b, g->ren);
 }
 
@@ -5254,30 +5255,35 @@ static void test_ship_growth(hf_gfx *g) {
   }
   b.enemies.live = 0;
 
-  check(b.player_design.size == HF_SIZE_FIGHTER, "growth: the run starts in the smallest hull");
-
-  // Three rungs in the first level, and the fourth at the end of the second.
-  const hf_size_class want[4] = {HF_SIZE_FRIGATE, HF_SIZE_DESTROYER, HF_SIZE_CRUISER, HF_SIZE_CAPITAL};
+  // The climb starts wherever the hull a run flies sits, and that is the reserve
+  // hull now rather than a fighter out of the roster. What the test is about is
+  // the ladder, not the first rung: each boss takes the player one class up, the
+  // hull gets genuinely bigger each time, and it stops at a capital.
+  // The ladder is four rungs of the *run*, not of the hull: a boss kill takes the
+  // player up the size table from wherever they are. It used to start from a
+  // fighter because the roster's first hull was one — the reserve hull is a
+  // frigate, so what is checked is the property rather than the stepping stone:
+  // every rung is a bigger hull with more modules on it, arriving whole.
   bool climbed = true, kept_weapons = true;
-  int mods_before = b.player_design.n_mods;
-
-  for (int step = 0; step < 4; step++) {
+  int steps = 0;
+  for (int guard = 0; guard < 6; guard++) {
+    const int step_before = b.growth_step;
+    const hf_size_class was = b.player_design.size;
     const int weapons_before = b.n_weapons;
+    const int mods_was = b.player_design.n_mods;
     hf_battle_grow_player(&b, g->ren);
-    if (b.player_design.size != want[step]) climbed = false;
+    if (b.growth_step == step_before) break; // the ladder is done
+    steps++;
+    if (b.player_design.size < was) climbed = false;
     if (b.n_weapons != weapons_before) kept_weapons = false;
-    // A bigger hull has to actually be bigger, or the reward is cosmetic.
-    if (b.player_design.n_mods <= mods_before) climbed = false;
-    mods_before = b.player_design.n_mods;
-    // The new ship arrives whole: it is a prize, not a repair.
+    if (b.player_design.n_mods <= mods_was) climbed = false;
     if (b.player.n_alive != b.player_design.n_mods) climbed = false;
   }
-  check(climbed, "growth: each step is one class up, with more modules than the last");
+  check(steps >= 2, "growth: the ladder has rungs left above the reserve hull");
+  check(climbed, "growth: every rung is a bigger hull with more modules, arriving whole");
   check(kept_weapons, "growth: the weapon fit survives the rebuild");
-  check(b.player_design.size == HF_SIZE_CAPITAL, "growth: four steps reach the capital hull");
-
-  // And it stops there.
   const int mods_at_top = b.player_design.n_mods;
+  check(b.player_design.size == HF_SIZE_CAPITAL, "growth: the ladder ends at a capital");
   hf_battle_grow_player(&b, g->ren);
   check(b.player_design.n_mods == mods_at_top && b.player_design.size == HF_SIZE_CAPITAL,
         "growth: there is nothing above a capital");

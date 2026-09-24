@@ -1402,7 +1402,7 @@ int hf_bridge_meta_ship(hf_bridge *br, int index, int32_t *out, int cap) {
   if (!out || cap < HF_UI_SHIP_STRIDE) return 0;
   if (index < 0 || index >= HF_PLAYER_SHIPS_N) return 0;
   const hf_meta *m = meta_of(br);
-  const hf_player_ship *sh = &HF_PLAYER_SHIPS[index];
+  const hf_player_ship *sh = hf_player_ship_at(index);
   out[0] = hf_meta_ship_unlocked(m, index) ? 1 : 0;
   out[1] = (int32_t)sh->unlock_cost;
   out[2] = ((int)m->selected_ship == index) ? 1 : 0;
@@ -1414,12 +1414,12 @@ int hf_bridge_meta_ship(hf_bridge *br, int index, int32_t *out, int cap) {
 
 int hf_bridge_meta_ship_name(int index, char *out, int cap) {
   if (index < 0 || index >= HF_PLAYER_SHIPS_N) return -1;
-  return copy_text(HF_PLAYER_SHIPS[index].name, out, cap);
+  return copy_text(hf_player_ship_at(index)->name, out, cap);
 }
 
 int hf_bridge_meta_ship_desc(int index, char *out, int cap) {
   if (index < 0 || index >= HF_PLAYER_SHIPS_N) return -1;
-  return copy_text(HF_PLAYER_SHIPS[index].desc, out, cap);
+  return copy_text(hf_player_ship_at(index)->desc, out, cap);
 }
 
 int hf_bridge_meta_buy_track(hf_bridge *br, int index) {
