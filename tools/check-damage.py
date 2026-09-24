@@ -160,17 +160,27 @@ def shader_pixels(clean, baked, mask, meta):
             damage = max(1.0 - hp, hurt)
             if damage <= 0.0:
                 continue
-            if damage > 0.0:
-                covered += 1
+            covered += 1
             # C's own wear on a living module — the scars it paints into the
             # sprite — is what the shader does not reproduce yet. Counted, so
             # the gap is a number rather than an impression.
-            if 0.0 < damage < 1.0 and ba > 0:
+            if damage < 1.0 and ba > 0:
                 scars += 1
-            # What the shader does draw: the pristine artwork where the module
-            # has been hit. `mix` at 1.6x damage clamps to 1 above 0.63.
-            if damage * 1.6 >= 1.0 and cw == bw and chh == bh:
-                out[i : i + 4] = cpx[i : i + 4]
+            # What the shader actually draws, and the model changed once the
+            # frames were measured. It used to bring the pristine artwork back
+            # for a wounded module; measured, that is wrong for the same reason
+            # erasing was. C paints a wounded plate *over* what is already
+            # there, and the cell-level numbers say so: on hull 1 the dead
+            # modules are 42% painted in the baked sprite against 74% in the
+            # clean one — C took away a third of it — while on hulls 11 and 14
+            # the count does not move at all (171 vs 171, 167 vs 171). There is
+            # no single rule about what a module's absence means in pixels, and
+            # the renderer's job is to draw what C drew, not to have an opinion.
+            #
+            # So it keeps C's pixels and adds only its own light on top: the
+            # soot and the embers, which is the additive part and the whole of
+            # what the mask is for.
+            out[i : i + 4] = bpx[i : i + 4]
     return out, covered, erased, scars
 
 

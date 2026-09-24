@@ -121,6 +121,28 @@ else
   bad "explosion shape" "$(grep -m1 FAIL "$TMP/blast.log" | sed 's/^ *//') — see $TMP/blast.log"
 fi
 
+# ── the wound the GPU path draws ─────────────────────────────────────────────
+#
+# Item 0.5's acceptance test, taken without a renderer. The harness dumps, for
+# hulls out of a live fight, the three things the shader is given — the pristine
+# artwork, the sprite C baked for that hull, and the module grid — and
+# tools/check-damage.py replays the shader's damage path over them in Python and
+# compares the result against what C drew.
+#
+# This is the check that decided the design twice. Its first two versions had the
+# shader erasing dead modules and restoring wounded ones from the clean copy;
+# measured, that removed 537, 171 and 167 pixels C paints and replaced thousands
+# more, because C does not erase or restore — it paints over. The number below is
+# zero for exactly that reason, and it is the number that has to stay zero.
+mkdir -p "$TMP/damage"
+rm -f "$TMP"/damage/*
+HF_DUMP_DAMAGE="$TMP/damage" "$ROOT/godot/ext/hf_bridge_check" 7 120 >/dev/null 2>&1
+if python3 "$ROOT/tools/check-damage.py" "$TMP/damage" >"$TMP/damage.log" 2>&1; then
+  ok "gpu damage path" "$(tail -1 "$TMP/damage.log")"
+else
+  bad "gpu damage path" "$(grep -m1 FAIL "$TMP/damage.log" | sed 's/^ *//') — see $TMP/damage.log"
+fi
+
 # ── every shader compiles ────────────────────────────────────────────────────
 #
 # Before the scripts and before anything is launched, because the renderer on

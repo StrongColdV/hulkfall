@@ -420,16 +420,25 @@ void fragment() {
 			m = textureLod(u_mask_tex, (cell + 0.5) / u_grid, 0.0);
 			bool inside = cell.x >= 0.0 && cell.y >= 0.0 && cell.x < u_grid.x && cell.y < u_grid.y;
 			cell_known = inside;
-			if (inside && u_has_before && m.r > 0.0) {
-				// The plate as it was built, brought back for the cells that have
-				// been hit — and *only* those: `damage` is 1 on a dead module and
-				// on one that has been wounded, 0 on the rest, so an untouched
-				// hull is drawn exactly as C baked it and the difference between
-				// the two copies never shows anywhere else.
-				float damage = max(1.0 - m.g, m.b);
-				vec4 before = texture(u_before_tex, UV);
-				out_col = mix(out_col, before * u_modulate, clamp(damage * 1.6, 0.0, 1.0));
-			}
+			// The pristine copy is *not* mixed back in, and it was, twice.
+			//
+			// The first version brought the clean plate back for a wounded
+			// module and erased it for a dead one. Measured against C on four
+			// wounded hulls: erasing removed 537, 171 and 167 pixels C still
+			// paints, and the restore replaced thousands more. The reason is the
+			// same for both — C paints a wound *over* what is already there and
+			// takes away whatever it takes away, and the cell-level numbers say
+			// there is no rule to it: on one hull the dead modules lose a third
+			// of their paint (42% against 74% clean), on another they lose
+			// nothing at all (171 pixels against 171). A renderer cannot invent
+			// what a module's absence means in pixels when the bake does not know
+			// either.
+			//
+			// So C's pixels are drawn as they are and the grid is used only for
+			// what it can answer: which pixels are a wounded module, so the soot
+			// and the embers land on the right plate. The `u_before_tex` uniform
+			// stays — the port of C's damage passes needs it, and it costs one
+			// texture to keep it bound.
 			// `m.r > 0` is not decoration. A grid cell with no module in it
 			// writes nothing, and the drawn hulls are irregular: a wedge tapers,
 			// so most of the corners of the grid hold no module at all, and the
