@@ -83,7 +83,9 @@ func sync(lpos: PackedVector2Array, lcol: PackedVector3Array, lrad: PackedFloat3
 		# which cannot tell a fresh wound from the ship's outline.
 		var handle := i[base + HulkfallBattle.SI_SPRITE]
 		var mtex: Texture2D = battle.masks.get(handle)
-		node.set_mask(mtex, battle.mask_geom.get(handle, Vector4.ZERO))
+		var design_idx := i[base + HulkfallBattle.SI_DESIGN]
+		var before: Texture2D = battle.pristine_sprite(design_idx) if mtex != null else null
+		node.set_mask(mtex, battle.mask_geom.get(handle, Vector4.ZERO), before)
 		node.place(tex, f[b + HulkfallBattle.SH_WORLD_PER_PX],
 				Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y]),
 				f[b + HulkfallBattle.SH_ROT])

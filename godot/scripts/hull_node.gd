@@ -98,7 +98,7 @@ func set_fuse(v: float) -> void:
 # on the module that took it instead of on the whole silhouette. Without it — a
 # debris shard, or a hull whose mask has not arrived — `u_has_mask` is false and
 # the shader falls back to the alpha-edge approximation.
-func set_mask(t: Texture2D, geom: Vector4) -> void:
+func set_mask(t: Texture2D, geom: Vector4, pristine: Texture2D = null) -> void:
 	if t != null and geom.x > 0.0 and geom.y > 0.0:
 		mat.set_shader_parameter("u_mask_tex", t)
 		mat.set_shader_parameter("u_grid", Vector2(geom.x, geom.y))
@@ -108,8 +108,14 @@ func set_mask(t: Texture2D, geom: Vector4) -> void:
 		mat.set_shader_parameter("u_mask_origin", Vector2(geom.z, geom.z))
 		mat.set_shader_parameter("u_mask_scale", Vector2(geom.w, geom.w))
 		mat.set_shader_parameter("u_has_mask", true)
+		# The hull as it was built, before anything was shot off it. Present only
+		# when there is a mask to say which cells are gone, which is exactly when
+		# it is worth sampling.
+		mat.set_shader_parameter("u_before_tex", pristine)
+		mat.set_shader_parameter("u_has_before", pristine != null)
 	else:
 		mat.set_shader_parameter("u_has_mask", false)
+		mat.set_shader_parameter("u_has_before", false)
 
 # How badly the hull is burning. Drives the charred rim: soot inside every hole
 # and a line of embers along it, scaled by how far gone the ship is. See the

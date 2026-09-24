@@ -1763,6 +1763,51 @@ func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 		extents[handle] = SHIELD.hull_extent(img, world_per_px)
 	tex_version[handle] = version
 
+# The undamaged artwork of a design, keyed by the design's own index.
+#
+# This is the other half of the GPU damage path: the sprite a hull wears has been
+# repainted by C around every hole it has taken, so it cannot say what was there
+# before. The design's own sprite can, and it is one texture shared by every ship
+# of that design rather than one per hull.
+#
+# Uploaded on demand and never re-uploaded: a design's pristine artwork does not
+# change when a ship wearing it is shot. Keyed by index rather than by handle,
+# because a design's handle and its index are two different numbers and the
+# snapshot carries the index.
+var pristine := {}
+
+func pristine_sprite(design_idx: int) -> Texture2D:
+	if design_idx < 0:
+		return null
+	# `has` rather than `get() != null`: a design with no artwork — the player's
+	# own drawn hull among them, and every design the C side has not baked — is
+	# cached as a null and must not be asked for again on every frame of the run.
+	if pristine.has(design_idx):
+		return pristine[design_idx]
+	var meta := PackedInt32Array()
+	meta.resize(4)
+	if not sim.design_sprite(design_idx, meta, PackedByteArray()):
+		pristine[design_idx] = null
+		return null
+	var w := int(meta[0])
+	var h := int(meta[1])
+	if w <= 0 or h <= 0:
+		pristine[design_idx] = null
+		return null
+	var need := w * h * 4
+	if mask_buf.size() < need:
+		mask_buf.resize(maxi(MASK_BUF_CAP, need))
+	if not sim.design_sprite(design_idx, meta, mask_buf):
+		pristine[design_idx] = null
+		return null
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, mask_buf.slice(0, need))
+	if img == null:
+		pristine[design_idx] = null
+		return null
+	var tex := ImageTexture.create_from_image(img)
+	pristine[design_idx] = tex
+	return tex
+
 # Reads a hull's module grid out of the simulation and turns it into a texture.
 #
 # Two C calls, in this order, because the size of the grid is not known until

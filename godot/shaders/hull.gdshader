@@ -159,6 +159,21 @@ uniform vec3 u_flash_col : source_color = vec3(1.0, 0.93, 0.85);
 // copy of the art's construction.
 uniform sampler2D u_mask_tex;
 uniform bool u_has_mask = false;
+// The hull as it was built, before C repainted it around its holes.
+//
+// The sprite a hull wears is the *damaged* artwork: C bakes the damage by
+// drawing over its own pixels, so a wounded plate arrives already sooty and a
+// dead module arrives as an absence. That is fine for an intact hull and useless
+// for a renderer that wants to draw the wound itself — there is nothing left in
+// the texture to draw it from.
+//
+// So both are here. Where the mask says a cell is whole the damaged copy is what
+// is drawn, which keeps everything C knows about wear and tear; where the mask
+// says a cell has been hit, the pristine artwork is what the soot and the embers
+// are painted on. Without this the shader could only darken a plate that C had
+// already darkened.
+uniform sampler2D u_before_tex;
+uniform bool u_has_before = false;
 uniform vec2 u_grid = vec2(0.0, 0.0);
 uniform vec2 u_mask_origin = vec2(0.0, 0.0);
 uniform vec2 u_mask_scale = vec2(1.0, 1.0);
@@ -220,6 +235,12 @@ float edge_of(sampler2D src, vec2 uv, vec2 texel, float own) {
 void fragment() {
 	vec4 tex = texture(TEXTURE, UV);
 	vec4 out_col = tex * u_modulate;
+
+	// What this pixel was made of, if the mask is here to say. Everything below
+	// that draws a wound uses it; an intact hull never looks at it.
+	vec4 m = vec4(0.0);
+	bool cell_known = false;
+	vec2 cell = vec2(0.0);
 
 	// Nothing to light where there is no hull, and nothing to light it with when
 	// the flat switch is on.
@@ -323,9 +344,20 @@ void fragment() {
 			// .xy of it is what makes the types meet. Found by compiling the
 			// shader offline rather than by launching the game — see
 			// tools/check-shader.py.
-			vec2 cell = (VERTEX.xy - u_mask_origin) / u_mask_scale;
-			vec4 m = textureLod(u_mask_tex, (cell + 0.5) / u_grid, 0.0);
+			cell = (VERTEX.xy - u_mask_origin) / u_mask_scale;
+			m = textureLod(u_mask_tex, (cell + 0.5) / u_grid, 0.0);
 			bool inside = cell.x >= 0.0 && cell.y >= 0.0 && cell.x < u_grid.x && cell.y < u_grid.y;
+			cell_known = inside;
+			if (inside && u_has_before) {
+				// The plate as it was built, brought back for the cells that have
+				// been hit — and *only* those: `damage` is 1 on a dead module and
+				// on one that has been wounded, 0 on the rest, so an untouched
+				// hull is drawn exactly as C baked it and the difference between
+				// the two copies never shows anywhere else.
+				float damage = max(1.0 - m.g, m.b);
+				vec4 before = texture(u_before_tex, UV);
+				out_col = mix(out_col, before * u_modulate, clamp(damage * 1.6, 0.0, 1.0));
+			}
 			if (inside && m.a < 0.5) {
 				// A dead module whose pixels are still in the sprite: the
 				// artwork lags the model by the tick it takes to repaint, and
