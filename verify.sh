@@ -102,6 +102,25 @@ else
   bad "bridge harness" "see $TMP/bridge.log"
 fi
 
+# ── the shape of an explosion ────────────────────────────────────────────────
+#
+# The player's report was a shape: "один яркий расширяющийся залитый круг" must
+# not happen, and an explosion must be "небольшими вспышками". That is a claim
+# about area over time and it can be counted, which matters because this project
+# has already paid once for judging an effect by eye and being wrong about
+# whether it was visible at all. Staged by the C renderer at four ages, measured
+# by tools/check-explosion.py. See that file for why two earlier versions of the
+# same check were wrong.
+mkdir -p "$TMP/blast"
+for age in 0.08 0.20 0.45 0.90; do
+  ./hulkfall --shot "$TMP/blast/g-$age.png" --sim 8 --seed 7 --blast "$age" >/dev/null 2>&1
+done
+if python3 "$ROOT/tools/check-explosion.py" "$TMP"/blast/g-*.png >"$TMP/blast.log" 2>&1; then
+  ok "explosion shape" "$(grep -m1 'largest over smallest' "$TMP/blast.log" | sed 's/^ *//')"
+else
+  bad "explosion shape" "$(grep -m1 FAIL "$TMP/blast.log" | sed 's/^ *//') — see $TMP/blast.log"
+fi
+
 # ── every shader compiles ────────────────────────────────────────────────────
 #
 # Before the scripts and before anything is launched, because the renderer on
