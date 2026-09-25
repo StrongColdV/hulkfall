@@ -36,7 +36,13 @@
       "arc": 2.6,
       "barrels": 2,
       "sep": 26.0,
-      "traverse": 2.2
+      "traverse": 2.2,
+      "vis": {
+        "x": 105,
+        "y": 205,
+        "w": 175,
+        "h": 265
+      }
     },
     {
       "type": "gun",
@@ -47,7 +53,13 @@
       "bearing": -2.25,
       "arc": 0.95,
       "barrels": 1,
-      "traverse": 5.0
+      "traverse": 5.0,
+      "vis": {
+        "x": 60,
+        "y": 547,
+        "w": 44,
+        "h": 52
+      }
     },
     {
       "type": "gun",
@@ -58,7 +70,13 @@
       "bearing": 2.25,
       "arc": 0.95,
       "barrels": 1,
-      "traverse": 5.0
+      "traverse": 5.0,
+      "vis": {
+        "x": 280,
+        "y": 547,
+        "w": 44,
+        "h": 52
+      }
     },
     {
       "type": "rcs",
