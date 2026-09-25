@@ -113,6 +113,20 @@ bool hf_battle_design_allowed(const hf_level_def *lvl, const hf_ship_design *d);
 // decoration: it shoves hulls off their line, kills light ships outright, and
 // sweeps incoming fire out of the air. That turns a big kill into a tactical
 // event — the moment a dreadnought goes up is the moment to stop running.
+// Experience per point of damage the player does to a hostile hull.
+//
+// The rate is calibrated so that *chewing a hull down* pays about what killing
+// it used to. A frigate's wreck shed 7.5 experience; killing one with these guns
+// costs about six hundred points of damage that the target's armour, shields and
+// geometry actually let through — measured, not assumed: two hundred and six
+// shells from Filia's own turret cost a capital sixteen hundred, and a frigate is
+// a third of that. Six hundred into 7.5 is where the 0.012 comes from.
+//
+// The difference from the old economy is *when* it is paid — over the fight
+// rather than at the end of it — which is the whole point: a gun that bites but
+// does not finish still teaches the crew something.
+#define HF_XP_PER_DAMAGE 0.012f
+
 #define HF_SHOCK_MAX 16
 
 typedef struct {
@@ -195,6 +209,13 @@ typedef struct {
   hf_ship player;
   hf_weapon weapons[HF_WEAPON_SLOTS];
   int n_weapons;
+  // How many guns this hull can carry, which is not a constant any more: a hull
+  // that was drawn with three mounts has three, and a card that offers a weapon
+  // to a full fit is offering a *replacement*. The old six was the number of
+  // places a generator could bolt a gun to a hull it invented; a drawing says
+  // how many it has, and the sheet that Filia came off is explicit that adding
+  // one is not allowed.
+  int mount_cap;
 
   hf_enemy_pool enemies;
   hf_proj_pool shots;
@@ -267,6 +288,11 @@ typedef struct {
 
   // Statistics the HUD reports and the tests assert on.
   uint64_t kills;
+  // Salvage swept up off the wrecks during the run. It is *scrap* — what the
+  // carrier will spend between runs — and no longer experience: a ship's crew
+  // learns from fighting, not from collecting, and a run that could not kill
+  // anything but could fly through a debris field used to level up anyway.
+  uint64_t salvage;
   uint64_t mods_destroyed;
   // Modules left one hit from failing. Counted because it is the only number
   // that says whether the visible-damage model is actually being seen.
@@ -351,6 +377,12 @@ typedef struct {
 // the default hull. Every balance measurement uses NULL, so a measurement is
 // about the game rather than about how long the machine has been playing.
 bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *bot, const hf_meta *meta);
+
+// Binds the current fit to the hull's own mounts, and clamps it to the number of
+// mounts there are. Called by hf_battle_init and by everything that replaces the
+// player's hull or its guns; a test that stages a different hull under a run has
+// to call it too, or the guns keep pointing at mounts that no longer exist.
+void hf_battle_rebind_mounts(hf_battle *b);
 
 // Banks the finished run's scrap and writes the record. Safe to call more than
 // once: the second call does nothing, which matters because the summary screen

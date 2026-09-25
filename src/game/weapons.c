@@ -27,12 +27,31 @@
 // answer long before they learn the damage figure.
 const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // ── the starting four ────────────────────────────────────────────────────
-    // The autocannon is the game's metronome: one round at a time, and the
-    // stream walks slowly from one side of its cone to the other, so a burst
-    // laid into a swarm visibly rakes across it.
-    [HF_WPN_AUTOCANNON] = {"AUTOCANNON", "AC", 0.22f, 7.0f, 620.0f, 0.85f, 0.045f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
-                           0.0f, 2.5f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 620.0f, {255, 226, 150}, HF_FIRE_NORMAL,
-                           0.0f, false, HF_MOUNT_TURRET, 2.60f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_GATLING},
+    // The autocannon is Filia's main gun and the game's metronome, and it is a
+    // *naval* gun rather than a machine gun: it fires slowly, its pair of barrels
+    // alternate, and what leaves them is a shell that bursts where it lands
+    // rather than a round that has to hit. That last part is the whole reason it
+    // can be the only gun in a battleship's turret — a slow-firing gun that
+    // misses is a gun that does nothing, and a burst does not care whether the
+    // barrel was a metre to the left.
+    [HF_WPN_AUTOCANNON] = {"AUTOCANNON", "AC", 0.90f, 60.0f, 700.0f, 1.10f, 0.025f, 1, HF_SPREAD_CONE, 0.0f, 45.0f, 0,
+                           0.0f, 3.4f, HF_PROJ_SHELL, HF_PROJ_STYLE_PLAIN, 640.0f, {255, 214, 150}, HF_FIRE_NORMAL,
+                           0.0f, false, HF_MOUNT_TURRET, 2.60f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_GATLING, 0.0f,
+                           2.20f, 2, 26.0f},
+    // The machine gun in a barbette: small, quick, and mounted so lightly that it
+    // is already on the target. Short-ranged on purpose — it is the gun a capital
+    // keeps for what gets past the turret.
+    [HF_WPN_MG] = {"MACHINE GUN", "MG", 0.09f, 5.0f, 780.0f, 0.72f, 0.070f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
+                   0.0f, 1.6f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 640.0f, {255, 242, 196}, HF_FIRE_NORMAL,
+                   0.0f, false, HF_MOUNT_TURRET, 1.15f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_CYCLONE, 0.0f,
+                   5.00f, 1, 0.0f},
+    // The blaster: what everything in this sky shoots with that is not the
+    // player. A bolt of light rather than a round — fast, flat, and nothing for a
+    // plate to turn away, because a ricochet needs something solid to bounce.
+    [HF_WPN_BLASTER] = {"BLASTER", "BLST", 0.55f, 12.0f, 620.0f, 0.70f, 0.020f, 1, HF_SPREAD_CONE, 0.0f, 0.0f, 0,
+                        0.0f, 2.6f, HF_PROJ_BOLT, HF_PROJ_STYLE_ARC, 720.0f, {150, 220, 255}, HF_FIRE_NORMAL,
+                        0.0f, false, HF_MOUNT_TURRET, 2.80f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_LANCE, 0.0f,
+                        1.60f, 1, 0.0f},
     // ── the kinetic family ──
     //
     // Rarity is the drop chance, and it is set against what the gun does rather
@@ -111,9 +130,14 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // visible edges and the two outermost pellets are what kills the swarm.
     // 0.52 rather than the old 0.42 because the old cone was applied twice and
     // this one is applied once — see place_shot().
-    [HF_WPN_FLAK] = {"FLAK BURST", "FLK", 0.85f, 5.5f, 520.0f, 0.42f, 0.52f, 9, HF_SPREAD_CONE, 0.0f, 0.0f, 0, 0.0f,
+    // An anti-aircraft burst: dense rather than wide, because what it is for is
+    // one small fast thing rather than a formation of them. Measured against a
+    // weaving aircraft it used to land 15.6 damage a second against an
+    // autocannon's 20.0 — a gun whose whole job is aircraft and which loses to a
+    // general-purpose one is a gun nobody has a reason to fit.
+    [HF_WPN_FLAK] = {"FLAK BURST", "FLK", 0.85f, 7.0f, 520.0f, 0.42f, 0.30f, 9, HF_SPREAD_CONE, 0.0f, 0.0f, 0, 0.0f,
                      2.5f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 380.0f, {255, 200, 140}, HF_FIRE_NORMAL, 0.0f, false,
-                     HF_MOUNT_TURRET, 1.50f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_STORM},
+                     HF_MOUNT_TURRET, 1.50f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_STORM, 0.0f, 6.50f, 1, 0.0f},
     // One enormous unstable bolt. Slow, so the drift has time to matter: it is
     // a siege weapon that is reliable against something that stands still.
     [HF_WPN_PLASMA] = {"PLASMA CANNON", "PLS", 2.10f, 55.0f, 380.0f, 1.60f, 0.030f, 1, HF_SPREAD_SCATTER, 0.12f,
@@ -193,7 +217,7 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     [HF_WPN_EV_STORM] = {"SHRAPNEL STORM", "STM", 0.60f, 8.0f, 560.0f, 0.50f, 0.62f, 16, HF_SPREAD_STAR, 0.0f, 0.0f,
                          0, 0.0f, 2.6f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 460.0f, {255, 214, 160},
                          HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_TURRET, 1.50f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE,
-                         HF_EVOLVE_NONE},
+                         HF_EVOLVE_NONE, 0.0f, 6.50f, 1, 0.0f},
     [HF_WPN_EV_SUNFIRE] = {"SUNFIRE CANNON", "SUN", 1.70f, 105.0f, 420.0f, 1.80f, 0.030f, 1, HF_SPREAD_SCATTER, 0.14f,
                            140.0f, 0, 0.0f, 9.0f, HF_PROJ_SHELL, HF_PROJ_STYLE_BLOOM, 720.0f, {255, 190, 120},
                            HF_FIRE_NORMAL, 0.0f, false, HF_MOUNT_FIXED, 0.42f, HF_RARITY_LEGENDARY, HF_EVOLVE_NONE,
@@ -275,9 +299,13 @@ int hf_weapon_pellets(const hf_weapon *w) {
 
 float hf_weapon_damage(const hf_weapon *w) {
   const hf_weapon_def *d = &HF_WEAPONS[w->id];
-  // Linear, deliberately: exponential upgrades make the early levels feel like
-  // nothing and the late ones like everything.
-  float dmg = d->damage * (1.0f + 0.42f * (float)(w->level - 1));
+  // Fixed. A weapon's damage is the number in its row, full stop: what the gun
+  // *is* does not change because the player has been flying it for a while, and
+  // a balance measured on one number per gun is a balance that can be read off
+  // the table. Levels still exist — they gate the recipes that turn one weapon
+  // into another — but they buy no damage until something is designed to spend
+  // them on, and that is a decision rather than an oversight.
+  float dmg = d->damage;
   // A lance is one blow, not a burst: the queue is that blow strung out, so it
   // carries the total between its rounds however long the queue gets. Every
   // other pattern's rounds are independent and each carries the full figure.
@@ -317,6 +345,47 @@ bool hf_mount_in_arc(uint8_t mount, float off, float arc) {
     return fabsf(fabsf(off) - 1.57079633f) <= arc;
   }
   return fabsf(off) <= arc;
+}
+
+// A field of fire given as a bearing and a half-width, both measured off the
+// nose. This is what a hull that declares its own mounts uses instead of the
+// mount *type*: a barbette in a stern nest is not "a broadside mount", it is a
+// gun whose field is centred a little abaft its own beam.
+bool hf_field_in_arc(float off, float bearing, float arc) {
+  if (arc <= 0.0f) return false;
+  float d = off - bearing;
+  while (d > 3.14159265f) d -= 6.28318531f;
+  while (d < -3.14159265f) d += 6.28318531f;
+  return fabsf(d) <= arc;
+}
+
+// The bearing inside a field of fire closest to `off`, so a gun whose target is
+// outside its arc can still be seen to be *trying*: the barrels swing to the edge
+// of what they can cover and stop there, which is what a turret does and what
+// tells the player why the gun is not firing.
+float hf_field_clamp(float off, float bearing, float arc) {
+  float d = off - bearing;
+  while (d > 3.14159265f) d -= 6.28318531f;
+  while (d < -3.14159265f) d += 6.28318531f;
+  if (d > arc) d = arc;
+  else if (d < -arc) d = -arc;
+  return bearing + d;
+}
+
+// Whether a gun in a beam nest is masked by a centre-line mount laid across it.
+//
+// This is the rule the player asked for and it is a rule about the *ship*, not
+// about a gun: a nest is an armoured pocket in the hull's side, and when the
+// turret is swung out over that side its barrels and their blast are across the
+// nest's line. Nothing is wrong with either mount — the ship simply cannot fire
+// both of them into the same quarter at once, and a captain has to choose.
+bool hf_nest_masked(int nest_side, float centre_bearing) {
+  if (nest_side == 0) return false;
+  const float beam = (nest_side > 0) ? 1.57079633f : -1.57079633f;
+  float d = centre_bearing - beam;
+  while (d > 3.14159265f) d -= 6.28318531f;
+  while (d < -3.14159265f) d += 6.28318531f;
+  return fabsf(d) <= HF_NEST_MASK;
 }
 
 bool hf_fit_is_broadside(const hf_weapon *weapons, int n) {
@@ -386,6 +455,10 @@ static const uint8_t WEAPON_VOICE[HF_WPN_COUNT] = {
     [HF_WPN_FLAK] = HF_SND_SHOT_FLAK,             [HF_WPN_PLASMA] = HF_SND_SHOT_PLASMA,
     [HF_WPN_ION] = HF_SND_SHOT_ION,               [HF_WPN_ARC] = HF_SND_SHOT_ARC,
     [HF_WPN_MINES] = HF_SND_SHOT_MINE,            [HF_WPN_DRONES] = HF_SND_SHOT_DRONE,
+    // The two the player's own hull carries reuse the voices of the guns they
+    // are closest to. A machine gun is not a new noise, it is the autocannon's
+    // noise at a smaller calibre; a blaster is the ion gun's.
+    [HF_WPN_MG] = HF_SND_SHOT_AUTOCANNON,         [HF_WPN_BLASTER] = HF_SND_SHOT_ION,
     [HF_WPN_EV_GATLING] = HF_SND_SHOT_AUTOCANNON, [HF_WPN_EV_LANCE] = HF_SND_SHOT_RAILGUN,
     [HF_WPN_EV_SIEGE] = HF_SND_SHOT_MORTAR,       [HF_WPN_EV_SWARM_POD] = HF_SND_SHOT_MISSILE,
     [HF_WPN_EV_INTERCEPTOR] = HF_SND_SHOT_PD,     [HF_WPN_EV_CUTTER] = HF_SND_SHOT_BEAM,
@@ -405,10 +478,112 @@ void hf_weapon_init(hf_weapon *w, hf_weapon_id id) {
   w->level = 1;
   w->cd = 0.0f;
   w->aim = -1.5707963f; // nose up
+  // Nothing is bolted anywhere until the battle layer says which of the hull's
+  // mounts this gun went into; a gun with no mount falls back to the hull's own
+  // hardpoints in rotation, which is how every hull fired before mounts existed.
+  w->hardpoint = -1;
+  w->barrel = 0;
 }
 
-// Finds the ship's hardpoints in local space, so rounds leave the barrels the
-// artwork actually draws. Falls back to the nose when a hull has lost them all.
+// How fast this gun's barrels come round.
+//
+// A property of the mount first and of the gun second, which is why the rows
+// carry a figure and the mount types have a default: a fixed mount is aimed by
+// flying the ship and so is never "late", a turret is a mass on a ring, and a
+// barbette is a machine gun on a pintle.
+float hf_weapon_traverse(const hf_weapon_def *def) {
+  if (!def) return 2.0f;
+  if (def->traverse > 0.0f) return def->traverse;
+  switch (def->mount) {
+    case HF_MOUNT_FIXED: return 8.0f;
+    case HF_MOUNT_OMNI: return 6.0f;
+    case HF_MOUNT_BROADSIDE: return 1.10f;
+    case HF_MOUNT_TURRET:
+    default: return 1.80f;
+  }
+}
+
+// Swings the barrels toward `want`, at `traverse` radians a second.
+//
+// This is the difference between a gun that is *pointed* at something and a gun
+// that *follows* it. The old model snapped a turret's aim onto the target in the
+// frame the target appeared, which made every mount in the game a turret on
+// frictionless bearings and made the arc a stat that only ever mattered at the
+// edges. Now the barrels have to arrive, and a battleship's turret arriving late
+// is the reason flanking one is a tactic rather than a formality.
+void hf_weapon_track(hf_weapon *w, float want, float traverse, float dt) {
+  if (!w) return;
+  if (traverse <= 0.0f) traverse = 1.0f;
+  float d = want - w->aim;
+  while (d > 3.14159265f) d -= 6.28318531f;
+  while (d < -3.14159265f) d += 6.28318531f;
+  const float step = traverse * dt;
+  if (d > step) d = step;
+  else if (d < -step) d = -step;
+  w->aim += d;
+  while (w->aim > 3.14159265f) w->aim -= 6.28318531f;
+  while (w->aim < -3.14159265f) w->aim += 6.28318531f;
+  w->aim_err = want - w->aim;
+  while (w->aim_err > 3.14159265f) w->aim_err -= 6.28318531f;
+  while (w->aim_err < -3.14159265f) w->aim_err += 6.28318531f;
+}
+
+bool hf_weapon_on_target(const hf_weapon *w) {
+  if (!w) return false;
+  const float tol = w->aim_tol > 0.0f ? w->aim_tol : HF_AIM_ON_TARGET;
+  return fabsf(w->aim_err) <= tol;
+}
+
+// Where this gun's barrels are, in the hull's own frame.
+//
+// One mount means one place, unless it is a twin — and then it is two places,
+// `sep` apart across the barrel's line, which is what makes a pair of barrels
+// read as a pair. The barrel that has just fired sits back on its recoil, and
+// that is the "travel" a naval gun has: the round leaves, the barrel runs out,
+// and the next round comes from the other one.
+static int muzzle_offsets(const hf_ship *owner, const hf_weapon *w, float *xs, float *ys, int cap) {
+  const hf_ship_design *d = owner->design;
+  const float cr = cosf(owner->rot), sr = sinf(owner->rot);
+  if (w && w->hardpoint >= 0 && d && w->hardpoint < d->n_hardpoints) {
+    const hf_hardpoint *hp = &d->hardpoints[w->hardpoint];
+    if (hp->mod < 0 || hp->mod >= d->n_mods || !owner->alive[hp->mod]) return 0; // the mount is gone
+    const hf_module *m = &d->mods[hp->mod];
+    const int barrels = (hp->barrels >= 2 && hp->sep > 0.0f) ? 2 : 1;
+    if (barrels > cap) return cap;
+    // The barrel's line, in the hull's frame: the aim angle is a world bearing.
+    const float ba = w->aim - owner->rot;
+    const float ax = cosf(ba), ay = sinf(ba);
+    const float px = -ay, py = ax; // across the barrel
+    const float run = w->recoil * HF_BARREL_TRAVEL;
+    for (int i = 0; i < barrels; i++) {
+      const float side = (barrels == 1) ? 0.0f : (i == 0 ? -0.5f : 0.5f);
+      const float ox = ax * (-run) + px * (side * hp->sep);
+      const float oy = ay * (-run) + py * (side * hp->sep);
+      // Back into the hull's frame: everything downstream rotates these by the
+      // hull's own angle, and the mount's position is already in it.
+      xs[i] = m->wx + (ox * cr + oy * sr);
+      ys[i] = m->wy + (-ox * sr + oy * cr);
+    }
+    return barrels;
+  }
+  // A hull with no mounts of its own: every weapon module in rotation, which is
+  // what a drawing that says nothing about its guns has always meant.
+  int n = 0;
+  for (int i = 0; i < d->n_mods && n < cap; i++) {
+    if (d->mods[i].kind != HF_CELL_WEAPON) continue;
+    if (!owner->alive[i]) continue;
+    xs[n] = d->mods[i].wx;
+    ys[n] = d->mods[i].wy;
+    n++;
+  }
+  if (n == 0) {
+    xs[0] = 0.0f;
+    ys[0] = -d->length * 0.5f;
+    n = 1;
+  }
+  return n;
+}
+
 static int collect_muzzles(const hf_ship *owner, float *xs, float *ys, int cap) {
   const hf_ship_design *d = owner->design;
   int n = 0;
@@ -427,6 +602,8 @@ static int collect_muzzles(const hf_ship *owner, float *xs, float *ys, int cap) 
   return n;
 }
 
+// Finds the ship's hardpoints in local space, so rounds leave the barrels the
+// artwork actually draws. Falls back to the nose when a hull has lost them all.
 // Where to aim so the round and the target arrive together.
 //
 // Three fixed-point iterations are plenty: the flight time is short, and each
@@ -552,6 +729,41 @@ static void place_shot(hf_shot_place *out, const hf_weapon_def *d, const hf_weap
   }
 }
 
+// Where a gun has to be pointed for its round to arrive with (tx, ty).
+//
+// The lead is the gun's own, because it is the gun's own muzzle velocity that
+// decides how long the round is in the air: a machine gun and a howitzer firing
+// at the same crossing fighter want two different bearings, and the difference
+// is metres. A homing round needs none of this — it will find the target — and
+// neither does a shell that bursts, whose blast is the point: leading those
+// would only add error to weapons that already forgive it.
+//
+// Measured from the mount rather than from the middle of the ship. On a hull a
+// hundred metres long a barrel fifty metres forward of the centre is a whole
+// degree of parallax at close range, which is the difference between a hit and a
+// miss exactly where a fight is decided.
+float hf_weapon_bearing(const hf_weapon *w, const hf_ship *owner, float tx, float ty, float tvx, float tvy) {
+  if (!w || !owner || !owner->design) return 0.0f;
+  const hf_weapon_def *def = &HF_WEAPONS[w->id];
+  float ax = tx, ay = ty;
+  // A weapon with no muzzle velocity is a beam: it arrives in the same frame it
+  // is fired, so there is nothing to lead and asking for the lead would divide by
+  // zero and hand the mount a bearing of NaN — which is a gun that never fires
+  // and never says why.
+  if (def->homing <= 0.0f && def->blast <= 0.0f && def->speed > 1.0f) {
+    lead_target(owner->x, owner->y, tx, ty, tvx, tvy, def->speed, &ax, &ay);
+  }
+  const hf_ship_design *d = owner->design;
+  float ox = 0.0f, oy = 0.0f;
+  if (w->hardpoint >= 0 && w->hardpoint < d->n_hardpoints) {
+    const hf_module *m = &d->mods[d->hardpoints[w->hardpoint].mod];
+    const float cr = cosf(owner->rot), sr = sinf(owner->rot);
+    ox = m->wx * cr - m->wy * sr;
+    oy = m->wx * sr + m->wy * cr;
+  }
+  return atan2f(ay - (owner->y + oy), ax - (owner->x + ox));
+}
+
 hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship *owner, float tx, float ty, float tvx,
                                 float tvy, bool has_target, hf_rng *rng, bool *did_fire) {
   const hf_weapon_def *def = &HF_WEAPONS[w->id];
@@ -559,31 +771,20 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
   if (w->cd > 0.0f) return HF_FIRE_NORMAL;
 
   if (!has_target) {
-    // Nothing in range: hold fire rather than spraying at nothing. The barrel
-    // keeps pointing where the hull points.
-    w->aim = owner->rot - 1.5707963f;
+    // Nothing to shoot at: hold fire and let the barrels rest where the hull
+    // points. Nothing here sets the aim directly any more — the turret is swung
+    // by hf_weapon_track, in the battle layer, so that a mount which is still
+    // coming round cannot be teleported onto its target by a missing one.
     return HF_FIRE_NORMAL;
   }
 
-  // Out of range is the same as no target, but the gun still tracks it.
+  // Out of range is the same as no target, and the gun keeps tracking it.
   const float dx0 = tx - owner->x, dy0 = ty - owner->y;
-  if (dx0 * dx0 + dy0 * dy0 > def->range * def->range) {
-    w->aim = atan2f(dy0, dx0);
-    return HF_FIRE_NORMAL;
-  }
+  if (dx0 * dx0 + dy0 * dy0 > def->range * def->range) return HF_FIRE_NORMAL;
+  // And a gun whose barrels have not arrived does not fire. The round follows
+  // the barrel: this is the whole of what a traverse rate means.
+  if (!hf_weapon_on_target(w)) return HF_FIRE_NORMAL;
 
-  // Where the round should actually be sent. A homing round does not need this
-  // — it will find the target anyway — and neither does a mortar, whose blast
-  // is the point; leading them would only add error to weapons that already
-  // forgive it.
-  float aim_x = tx, aim_y = ty;
-  if (def->homing <= 0.0f && def->blast <= 0.0f) {
-    lead_target(owner->x, owner->y, tx, ty, tvx, tvy, def->speed, &aim_x, &aim_y);
-  }
-
-  // The barrel still points at the target itself: it looks wrong for a turret
-  // to aim at empty space, even when that is where the round is going.
-  w->aim = atan2f(ty - owner->y, tx - owner->x);
   w->cd = hf_weapon_cooldown(w);
   if (did_fire) *did_fire = true;
   w->recoil = 1.0f;
@@ -594,7 +795,11 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
   if (def->mode != HF_FIRE_NORMAL) return (hf_fire_mode)def->mode;
 
   float mx[HF_MOD_MAX], my[HF_MOD_MAX];
-  const int n_muzzles = collect_muzzles(owner, mx, my, HF_MOD_MAX);
+  const int n_muzzles = muzzle_offsets(owner, w, mx, my, HF_MOD_MAX);
+  // A mount that has been shot off takes its gun with it. That has always been
+  // the promise of a hardpoint; what is new is that the *only* muzzle a gun in a
+  // declared mount has is that mount, so the promise can be kept.
+  if (n_muzzles <= 0) return HF_FIRE_NORMAL;
   const int pellets = hf_weapon_pellets(w);
   const float damage = hf_weapon_damage(w);
   // The pattern's own cone. The mount's error is added to the finished volley
@@ -603,10 +808,17 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
   // error, it is the shape.
   const float spread = def->spread_rad;
   const float wobble = hf_rng_spread(rng, hf_weapon_mount_jitter(def->mount));
-  // A queue leaves one barrel — it is one shot — while a volley deals its
-  // rounds across the hardpoints so a two-gun hull fires from both.
+  // A queue is one line of rounds rather than a spread of them: see where it is
+  // used below.
   const bool queue = (def->pattern == HF_SPREAD_RIPPLE || def->pattern == HF_SPREAD_LANCE);
-  const int barrel = queue ? (int)(w->volleys % (uint32_t)n_muzzles) : 0;
+  // Which barrel fires this volley, and which fires each round of it.
+  //
+  // A twin mount alternates: the first volley leaves the left barrel, the next
+  // the right, and the round that follows inside one volley steps along too. It
+  // is the difference between a pair of barrels and one barrel that fires twice
+  // as often, and it is visible from outside because the two muzzles are two
+  // places on the hull.
+  const int barrel = (int)(w->volleys % (uint32_t)n_muzzles);
   // Where a ring or a star starts, drawn once for the volley. Load-bearing for
   // the shape: see place_shot().
   const float phase = hf_rng_range(rng, 0.0f, 6.2831853f);
@@ -614,15 +826,22 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
   const float cr = cosf(owner->rot), sr = sinf(owner->rot);
 
   for (int p = 0; p < pellets; p++) {
-    // Rounds alternate between hardpoints, so a two-gun hull visibly fires
-    // from both rather than from one point twice.
-    const int m = queue ? barrel : p % n_muzzles;
+    // Rounds alternate between barrels, so a twin mount visibly fires from both
+    // rather than from one point twice. A queue is the exception, and has to be:
+    // its whole idea is one line of rounds holding its spacing, and a line that
+    // started alternating between two muzzles half a hull apart would be two
+    // lines. The queue still alternates *volleys*, which is what a twin mount
+    // does anyway.
+    const int m = queue ? barrel : (barrel + p) % n_muzzles;
     const float ox = mx[m] * cr - my[m] * sr;
     const float oy = mx[m] * sr + my[m] * cr;
 
-    // Aim from the muzzle, not the centre: on a long hull the difference is
-    // the difference between hitting and missing at close range.
-    float ang = atan2f(aim_y - (owner->y + oy), aim_x - (owner->x + ox));
+    // The round follows the barrel. The barrel has been swung onto the firing
+    // solution by hf_weapon_track, and what leaves it is a shell along that line
+    // — not a ray from the middle of the ship to wherever the crosshair is.
+    // From the muzzle rather than from the centre, because on a hull a hundred
+    // metres long that difference is the difference between hitting and missing.
+    float ang = w->aim;
     hf_shot_place place;
     place_shot(&place, def, w, p, pellets, spread, phase, rng);
     ang += place.angle + wobble;

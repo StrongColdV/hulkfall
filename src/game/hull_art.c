@@ -340,9 +340,25 @@ static void read_mounts(const char *text, hf_hull_art *a) {
           a->engines[a->n_engines].r = r;
           a->n_engines++;
         } else if (!strcmp(type, "gun") && a->n_guns < 16) {
+          // The whole mount, not just where it stands. A hull that declares none
+          // of this gets a bare mount with fields of fire from the weapon's table
+          // row, which is what every drawing made before this did.
+          float bearing = 0.0f, arc = 0.0f, traverse = 0.0f, sep = 0.0f, side = 0.0f, barrels = 0.0f;
+          json_number(obj, "bearing", &bearing);
+          json_number(obj, "arc", &arc);
+          json_number(obj, "traverse", &traverse);
+          json_number(obj, "sep", &sep);
+          json_number(obj, "side", &side);
+          json_number(obj, "barrels", &barrels);
           a->guns[a->n_guns].x = x;
           a->guns[a->n_guns].y = y;
           a->guns[a->n_guns].r = r;
+          a->guns[a->n_guns].bearing = bearing;
+          a->guns[a->n_guns].arc = arc;
+          a->guns[a->n_guns].traverse = traverse;
+          a->guns[a->n_guns].sep = sep;
+          a->guns[a->n_guns].side = (side > 0.5f) ? 1 : ((side < -0.5f) ? -1 : 0);
+          a->guns[a->n_guns].barrels = (barrels >= 2.0f) ? 2 : 1;
           a->n_guns++;
         } else if (!strcmp(type, "rcs") && a->n_rcs < 8) {
           a->rcs[a->n_rcs].x = x;
@@ -1021,6 +1037,39 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   if (out->n_engines == 0) out->engine_row = out->gh - 1;
 
   assign_anatomy(out, a);
+
+  // The hull's own mounts, when the drawing declares them.
+  //
+  // `world_per_px` is the bridge between the drawing and the world: a barrel
+  // separation measured in the picture has to become a separation in metres, or
+  // the two muzzles of a twin turret would be as far apart as the file happens
+  // to be detailed. It is settled here rather than read from the design below,
+  // because the mounts are needed before the anatomy pass has anything to say.
+  {
+    const float world_per_px = out->cell / (a->grid.cell > 0.0f ? a->grid.cell : 1.0f);
+    out->n_hardpoints = 0;
+    for (int i = 0; i < a->n_guns && out->n_hardpoints < HF_HARDPOINT_MAX; i++) {
+      if (a->guns[i].arc <= 0.0f) continue; // a mount with no declared field of fire
+      const int m = module_at_slot(out, a, a->guns[i].x, a->guns[i].y);
+      if (m < 0) continue;
+      hf_hardpoint *hp = &out->hardpoints[out->n_hardpoints++];
+      hp->side = (int8_t)a->guns[i].side;
+      hp->bearing = a->guns[i].bearing;
+      hp->arc = a->guns[i].arc;
+      hp->traverse = a->guns[i].traverse;
+      hp->barrels = (uint8_t)(a->guns[i].barrels >= 2 ? 2 : 1);
+      hp->sep = a->guns[i].sep * world_per_px;
+      hp->mod = (int8_t)m;
+    }
+    if (getenv("HF_DBG_ANATOMY")) {
+      fprintf(stderr, "  mounts %s: %d declared\n", a->name, out->n_hardpoints);
+      for (int i = 0; i < out->n_hardpoints; i++) {
+        fprintf(stderr, "    mount %d: side %d, bearing %.2f, arc %.2f, traverse %.2f, %d barrel(s), module %d\n", i,
+                out->hardpoints[i].side, (double)out->hardpoints[i].bearing, (double)out->hardpoints[i].arc,
+                (double)out->hardpoints[i].traverse, out->hardpoints[i].barrels, out->hardpoints[i].mod);
+      }
+    }
+  }
 
   // The author's own map, when the hull carries one, replaces as much of that as
   // it covers.

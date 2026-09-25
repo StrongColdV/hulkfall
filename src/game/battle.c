@@ -59,40 +59,41 @@
 // distance, because the role is now decided by size: a kiter or a brawler from
 // a faction that never used to do either would otherwise hold station at zero
 // and fly straight through the player.
-// What each faction's hulls carry.
+// What everything that is not the player shoots with.
 //
-// The character is the point, not the statistics. A pirate's gun is scavenged
-// and short-ranged, a Hegemony line fires on a calculation, TRI cuts with
-// things that do not miss, Ludd throws whatever is in the barrel, and the
-// Remnant's weapons were grown rather than built. The player already learns
-// this from how the factions fly; this is the same lesson told by what comes
-// out of them.
+// One weapon, the blaster, for every faction and every class. That is a
+// deliberate starting point rather than an unfinished table: the weapon layer is
+// being rebuilt around two guns — the player's autocannon and machine gun, and
+// the blaster everything else carries — and a faction table full of nine
+// different rounds would be nine balances to keep honest while the shape of a
+// fight is still moving. The factions still differ in how they *fly* and how much
+// of the flight time they account for (see `lead` below); they will differ in
+// what they shoot once the blaster has been measured on its own.
 //
 // Damage is deliberately *not* taken from the table. `e->shot_damage` is what
-// every balance number in this project was measured against, and moving it
-// would invalidate the table in docs/balance.md for a visual change. What comes
-// from the weapon is how it flies and what it looks like: speed, calibre, round
+// every balance number in this project was measured against. What comes from the
+// weapon is how the round flies and what it looks like: speed, calibre, round
 // type, colour, how many pellets, how wide the cone, whether it bursts.
 static const uint8_t WEAPONS_SMALL[HF_FACTION_COUNT][3] = {
-    {HF_WPN_AUTOCANNON, HF_WPN_FLAK, HF_WPN_MORTAR},        // pirate
-    {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_PD_LASER},   // hegemony
-    {HF_WPN_PD_LASER, HF_WPN_ION, HF_WPN_BEAM},             // tri
-    {HF_WPN_FLAK, HF_WPN_MORTAR, HF_WPN_MINES},             // ludd
-    {HF_WPN_MISSILES, HF_WPN_ARC, HF_WPN_PD_LASER},         // remnant
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // pirate
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // hegemony
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // tri
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // ludd
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // remnant
     // The living faction, which had no row at all: the table is indexed by
     // faction and the swarm is the last of the six, so every grown hull in the
     // game carried row zero — an autocannon — and the faction that is supposed
     // to be the strangest thing in it fired the most ordinary gun there is.
-    {HF_WPN_ARC, HF_WPN_ION, HF_WPN_FLAK},                  // swarm
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // swarm
 };
 
 static const uint8_t WEAPONS_BIG[HF_FACTION_COUNT][3] = {
-    {HF_WPN_MORTAR, HF_WPN_FLAK, HF_WPN_AUTOCANNON},        // pirate
-    {HF_WPN_RAILGUN, HF_WPN_MISSILES, HF_WPN_AUTOCANNON},   // hegemony
-    {HF_WPN_BEAM, HF_WPN_ION, HF_WPN_PLASMA},               // tri
-    {HF_WPN_MORTAR, HF_WPN_MINES, HF_WPN_FLAK},             // ludd
-    {HF_WPN_PLASMA, HF_WPN_MISSILES, HF_WPN_ARC},           // remnant
-    {HF_WPN_PLASMA, HF_WPN_BEAM, HF_WPN_ARC},               // swarm
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // pirate
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // hegemony
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // tri
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // ludd
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // remnant
+    {HF_WPN_BLASTER, HF_WPN_BLASTER, HF_WPN_BLASTER},       // swarm
 };
 
 static void configure_enemy(hf_enemy *e, int design_idx, hf_faction faction, hf_size_class size, hf_rng *rng) {
@@ -265,6 +266,43 @@ void hf_battle_configure_enemy_for_test(hf_enemy *e, hf_faction faction, hf_size
   configure_enemy(e, 0, faction, size, rng);
 }
 
+// The mount a fitted gun is bolted to, or NULL for a hull that declares none.
+static const hf_hardpoint *gun_mount(const hf_battle *b, int slot) {
+  const hf_weapon *w = &b->weapons[slot];
+  const hf_ship_design *d = b->player.design;
+  if (!d || w->hardpoint < 0 || w->hardpoint >= d->n_hardpoints) return NULL;
+  return &d->hardpoints[w->hardpoint];
+}
+
+// Give every gun the mount it is bolted to. The fit is a list of mounts in the
+// hull's own order — the first gun goes in the first mount — so a card that
+// replaces a weapon leaves the *mount* where it was, and the ship's armament is
+// the same three places with different things in them.
+void hf_battle_rebind_mounts(hf_battle *b) {
+  const int n_hp = b->player.design ? b->player.design->n_hardpoints : 0;
+  for (int i = 0; i < HF_WEAPON_SLOTS; i++) b->weapons[i].hardpoint = (i < n_hp) ? (int8_t)i : -1;
+  b->mount_cap = n_hp > 0 ? n_hp : HF_WEAPON_SLOTS;
+  if (b->n_weapons > b->mount_cap) b->n_weapons = b->mount_cap;
+}
+
+// Whether a gun in a beam nest is masked by one of the ship's own centre-line
+// mounts swung out over that side. See hf_nest_masked for the rule; this is the
+// half of it that needs to know what the rest of the fit is doing.
+static bool nest_is_masked(const hf_battle *b, const hf_hardpoint *nest) {
+  if (!nest || nest->side == 0) return false;
+  const float nose = b->player.rot - 1.5707963f;
+  for (int i = 0; i < b->n_weapons; i++) {
+    const hf_hardpoint *other = gun_mount(b, i);
+    if (!other || other->side != 0) continue;
+    float laid = b->weapons[i].aim - nose;
+    while (laid > 3.14159265f) laid -= 6.28318531f;
+    while (laid < -3.14159265f) laid += 6.28318531f;
+    if (hf_nest_masked(nest->side, laid)) return true;
+  }
+  return false;
+}
+
+
 bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *bot, const hf_meta *meta) {
   memset(b, 0, sizeof *b);
   b->seed = seed;
@@ -365,6 +403,10 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   b->growth_step = (int)b->player_design.size >= HF_SIZE_CAPITAL ? 4 : (int)b->player_design.size;
 
   hf_ship_attach(&b->player, &b->player_design, 0.0f, 0.0f, 0.0f);
+  // How many mounts the hull has, before anything is fitted to it: the opening
+  // fit is clamped to that number, and a hull with three mounts does not get a
+  // fourth gun because the table it came from had room for six.
+  hf_battle_rebind_mounts(b);
   b->player.shield_max = HF_PLAYER_SHIELD;
   b->player.shield = HF_PLAYER_SHIELD;
   // The budget, then the plates that carry it. Armour is per module now, so
@@ -400,7 +442,7 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     // it; the measurement that says so is in docs/plan.md.
     const hf_player_ship *ps = hf_player_ship_at(b->ship_index);
     b->n_weapons = 0;
-    for (int i = 0; i < ps->n_start && b->n_weapons < HF_WEAPON_SLOTS; i++) {
+    for (int i = 0; i < ps->n_start && b->n_weapons < b->mount_cap; i++) {
       if (ps->start[i] >= HF_WPN_COUNT) continue;
       hf_weapon_init(&b->weapons[b->n_weapons], ps->start[i]);
       b->n_weapons++;
@@ -409,6 +451,11 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
       hf_weapon_init(&b->weapons[b->n_weapons], HF_WPN_AUTOCANNON);
       b->n_weapons = 1;
     }
+    // The fit is built, so now each gun can be told which of the hull's mounts
+    // it went into — and how many mounts there are at all, which is what clamps
+    // the fit. It has to happen after the opens above, because hf_weapon_init
+    // puts a gun nowhere.
+    hf_battle_rebind_mounts(b);
     // A bench hook, not a feature, and nothing in the game sets it: the fuse
     // guard in hf_bridge_check needs an enemy capital to come apart inside a
     // run, and whether a bot's *random* build gets there is a lottery —
@@ -713,12 +760,25 @@ static void bot_input(hf_battle *b) {
   // A bot has no mouse, so it does what a person does with one: it points the
   // nose at where the target is going to be. Leading is the same problem for
   // both, solved in the same place.
+  //
+  // The target it aims at is the one the *weapons* layer has settled on rather
+  // than whatever is nearest this frame. That mattered the moment mounts started
+  // having a traverse rate: a turret on a ring cannot follow a target that
+  // changes six times a second, so a bot whose aim flickered between the swarm's
+  // members never brought its barrels to bear on any of them — measured, 37
+  // shots in ninety seconds with a whole capital's armament.
   {
-    const float dx = t->x - b->player.x, dy = t->y - b->player.y;
+    const hf_ship *aim_target = t;
+    const int sticky = b->focus_enemy;
+    if (sticky >= 0 && sticky < HF_ENEMY_MAX && b->enemies.items[sticky].alive &&
+        !b->enemies.items[sticky].ship.destroyed) {
+      aim_target = &b->enemies.items[sticky].ship;
+    }
+    const float dx = aim_target->x - b->player.x, dy = aim_target->y - b->player.y;
     const float dist = sqrtf(dx * dx + dy * dy) + 1e-3f;
     const float tof = dist / 760.0f; // a middling round speed
-    b->aim_x = t->x + t->vx * tof;
-    b->aim_y = t->y + t->vy * tof;
+    b->aim_x = aim_target->x + aim_target->vx * tof;
+    b->aim_y = aim_target->y + aim_target->vy * tof;
     b->aim_valid = true;
   }
 
@@ -1019,6 +1079,7 @@ static uint8_t pen_for_projectile(uint8_t kind) {
     case HF_PROJ_SLUG: return HF_PEN_KINETIC;
     case HF_PROJ_SHELL:
     case HF_PROJ_MISSILE: return HF_PEN_HEAVY;
+    case HF_PROJ_BOLT: return HF_PEN_ENERGY;
     default: return HF_PEN_LIGHT;
   }
 }
@@ -1031,6 +1092,9 @@ static uint8_t pen_for_weapon(uint8_t id) {
     case HF_WPN_EV_CUTTER:
     case HF_WPN_ARC:
     case HF_WPN_EV_CROWN: return HF_PEN_KINETIC;
+    // A bolt of light, and the only thing in the table that carries this: it is
+    // neither turned nor ricocheted, and it sets alight what it touches.
+    case HF_WPN_BLASTER: return HF_PEN_ENERGY;
     default: return HF_PEN_LIGHT;
   }
 }
@@ -1132,6 +1196,11 @@ static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) 
   if (is_player) b->flash = 0.9f;
 }
 
+// Experience, and what a level is worth. Defined here rather than beside the
+// loot it used to come from because the damage path — the one that pays it now —
+// is above.
+static void gain_xp(hf_battle *b, float amount);
+
 // Applies damage at a world point and handles every consequence: sparks, the
 // chunks it cut loose, and the explosion if it was the last thing holding the
 // ship together.
@@ -1154,6 +1223,17 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
 
   hf_hit_result hit = hf_ship_damage(ship, ren, wx, wy, amount, dirx, diry, &b->rng, pen);
   if (!hit.any_damage) return false;
+
+  // Experience comes from fighting.
+  //
+  // It used to come from the salvage a wreck shed, which meant the run was paid
+  // for *killing* and for nothing else: a ship whose guns were too light to
+  // finish anything could chew a hull down to its last plate, learn nothing, and
+  // never see a card. Now every point of damage the player does is a point of
+  // experience — the crew learns by fighting, and a gun that bites but does not
+  // kill still teaches them something. The salvage itself is still dropped and
+  // still collected; it is scrap for the carrier now rather than a level.
+  if (!is_player) gain_xp(b, hit.damage_done * HF_XP_PER_DAMAGE);
 
   b->mods_destroyed += (uint64_t)hit.mods_destroyed;
 
@@ -1646,16 +1726,18 @@ static void apply_chest_item(hf_battle *b, const hf_card *c) {
 // grows.
 static void place_pending_weapon(hf_battle *b, int slot) {
   if (slot < 0) slot = 0;
-  if (slot > HF_WEAPON_SLOTS - 1) slot = HF_WEAPON_SLOTS - 1;
+  const int cap = b->mount_cap > 0 ? b->mount_cap : HF_WEAPON_SLOTS;
+  if (slot > cap - 1) slot = cap - 1;
   // A mount past the end of the fit is not a hole to leave: the fit is a list,
   // and the weapon goes in the next free mount instead. That is what a player
   // clicking the fourth row of a three-gun fit means.
-  if (slot >= b->n_weapons) slot = b->n_weapons < HF_WEAPON_SLOTS ? b->n_weapons : HF_WEAPON_SLOTS - 1;
+  if (slot >= b->n_weapons) slot = b->n_weapons < cap ? b->n_weapons : cap - 1;
 
   if (slot < b->n_weapons) b->mounts_replaced++;
   hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->pending_weapon);
   if (slot >= b->n_weapons) b->n_weapons = slot + 1;
   if (b->weapons[slot].id == HF_WPN_DRONES) ensure_drones(b, &b->weapons[slot]);
+  hf_battle_rebind_mounts(b);
   b->pending_weapon = HF_WPN_COUNT;
 }
 
@@ -1676,12 +1758,28 @@ static int bot_mount_choice(const hf_battle *b) {
     }
     return best;
   }
-  for (int i = 0; i < HF_WEAPON_SLOTS; i++) {
+  const int cap = b->mount_cap > 0 ? b->mount_cap : HF_WEAPON_SLOTS;
+  for (int i = 0; i < cap; i++) {
     if (i >= b->n_weapons) return i;
   }
+  // The weakest gun goes. A mount with a lower-level weapon is the first
+  // answer; among equals it is the one that does the least, measured as the
+  // damage it puts out per second rather than as a feeling about calibre. On a
+  // hull with three mounts that is the difference between a bot trading its
+  // machine guns for something heavier — which is what a player would do — and a
+  // bot trading away its main gun because it happened to be first in the list,
+  // which is what it did, and which measured as a run that got *worse* the more
+  // levels it earned.
   int worst = 0;
   for (int i = 1; i < b->n_weapons; i++) {
-    if (b->weapons[i].level < b->weapons[worst].level) worst = i;
+    const hf_weapon *a = &b->weapons[i], *cand = &b->weapons[worst];
+    if (a->level != cand->level) {
+      if (a->level < cand->level) worst = i;
+      continue;
+    }
+    const float da = hf_weapon_damage(a) * hf_weapon_pellets(a) / fmaxf(hf_weapon_cooldown(a), 0.01f);
+    const float dc = hf_weapon_damage(cand) * hf_weapon_pellets(cand) / fmaxf(hf_weapon_cooldown(cand), 0.01f);
+    if (da < dc) worst = i;
   }
   return worst;
 }
@@ -1956,7 +2054,8 @@ static void gain_xp(hf_battle *b, float amount) {
 // for many frames and the record must be written once.
 uint64_t hf_battle_bank_run(hf_battle *b, hf_meta *meta) {
   if (!meta || b->outcome == HF_RUN_ACTIVE || b->outcome_banked) return 0;
-  const uint64_t earned = hf_meta_award(b->kills, b->level, b->survived_time, b->outcome == HF_RUN_WON);
+  const uint64_t earned =
+      hf_meta_award(b->kills, b->level, b->survived_time, b->outcome == HF_RUN_WON) + b->salvage;
   hf_meta_record_run(meta, b->kills, b->level, b->survived_time, b->outcome == HF_RUN_WON);
   if (b->persist_meta) hf_meta_save(meta);
   b->outcome_banked = true;
@@ -2079,7 +2178,38 @@ static int choose_target(hf_battle *b, float dt) {
 // A turret is forgiving, not magic: it still has to be pointed roughly at the
 // fight, which is what stops a hull from firing backwards while running away
 // and makes the arc a stat worth reading on the card.
-static int nearest_enemy_in_arc(const hf_battle *b, float x, float y, float range, float arc, uint8_t mount) {
+// What a gun can see, in one place.
+//
+// A hull that declares its mounts says where each one's field of fire is centred
+// and how wide it is; a hull that declares nothing keeps the weapon table's own
+// answer, which is "within `arc` of the nose, or of a beam for a barbette". Both
+// are the same question asked of the same selector, which is why this is a
+// structure rather than a second function.
+typedef struct {
+  bool declared;
+  float bearing;
+  float arc;
+  uint8_t mount;
+} hf_fire_field;
+
+static bool field_covers(const hf_fire_field *f, float off) {
+  return f->declared ? hf_field_in_arc(off, f->bearing, f->arc) : hf_mount_in_arc(f->mount, off, f->arc);
+}
+
+// The field of fire of the gun in `slot`, as the hull sees it.
+static hf_fire_field gun_field(const hf_battle *b, int slot) {
+  hf_fire_field f;
+  const hf_weapon *w = &b->weapons[slot];
+  const hf_weapon_def *def = &HF_WEAPONS[w->id];
+  const hf_hardpoint *hp = gun_mount(b, slot);
+  f.declared = (hp != NULL);
+  f.bearing = hp ? hp->bearing : 0.0f;
+  f.arc = hp ? hp->arc : def->arc;
+  f.mount = def->mount;
+  return f;
+}
+
+static int nearest_enemy_in_arc(const hf_battle *b, float x, float y, float range, const hf_fire_field *field) {
   hf_battle *m = (hf_battle *)b;
   const int n = hf_spatial_query(&b->hash, x, y, range, m->query_buf, m->query_cap);
 
@@ -2105,7 +2235,7 @@ static int nearest_enemy_in_arc(const hf_battle *b, float x, float y, float rang
     float off = atan2f(dy, dx) - nose;
     while (off > 3.14159265f) off -= 6.28318531f;
     while (off < -3.14159265f) off += 6.28318531f;
-    if (!hf_mount_in_arc(mount, off, arc)) continue;
+    if (!field_covers(field, off)) continue;
 
     best_d2 = d2;
     best = m->query_buf[i];
@@ -2120,7 +2250,8 @@ static int nearest_enemy_in_arc(const hf_battle *b, float x, float y, float rang
 // would be aiming itself, and aiming itself is the one thing a fixed mount never
 // does. Aircraft are not hulls — they are not in the spatial index and there are
 // never many of them — so this is a short walk over a small pool.
-static int nearest_craft_in_arc(const hf_battle *b, float x, float y, float range, float arc, float *ox, float *oy,
+static int nearest_craft_in_arc(const hf_battle *b, float x, float y, float range, const hf_fire_field *field,
+                               float *ox, float *oy,
                                 float *ovx, float *ovy) {
   const float nose = atan2f(-cosf(b->player.rot), sinf(b->player.rot));
   int best = -1;
@@ -2134,7 +2265,7 @@ static int nearest_craft_in_arc(const hf_battle *b, float x, float y, float rang
     float off = atan2f(dy, dx) - nose;
     while (off > 3.14159265f) off -= 6.28318531f;
     while (off < -3.14159265f) off += 6.28318531f;
-    if (fabsf(off) > arc) continue;
+    if (!field_covers(field, off)) continue;
     best_d2 = d2;
     best = i;
     *ox = c->x;
@@ -2158,6 +2289,18 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
     hf_weapon_spin_tick(w, dt, w->cd > 0.0f);
 
     const hf_weapon_def *def = &HF_WEAPONS[w->id];
+    const hf_hardpoint *hp = gun_mount(b, i);
+    const hf_fire_field field = gun_field(b, i);
+    // The nose, as a bearing: everything about arcs and fields is measured off
+    // it, and the hull's own rotation is the only thing that moves it.
+    const float nose = b->player.rot - 1.5707963f;
+
+    // What the barrels are being asked for, and whether the gun may shoot once
+    // they get there. A gun that has no target still swings — to its rest
+    // bearing, which is the middle of its own field of fire.
+    float want = nose + (hp ? hp->bearing : 0.0f);
+    bool have_want = true;
+    bool may_fire = true;
 
     float tx = 0.0f, ty = 0.0f, tvx = 0.0f, tvy = 0.0f;
     bool has_target = false;
@@ -2183,7 +2326,7 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
       const int craft = (def->mount == HF_MOUNT_OMNI)
                             ? hf_strike_nearest_hostile(&b->strikes, true, b->player.x, b->player.y, reach, &ax, &ay,
                                                         &avx, &avy)
-                            : nearest_craft_in_arc(b, b->player.x, b->player.y, reach, def->arc, &ax, &ay, &avx, &avy);
+                            : nearest_craft_in_arc(b, b->player.x, b->player.y, reach, &field, &ax, &ay, &avx, &avy);
       if (craft >= 0) {
         if (def->mount == HF_MOUNT_FIXED) {
           // A fixed mount still aims where the hull points; the aircraft only
@@ -2248,7 +2391,7 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
         has_target = true;
       }
     } else {
-      const int in_arc = nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, def->arc, def->mount);
+      const int in_arc = nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, &field);
       if (in_arc >= 0) {
         const hf_ship *t = &b->enemies.items[in_arc].ship;
         has_target = true;
@@ -2266,12 +2409,86 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
           tvy = t->vy;
         }
       } else {
-        // Nothing in the arc: the barrel still tracks, so a turret visibly
-        // swings onto a target before it can shoot.
-        w->aim = b->player.rot - 1.5707963f;
-        continue;
+        w->hold_ticks++;
+        // Nothing in the arc. The barrels still swing — a turret is seen to come
+        // round onto a target before it can shoot, and the swing is the only
+        // thing that tells the player why a gun is silent.
+        want = nose + (hp ? hp->bearing : 0.0f);
+        have_want = true;
+        may_fire = false;
       }
     }
+
+    // What counts as on target for this gun against this target.
+    //
+    // A hundred-metre hull two hundred metres away subtends about half a radian,
+    // and a shell that bursts on its flank has done its job. Judging a mount by
+    // a fixed three degrees instead meant a turret chasing a fighter across its
+    // own beam never fired at all — the closer the fight, the less it shot,
+    // which is the exact opposite of what a close-range gun is for.
+    if (has_target) {
+      const float ddx = tx - b->player.x, ddy = ty - b->player.y;
+      const float dist = sqrtf(ddx * ddx + ddy * ddy);
+      const hf_ship *t = (near >= 0 && near < HF_ENEMY_MAX) ? &b->enemies.items[near].ship : NULL;
+      const float t_radius = (t && t->design) ? t->design->length * 0.5f : 24.0f;
+      w->aim_tol = atan2f(t_radius + def->blast * 0.5f, dist > 1.0f ? dist : 1.0f);
+      if (w->aim_tol < HF_AIM_ON_TARGET) w->aim_tol = HF_AIM_ON_TARGET;
+    } else {
+      w->aim_tol = HF_AIM_ON_TARGET;
+    }
+
+    // Where the barrels are being asked to point.
+    //
+    // The gun's own lead, taken from its own mount: a machine gun and a howitzer
+    // firing at the same crossing fighter want two different bearings, and on a
+    // hundred-metre hull the barrel's position matters as much as the lead does.
+    if (may_fire) want = hf_weapon_bearing(w, &b->player, tx, ty, tvx, tvy);
+
+    // Swing the barrels, and fire only if they arrived.
+    //
+    // This is the whole of what a traverse rate is: the mount is a mass on a
+    // ring, the barrels come round at their own speed, and a round leaves along
+    // the barrel rather than along the line from the middle of the ship to
+    // wherever the crosshair happens to be. A battleship's turret arriving late
+    // is what makes flanking one a tactic; a machine gun on a pintle arriving
+    // first is what makes a nest worth having.
+    if (have_want) {
+      float want_abs = want;
+      if (hp) {
+        // A declared mount covers a field, and the barrels stop at its edge
+        // rather than tracking something they can never shoot.
+        float off = want - nose;
+        while (off > 3.14159265f) off -= 6.28318531f;
+        while (off < -3.14159265f) off += 6.28318531f;
+        if (!hf_field_in_arc(off, hp->bearing, hp->arc)) {
+          want_abs = nose + hf_field_clamp(off, hp->bearing, hp->arc);
+          may_fire = false;
+          w->field_ticks++;
+        }
+      } else if (!hf_mount_in_arc(def->mount, want - nose, def->arc)) {
+        // A mount whose arc the target is outside: the hull's own mounts have
+        // always held fire here, and a declared one has just been handled above.
+        may_fire = false;
+      }
+      const float traverse = (hp && hp->traverse > 0.0f) ? hp->traverse : hf_weapon_traverse(def);
+      hf_weapon_track(w, want_abs, traverse, dt);
+    }
+
+    // The nest rule: a gun in a beam nest cannot fire while one of the ship's
+    // centre-line mounts is laid across that side. The turret wins the quarter it
+    // is pointed into — it is the bigger gun and the one the player is aiming.
+    if (may_fire && nest_is_masked(b, hp)) {
+      may_fire = false;
+      w->masked = 1;
+      w->masked_ticks++;
+    } else {
+      w->masked = 0;
+    }
+    if (!may_fire) {
+      if (!has_target) w->hold_ticks++;
+      continue;
+    }
+    if (!hf_weapon_on_target(w)) w->swing_ticks++;
 
     // The trigger. A player's gun does not fire itself: the cooldown is theirs to
     // spend and the round leaves the barrel while the button is held, so a click
@@ -2311,8 +2528,7 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
         break;
       case HF_FIRE_CHAIN:
         // The chain starts at the body the gun is actually pointed at.
-        resolve_chain(b, ren, w,
-                      nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, def->arc, def->mount), tx, ty);
+        resolve_chain(b, ren, w, nearest_enemy_in_arc(b, b->player.x, b->player.y, def->range, &field), tx, ty);
         break;
       case HF_FIRE_DRONE:
         ensure_drones(b, w);
@@ -3129,7 +3345,9 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
       // One blip per tick no matter how much was swept up: a magnet pulling in
       // twenty pieces should sound like a pickup, not like a machine gun.
       if (b->tick % 2 == 0) hf_snd_play(HF_SND_PICKUP);
-      gain_xp(b, gained);
+      // Scrap for the carrier, banked when the run ends. It is not experience:
+      // see the note in apply_hit.
+      b->salvage += (uint64_t)gained;
     }
   }
 

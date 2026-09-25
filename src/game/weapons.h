@@ -48,6 +48,24 @@ typedef enum {
   HF_WPN_TWIN_HEAVY,     // two heavy barrels in one volley
   HF_WPN_ROTARY,         // slow to spin, then a hail of artillery
   HF_WPN_MAIN_GUN,       // one shot, through the ship and out the other side
+
+  // ── the two guns the player's own hull is drawn with ──
+  //
+  // Filia's sheet is explicit about what she carries and what she does not: one
+  // turret with a pair of autocannon barrels, two machine guns in armoured nests
+  // in the stern, and no missiles, no lasers and no fourth mount. So the
+  // autocannon above is *her* gun and these two are the other half of it: the
+  // machine gun that goes in the nests, and the blaster, which is what everything
+  // else in the sky shoots with.
+  //
+  // They are rows like any other — the fire code never special-cases an id — and
+  // what separates them is behaviour rather than damage. The autocannon fires
+  // slowly, alternates its two barrels and throws a shell that bursts; the
+  // machine gun is quick, small and swings onto a target almost at once; the
+  // blaster is a bolt of light that a plate does not ricochet, because there is
+  // nothing solid in it to bounce.
+  HF_WPN_MG,
+  HF_WPN_BLASTER,
   HF_WPN_BASE_COUNT,
 
   // ── evolved forms ──
@@ -206,6 +224,23 @@ typedef struct {
   // hf_weapon_cooldown — one place, so the player's guns and the enemies' guns
   // cannot disagree about what a spinning barrel does.
   float spin_up;
+
+  // ── the mount, as opposed to the gun ──
+  //
+  // How fast the barrels swing onto what the gun is aimed at, in radians per
+  // second, and how many barrels there are. Both are as much a property of the
+  // mount as of the weapon, which is why a hull may override them (see
+  // hf_hardpoint): the same autocannon in a battleship's turret and in a
+  // destroyer's barbette are two different things to aim, and a turret that
+  // snaps onto a crossing fighter as if it weighed nothing is not a turret.
+  //
+  // `barrels` is 2 for a twin mount, and a twin mount *alternates*: the rounds
+  // leave one barrel and then the other, which is what makes a pair of barrels
+  // read as a pair rather than as one barrel firing twice as often. Zero means
+  // one barrel and the default swing for the mount type.
+  float traverse;
+  uint8_t barrels;
+  float barrel_sep; // world units between the two barrels' centrelines
 } hf_weapon_def;
 
 #define HF_EVOLVE_NONE 0xFF
@@ -307,7 +342,63 @@ typedef struct {
   float spin;
   // Elemental mods, one level each, 0 for a gun that has none.
   uint8_t mods[HF_WMOD_COUNT];
+  // Which of the hull's mounts this gun is bolted to, or -1 for a hull that
+  // declares none: the muzzle, the field of fire and the masking rule all come
+  // from there.
+  int8_t hardpoint;
+  // Which of the mount's barrels fires next. A twin mount alternates, so the two
+  // barrels are two places on the hull and two flashes, not one place twice.
+  uint8_t barrel;
+  // How far the barrels still are from where they have been told to point, in
+  // radians. A gun that is not on target does not fire: the round follows the
+  // barrel, and a barrel that is still coming round is not pointing at anything.
+  float aim_err;
+  // How far off the firing solution the barrels may be and still shoot, for the
+  // target in front of them right now. A hull is a large object: a shell that
+  // lands beside it still hurts, so the tolerance is the angle the target
+  // subtends plus what the burst covers — and a gun whose turret is chasing
+  // something crossing at knife range is therefore still firing while it
+  // follows, instead of waiting for a precision it can never reach.
+  float aim_tol;
+  // Set while this gun is held silent by one of the ship's own mounts laid
+  // across its nest. It is a *reason* rather than a cooldown, and the player is
+  // owed it: a gun that stops firing with nothing on the screen to say why reads
+  // as a bug.
+  uint8_t masked;
+  // How long this gun has been held silent by that rule, in ticks, and how long
+  // it has spent waiting for its barrels to come round. Both are diagnostics a
+  // player is owed when a gun is quiet: "masked" and "still swinging" are two
+  // different answers to "why is that thing not shooting".
+  uint32_t masked_ticks;
+  uint32_t swing_ticks;
+  uint32_t field_ticks;   // the target was outside this mount's field of fire
+  uint32_t hold_ticks;    // nothing to shoot at, or nothing in range
 } hf_weapon;
+
+// How close counts as "the barrels are on it", in radians. Three degrees: a
+// turret that is a hair off still puts a shell into a hull the size of a
+// building, and demanding more would make a slow mount fire nothing at all.
+#define HF_AIM_ON_TARGET 0.052f
+
+// How far a barrel runs out when it fires, in world units. It is what makes a
+// naval gun look like one: the round leaves, the barrel comes back, and the next
+// round comes from the other barrel — the "travel" of a twin mount.
+#define HF_BARREL_TRAVEL 9.0f
+
+// How fast this gun's barrels come round: the row's own figure, or the default
+// for its mount type.
+float hf_weapon_traverse(const hf_weapon_def *def);
+
+// Swings the barrels toward `want` at `traverse` radians a second, and records
+// how far off they still are. Nothing about a mount is instant any more.
+void hf_weapon_track(hf_weapon *w, float want, float traverse, float dt);
+
+// Whether the barrels have arrived.
+bool hf_weapon_on_target(const hf_weapon *w);
+
+// Where a gun has to be pointed for its round to arrive with a target at
+// (tx, ty) moving at (tvx, tvy): the gun's own lead, measured from its mount.
+float hf_weapon_bearing(const hf_weapon *w, const hf_ship *owner, float tx, float ty, float tvx, float tvy);
 
 // Fits one level of a mod, saturating at HF_WMOD_MAX_LEVEL. Returns true when
 // something changed, so a card can tell whether it did anything.
@@ -317,6 +408,24 @@ bool hf_weapon_add_mod(hf_weapon *w, uint8_t mod);
 // reads this to say which of the guns already carry the mod being fitted —
 // which is the whole question when the player is choosing between two of them.
 uint16_t hf_weapon_all_mods(const hf_weapon *w);
+
+// How far off its own beam a centre-line mount has to be laid before it masks
+// the beam nest on that side, in radians. Thirty-four degrees either side of the
+// beam: a turret swung out over a flank is across the nest's line, and one that
+// is merely a little off the centreline is not.
+#define HF_NEST_MASK 0.60f
+
+// Whether a bearing `off` radians off the nose is inside a field of fire centred
+// on `bearing` with half-width `arc` — what a hull that declares its own mounts
+// uses, in place of the mount *type*.
+bool hf_field_in_arc(float off, float bearing, float arc);
+
+// The bearing inside that field closest to `off`, so barrels can be seen to
+// swing to the edge of what they cover and stop.
+float hf_field_clamp(float off, float bearing, float arc);
+
+// Whether a gun in a beam nest is masked by a centre-line mount laid across it.
+bool hf_nest_masked(int nest_side, float centre_bearing);
 
 // Whether a target `off` radians off the hull's nose is inside the arc of a
 // mount. A forward mount takes |off| <= arc; a broadside mount takes what is

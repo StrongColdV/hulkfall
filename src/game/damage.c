@@ -1707,6 +1707,7 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
     const float absorbed = fminf(s->shield, amount);
     s->shield -= absorbed;
     amount -= absorbed;
+    r.damage_done += absorbed;
 
     // Every hit on the shield pushes regeneration back, and emptying it
     // outright drops the shield for much longer.
@@ -1760,6 +1761,7 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
     const float mitigated = fminf(s->armor_mod[idx], amount * HF_ARMOR_MITIGATION);
     s->armor_mod[idx] -= mitigated;
     amount -= mitigated;
+    r.damage_done += mitigated;
     hf_ship_refresh_armor(s);
     if (amount <= 0.0f) return r;
   }
@@ -1936,6 +1938,7 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
   } else {
     const int before_hp = s->hp[idx];
     s->hp[idx] = (uint8_t)(s->hp[idx] - dmg);
+    r.damage_done += (float)dmg;
     // A module that survives is where the visible-damage model earns its keep.
     if (note_module_hit(s, idx, lx - s->design->mods[idx].wx, ly - s->design->mods[idx].wy)) s->dirty = true;
     if (hf_ship_module_tier(s, idx) >= HF_DMG_CRITICAL) r.mods_critical++;

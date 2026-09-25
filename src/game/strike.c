@@ -206,6 +206,8 @@ static void launch_from_deck(hf_strike_pool *p, const hf_strike_ctx *ctx, const 
   hf_fx_sparks(ctx->fx, ctx->rng, c->x, c->y, ux, uy, 5, 90.0f,
                from_player ? hf_rgba(255, 220, 170, 220) : hf_rgba(255, 150, 120, 220));
   p->launched++;
+  if (from_player) p->launched_player++;
+  else p->launched_enemy++;
 }
 
 // The forward-most living cell of each deck — the door. Returns how many.

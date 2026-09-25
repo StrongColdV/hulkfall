@@ -86,7 +86,23 @@ typedef struct {
   // the drawing so the rule can be looked at rather than trusted.
   struct { float x, y, r; } engines[8];
   int n_engines;
-  struct { float x, y, r; } guns[16];
+  // A gun mount, and — when the author declared them — the things that make it a
+  // *mount* rather than a point where a barrel happens to be: which side of the
+  // hull it is on, where its field of fire is centred and how wide that is, how
+  // fast its barrels swing, and whether it has one barrel or two.
+  //
+  // All of it is optional and all of it defaults to the weapon's own table row,
+  // so the twelve pirate hulls that were drawn before any of this existed load
+  // exactly as they always did.
+  struct {
+    float x, y, r;
+    int side;          // -1 port, 0 on the centreline, +1 starboard
+    float bearing;     // radians off the nose the field of fire is centred on
+    float arc;         // half-width of that field; 0 for the weapon's own
+    float traverse;    // radians per second; 0 for the weapon's own
+    int barrels;       // 1, or 2 for a twin mount that alternates
+    float sep;         // sprite pixels between two barrels' centrelines
+  } guns[16];
   int n_guns;
   // Manoeuvring thrusters: outboard, at the ends, where the lever arm is.
   struct { float x, y, r; } rcs[8];

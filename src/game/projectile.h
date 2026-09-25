@@ -49,6 +49,11 @@ typedef enum {
   HF_PROJ_SLUG,       // drawn as a streak and passes through hulls
   HF_PROJ_SHELL,      // slow, and bursts on impact
   HF_PROJ_MISSILE,    // steers toward its target
+  // A bolt of light. There is nothing solid in it: heavy plate has nothing to
+  // turn away and nothing to ricochet, so it arrives and it burns. It is drawn
+  // as a filament rather than as a streak, which is what separates it from a
+  // tracer at a glance.
+  HF_PROJ_BOLT,
   HF_PROJ_KIND_COUNT
 } hf_proj_kind;
 

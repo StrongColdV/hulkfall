@@ -38,8 +38,28 @@ const CARD_WEAPON_UP := 1
 const CARD_PASSIVE := 2
 const CARD_WEAPON_MOD := 3
 
-const WPN_BASE := 12 # ids at and above this are evolved forms, parent = id - 12
-const N_WEAPONS := 24
+# The weapon table, as the C side numbers it: eighteen base weapons and sixteen
+# evolved forms on top of them. It was twelve and twelve while the table was
+# twelve rows long, and it went stale the moment the kinetic family was added —
+# which draws a twin autocannon as a railgun and, worse, puts the evolved tier
+# marks on a base weapon because the arithmetic that decides "is this an
+# evolution" was being done with the wrong modulus.
+const WPN_BASE := 18
+const N_WEAPONS := 34
+
+# Which drawing each of the later base weapons uses. A gatling is an autocannon
+# with more barrels and a machine gun is an autocannon with fewer; a twin heavy
+# is the pair of barrels the autocannon already draws; a blaster is the ion gun's
+# bolt. Named here rather than left to a modulo, because a modulo cannot tell a
+# machine gun from a point-defence laser and that is exactly what it did.
+const WPN_ICON := {
+	12: 0, # gatling   -> autocannon
+	13: 0, # twin heavy -> autocannon
+	14: 2, # rotary artillery -> mortar
+	15: 1, # main gun -> railgun
+	16: 0, # machine gun -> autocannon
+	17: 5, # blaster -> beam
+}
 const N_PASSIVES := 9
 const N_MODS := 5
 
@@ -73,7 +93,8 @@ static func draw_module(c: CanvasItem, centre: Vector2, size: float, kind: int, 
 		else:
 			_unknown(c, col)
 	elif id >= 0 and id < N_WEAPONS:
-		_weapon(c, id % WPN_BASE, col, id >= WPN_BASE)
+		var family := int(WPN_ICON.get(id, id % WPN_BASE))
+		_weapon(c, family, col, id >= WPN_BASE)
 	else:
 		_unknown(c, col)
 	c.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

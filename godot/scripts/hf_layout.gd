@@ -241,10 +241,11 @@ const HF_STI_FROM_PLAYER := 0
 const HF_STI_RESERVED := 1
 
 # HF_PROJ
+const HF_PROJ_BOLT := 4
 const HF_PROJ_BULLET := 0
 const HF_PROJ_DRAW := 0.45
 const HF_PROJ_DRAW_KINETIC := 0.3
-const HF_PROJ_KIND_COUNT := 4
+const HF_PROJ_KIND_COUNT := 5
 const HF_PROJ_MAX := 2048
 const HF_PROJ_MISSILE := 3
 const HF_PROJ_SHELL := 2

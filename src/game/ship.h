@@ -188,6 +188,38 @@ typedef enum {
   HF_FACTION_COUNT
 } hf_faction;
 
+// One gun mount on a hull that declares its own.
+//
+// The whole point of it is that a mount is not a point: it has a side, a field
+// of fire, a speed at which it swings and a number of barrels. Two mounts with
+// the same gun in them can be entirely different weapons because of those five
+// numbers, which is exactly what a battleship's turret and a destroyer's
+// barbette are.
+typedef struct {
+  // -1 port, 0 on the centreline, +1 starboard. Used by the masking rule: a gun
+  // in a beam nest is masked when a centre-line mount is laid across it.
+  int8_t side;
+  // Where the field of fire is centred, in radians off the nose, and how wide it
+  // is. A barbette in the stern nests is centred a little abaft the beam and
+  // covers its own side and the stern; a turret is centred on the nose.
+  float bearing, arc;
+  // Radians per second the barrels swing onto what they are aimed at. A
+  // battleship's turret is slow enough that a fighter can cross its arc while it
+  // is coming round, which is what makes flanking one a tactic.
+  float traverse;
+  // 1, or 2 for a twin mount. A twin mount alternates its barrels, and they are
+  // `sep` world units apart, so two muzzles are two places on the hull rather
+  // than one place firing twice.
+  uint8_t barrels;
+  float sep;
+  // The module the mount stands on, and therefore the only place its rounds can
+  // leave from. Shoot that module off and the gun is gone — which is what a
+  // hardpoint has always meant in this game.
+  int8_t mod;
+} hf_hardpoint;
+
+#define HF_HARDPOINT_MAX 8
+
 typedef struct {
   hf_faction faction;
   hf_size_class size;
@@ -231,6 +263,20 @@ typedef struct {
   int n_engines;
   int8_t engine_col[4];
   int engine_row;
+
+  // ── the hull's own mounts ──────────────────────────────────────────────────
+  //
+  // A hull that was drawn by hand can say where its guns are and what they can
+  // do: which side each one is on, how far its barrels can swing, how fast they
+  // get there and whether it has one barrel or two. A hull that says none of
+  // that has no mounts at all, and its guns fall back to what they have always
+  // done — the weapon table's own arc, and every hardpoint in rotation.
+  //
+  // This is what makes Filia's armament *hers* rather than a set of numbers on a
+  // card: her turret is a slow, heavy thing that has to be brought round, and
+  // her two nests are light barbettes that are already on the target.
+  int n_hardpoints;
+  hf_hardpoint hardpoints[HF_HARDPOINT_MAX];
 
   // The finished hull, contour included. A damaged instance copies this and
   // cuts holes into the copy, which is why there is no second un-contoured

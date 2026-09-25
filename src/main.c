@@ -421,18 +421,31 @@ static int run_battle(const hf_args *a) {
       // The player's own state is part of the report: a kill count without it
       // says nothing about whether the run was survivable.
       printf("hulkfall: wrote %s (run, seed %llu, bot %s, %.0fs: %llu kills, %d alive | player %d/%d mods, "
-             "shd %.0f, arm %.0f%s | %s at %.0fs | %s %s | LV%d hull %s | %d guns | %s%s | air %d/%d "
+             "shd %.0f, arm %.0f%s | %s at %.0fs | %s %s | LV%d hull %s | %d guns, %llu shots | %s%s | air %d/%d "
              "(%llu up, %llu down, %llu intercepted))\n",
              a->shot_path, (unsigned long long)a->seed, a->bot, (double)a->sim_seconds,
              (unsigned long long)b.kills, b.enemies.live, b.player.n_alive, b.player.design->n_mods,
              (double)b.player.shield, (double)b.player.armor, b.player.destroyed ? " DESTROYED" : "",
              b.outcome == HF_RUN_WON ? "WON" : (b.outcome == HF_RUN_DEAD ? "DIED" : "ACTIVE"), (double)b.survived_time,
              b.level_def ? b.level_def->name : "?", b.phase_name ? b.phase_name : "-",
-             b.level, hf_size_name(b.player_design.size), b.n_weapons,
+             b.level, hf_size_name(b.player_design.size), b.n_weapons, (unsigned long long)b.shots_fired,
              b.boss_enemy >= 0 ? "BOSS " : "no boss",
              b.boss_enemy >= 0 ? hf_boss_name(b.enemies.items[b.boss_enemy].boss_index) : "",
              b.strikes.live_player, b.strikes.live_enemy, (unsigned long long)b.strikes.launched,
              (unsigned long long)b.strikes.lost, (unsigned long long)b.strikes.intercepted);
+    }
+    if (getenv("HF_DBG_GUNS")) {
+      for (int i = 0; i < b.n_weapons; i++) {
+        const hf_weapon *w = &b.weapons[i];
+        const hf_hardpoint *hp = (b.player.design && w->hardpoint >= 0 && w->hardpoint < b.player.design->n_hardpoints)
+                                     ? &b.player.design->hardpoints[w->hardpoint]
+                                     : NULL;
+        fprintf(stderr, "  gun %d: %s x%d, %u volleys, aim %+.2f (err %+.3f, tol %.3f), masked %u, swinging %u, "
+                        "mount %d %s | field %u, hold %u\n",
+                i, HF_WEAPONS[w->id].name, w->level, w->volleys, (double)w->aim, (double)w->aim_err,
+                (double)w->aim_tol, w->masked_ticks, w->swing_ticks, hp ? hp->mod : -1,
+                (hp && b.player.alive[hp->mod]) ? "alive" : "DEAD", w->field_ticks, w->hold_ticks);
+      }
     }
     hf_battle_free(&b, g.ren);
     hf_snd_shutdown();
@@ -637,12 +650,16 @@ static void test_enemy_roles(void) {
         snprintf(why, sizeof why, "roles: a kiter leads with its longest gun (%s)", where);
         check(first == longest, why);
       } else if (e.ai == HF_AI_ORBIT) {
+        // With one weapon in the table every gun is the longest and the shortest
+        // at once, so the question the orbiter's branch asks — "not the longest"
+        // — has no answer. It is asked only when the fleet carries more than one
+        // kind of gun; see the note on the tables in battle.c.
         // Not the longest gun, and with more than one hardpoint not the
         // shortest either: an orbiter is the middle of the table, which is what
         // makes it neither a brawler nor a kiter. The counts are the hardpoint
         // check below, so a one-gun hull is not asked to have a middle.
         snprintf(why, sizeof why, "roles: an orbiter does not lead with its longest gun (%s)", where);
-        check(e.n_guns < 2 || first != longest, why);
+        check(e.n_guns < 2 || first != longest || first == shortest, why);
       } else {
         snprintf(why, sizeof why, "roles: a seeker leads with the shortest gun it has (%s)", where);
         check(first == shortest, why);
@@ -1928,8 +1945,13 @@ static void test_install(hf_gfx *g) {
 
   // A full fit, and a card that offers a weapon anyway. This is the case that
   // used to swallow the card without a word.
-  b.n_weapons = HF_WEAPON_SLOTS;
-  for (int i = 0; i < HF_WEAPON_SLOTS; i++) hf_weapon_init(&b.weapons[i], HF_WPN_AUTOCANNON);
+  //
+  // "Full" is the *hull's* number of mounts, not a constant: the ship the player
+  // flies was drawn with three, and a fourth gun has nowhere to go. The table's
+  // six is the number of places a generator can bolt a gun to a hull it invented.
+  const int mounts = b.mount_cap > 0 ? b.mount_cap : HF_WEAPON_SLOTS;
+  b.n_weapons = mounts;
+  for (int i = 0; i < mounts; i++) hf_weapon_init(&b.weapons[i], HF_WPN_AUTOCANNON);
   hf_weapon_init(&b.weapons[2], HF_WPN_RAILGUN);
   b.weapons[2].level = 3;
   b.choosing = true;
@@ -1953,27 +1975,28 @@ static void test_install(hf_gfx *g) {
   hf_battle_place_weapon(&b, 2);
   check(!b.open_choosing, "install: the answer closes the picker");
   check(b.weapons[2].id == HF_WPN_PLASMA, "install: the weapon is in the mount that was chosen");
-  check(b.n_weapons == HF_WEAPON_SLOTS, "install: and a full fit stays full");
+  check(b.n_weapons == mounts, "install: and a full fit stays full");
   check(b.weapons[0].id == HF_WPN_AUTOCANNON, "install: the mounts that were not chosen are untouched");
 
   // An empty mount takes the weapon and the fit grows — the other half of what
   // the picker says on screen.
-  b.n_weapons = 3;
+  b.n_weapons = mounts - 1;
   b.pending_weapon = HF_WPN_ION;
   b.open_choosing = true;
-  hf_battle_place_weapon(&b, 5);
-  check(b.n_weapons == 4, "install: a mount past the end of the fit grows it by one");
-  check(b.weapons[3].id == HF_WPN_ION, "install: and the weapon goes in the first free mount");
+  hf_battle_place_weapon(&b, 5); // past the end: the picker's answer is honoured by rule
+  check(b.n_weapons == mounts, "install: a mount past the end of the fit grows it by one");
+  check(b.weapons[mounts - 1].id == HF_WPN_ION, "install: and the weapon goes in the first free mount");
 
   // A headless run has nobody to answer, and must not stop for ever on a screen
   // no one is looking at: it picks a mount by rule, from the same state.
-  b.n_weapons = 2;
+  b.n_weapons = mounts - 1;
   b.pending_weapon = HF_WPN_MORTAR;
   b.open_choosing = true;
   b.interactive = false;
   hf_battle_tick(&b, g->ren, HF_TICK_DT);
   check(!b.open_choosing, "install: a headless run answers its own picker");
-  check(b.n_weapons == 3 && b.weapons[2].id == HF_WPN_MORTAR, "install: into the first free mount");
+  check(b.n_weapons == mounts && b.weapons[mounts - 1].id == HF_WPN_MORTAR,
+        "install: into the first free mount");
 
   hf_battle_free(&b, g->ren);
 }
@@ -2434,13 +2457,30 @@ static void test_flak_aa(hf_gfx *g) {
     b.aim_y = py;
     const int craft = hf_strike_spawn(&b.strikes, false, px - 150.0f, py - 150.0f, 0.0f);
     check(craft >= 0, "flak: an enemy aircraft is in the air");
+    // And nothing of the player's own is in the air to fight it for her. Her hull
+    // has flight decks — she was drawn with them — so a wing launches on its own
+    // and eats the staged aircraft seconds before the gun under test can swing
+    // onto it, which measured as "the flak never fires".
+    b.strikes.due[0] = 1.0e9f;
 
     // Fire, and read the volley that left. A few ticks, because the cooldown
     // starts where the weapon table says it does.
     float sx = 0.0f, sy = 0.0f;
     int rounds = 0;
+    // The hull is held on its course for the measurement.
+    //
+    // The nose follows the pointer in this game, and the pointer is deliberately
+    // somewhere else: within a second the ship has swung its bow east and carried
+    // the aircraft out of the mount's arc — which is correct behaviour and not
+    // what is under test here. What is under test is the mount: whether the flak
+    // picks the aircraft by itself, and where the rounds that leave it are
+    // pointed. A gun that used to snap onto its target in the frame it appeared
+    // could be measured with the ship turning; a gun whose barrels take a second
+    // to come round cannot.
+    const float rot0 = b.player.rot;
     for (int t = 0; t < 60 && rounds == 0; t++) {
       hf_battle_tick(&b, g->ren, HF_TICK_DT);
+      b.player.rot = rot0;
       for (int i = 0; i < HF_PROJ_MAX; i++) {
         const hf_proj *p = &b.shots.items[i];
         if (!p->alive || !p->from_player) continue;
@@ -3087,13 +3127,30 @@ static void test_loot_and_levels(hf_gfx *g) {
   }
   b.enemies.live = 0;
 
+  // Experience comes from fighting, so the way to earn a level is to shoot
+  // something: a hull is staged in front of the ship, given a great deal of
+  // health, and the player's own guns are left to do the work. What is being
+  // measured is the *path* — damage, then experience, then a level and a card —
+  // and not the balance of one gun.
   const int level_before = b.level;
-  const float need = b.xp_next;
-  hf_loot_drop(&b.loot, &b.rng, b.player.x, b.player.y, need * 2.2f, HF_LOOT_CORE, 6);
-  for (int i = 0; i < 240; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  const int enemies_before = b.enemies.live;
+  hf_enemy *target = stage_duel(&b, g->ren, 220.0f, HF_SIZE_CAPITAL);
+  if (!target) {
+    check(false, "levels: a target can be staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  // Kept alive by healing rather than by a shield: a shield soaks the damage
+  // *before* the hull does, and experience is paid for what the fighting cost the
+  // target — which for a shielded one is a fraction of what the guns did.
+  for (int i = 0; i < 3600 && b.level == level_before; i++) {
+    hf_ship_heal(&target->ship);
+    hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  }
 
-  check(b.level > level_before, "levels: collecting enough salvage levels the player up");
+  check(b.level > level_before, "levels: damage done to a hostile hull levels the player up");
   check(b.levels_gained > 0, "levels: the tally agrees");
+  check(b.enemies.live >= enemies_before, "levels: and the level came from fighting, not from salvage");
   // The starting kit is one gun now, so the question is whether the level was
   // spent at all: a mount filled or a passive taken.
   check(b.n_weapons > 1 || b.passives[HF_PAS_BULKHEAD] > 0 || b.passives[HF_PAS_THRUSTERS] > 0 ||
@@ -3332,14 +3389,17 @@ static void test_meta_save(void) {
   hf_meta fresh;
   hf_meta_reset(&fresh);
   check(hf_meta_valid(&fresh), "meta: a fresh record is valid");
-  // The roster is empty while the player's own hull is being drawn, and an empty
-  // roster has to be a *valid* state rather than a crash: nothing is unlocked
-  // because there is nothing to unlock, and a run still flies the reserve hull.
-  check(HF_PLAYER_SHIPS_N == 0 || fresh.ships_unlocked == 1u,
-        "meta: exactly one hull starts unlocked, or none when the roster is empty");
-  check(hf_player_ship_at(0) != NULL, "meta: a run with no roster still has a hull to fly");
+  // The roster holds the hull the player drew, so exactly one hull is unlocked
+  // to begin with and a run flies it. The reserve hull still exists and is still
+  // reachable — but only through an index the roster does not have, which is what
+  // keeps the empty-roster state supported without letting a real hull hide
+  // behind a placeholder.
+  check(HF_PLAYER_SHIPS_N == 1 && fresh.ships_unlocked == 1u, "meta: one hull is unlocked to begin with");
+  check(hf_player_ship_at(0) == &HF_PLAYER_SHIPS[0], "meta: and index zero is the roster's own hull");
   check(hf_player_ship_at(0)->n_start > 0, "meta: and it is armed");
-  check(hf_player_ship_at(999) == hf_player_ship_at(0), "meta: an index off the end lands on it too");
+  check(hf_player_ship_at(999) != NULL && hf_player_ship_at(999) != hf_player_ship_at(0),
+        "meta: an index off the end lands on the reserve hull, not on a roster hull");
+  check(hf_player_ship_at(-1) == hf_player_ship_at(999), "meta: and a negative one lands there too");
 
   // Nothing saved yet: load must report that without inventing progress.
   hf_meta loaded;
@@ -3350,8 +3410,6 @@ static void test_meta_save(void) {
   fresh.scrap = 1234;
   fresh.tracks[HF_META_HULL] = 3;
   fresh.tracks[HF_META_SALVAGE] = 5;
-  fresh.ships_unlocked = 0x3u;
-  fresh.selected_ship = 1;
   fresh.runs = 7;
   fresh.wins = 2;
   fresh.best_kills = 321;
@@ -3362,9 +3420,33 @@ static void test_meta_save(void) {
   check(hf_meta_load(&back), "meta: the record reads back");
   check(back.scrap == 1234 && back.tracks[HF_META_HULL] == 3 && back.tracks[HF_META_SALVAGE] == 5,
         "meta: salvage and refits survive the round trip");
-  check(back.ships_unlocked == 0x3u && back.selected_ship == 1, "meta: unlocks and the chosen hull survive");
+  check(back.ships_unlocked == 1u && back.selected_ship == 0, "meta: unlocks and the chosen hull survive");
   check(back.runs == 7 && back.wins == 2 && back.best_kills == 321 && back.best_time_s == 905,
         "meta: the tallies survive");
+
+  // A record from a build whose roster was a different size.
+  //
+  // This is not a hypothetical: the roster held five hulls, then none, and the
+  // save on the machine that drew Filia names hull 1 of a roster of one. The
+  // hull it names is the part that is allowed to be wrong — everything the
+  // player earned is not — so the record is loaded and the selection repaired,
+  // rather than thrown away with their salvage in it.
+  back.selected_ship = 7;
+  back.ships_unlocked = 0xFFu;
+  check(hf_meta_save(&back), "meta: a record naming a hull this build does not have still writes");
+  hf_meta legacy;
+  check(hf_meta_load(&legacy), "meta: and it loads rather than being refused");
+  check(legacy.selected_ship == 0, "meta: with the selection repaired to a hull that exists");
+  check(legacy.scrap == 1234 && legacy.runs == 7 && legacy.best_kills == 321,
+        "meta: and everything the player earned kept");
+  check(legacy.ships_unlocked == 0xFFu, "meta: unlocks are kept as they were written");
+
+  // A record that names no hull at all is the same case with the other sign.
+  back.selected_ship = HF_PLAYER_SHIPS_N;
+  check(hf_meta_save(&back) && hf_meta_load(&legacy) && legacy.selected_ship == 0,
+        "meta: a selection one past the end is repaired the same way");
+  back.selected_ship = 0;
+  check(hf_meta_save(&back), "meta: and the record is written back in a state this build selected");
 
   // Corruption: a single flipped byte has to be caught, because the
   // alternative is a save that silently grants whatever the damage says.
@@ -3425,14 +3507,17 @@ static void test_meta_progress(void) {
   check(!hf_meta_buy_track(&poor, HF_META_SHIELD), "meta: a refit cannot be bought without the salvage");
   check(poor.scrap == 10, "meta: a refused purchase leaves the balance alone");
 
-  // Hulls. With the roster empty there is nothing to unlock and nothing to buy,
-  // and that is what is checked: the shop is closed, and it refuses rather than
-  // pretending. The buying path itself is exercised against a table of one, so
-  // the arithmetic is still tested while the real roster is empty.
+  // Hulls. The roster holds one hull and it is the one a run starts in, so it is
+  // unlocked from the first record and cannot be bought — there is no second hull
+  // to buy, and an index past the end is refused rather than clamped onto the
+  // hull that is there. A hangar that sells you the ship you are already flying
+  // is the failure this pair is here to catch.
   hf_meta_reset(&m);
-  check(!hf_meta_ship_unlocked(&m, 0), "meta: with an empty roster nothing is unlocked");
-  check(!hf_meta_buy_ship(&m, 0), "meta: and nothing can be bought");
+  check(hf_meta_ship_unlocked(&m, 0), "meta: the hull a run starts in is unlocked");
+  check(!hf_meta_buy_ship(&m, 0), "meta: and it cannot be bought, because it is not for sale");
+  check(!hf_meta_buy_ship(&m, HF_PLAYER_SHIPS_N), "meta: an index past the roster is refused");
   check(m.scrap == 0, "meta: a refused hull purchase leaves the balance alone");
+  check(m.ships_unlocked == 1u, "meta: and leaves the unlocks as they were");
 
   // The bonuses a run starts with, and their caps.
   hf_meta_bonus b;
@@ -4028,7 +4113,11 @@ static void test_orbits_circle(hf_gfx *g) {
   float swept = 0.0f;
   float min_d = 1e9f, max_d = 0.0f;
   for (int i = 0; i < 12 * 60; i++) {
+    // Both hulls are kept alive: what is being measured is where the enemy
+    // flies, and a frigate that the player's own guns happen to finish halfway
+    // through the window measures nothing at all.
     hf_ship_heal(&b.player);
+    hf_ship_heal(&e->ship);
     hf_battle_tick(&b, g->ren, HF_TICK_DT);
     if (!e->ship.design) break;
     const float dx = e->ship.x - px, dy = e->ship.y - py;
@@ -4404,23 +4493,48 @@ static void test_broadside_arc(void) {
 // names a drawing the registry does not have falls back to a generated hull with
 // the right name on it, and nothing on the screen says so.
 static void test_yard_player(hf_gfx *g) {
-  // The hull this test was written around — the hand-drawn K-03_BROADSIDE — is
-  // out of the roster: the player's next ship is being drawn and the old
-  // placeholders are gone. What is still worth checking is the half of the seam
-  // that outlives it: the artwork loads into the registry a run uses, and the
-  // roster being empty does not stop a run from starting with a hull and a gun.
+  // Filia is in the roster now, so this checks the whole seam rather than half
+  // of it: the roster names a drawing, the drawing loads, and the run flies
+  // *that* drawing. The failure it is written against is the quiet one — a hull
+  // that names artwork the registry does not have is silently replaced by a
+  // generated hull wearing the same name, and nothing on the screen says so.
   static hf_battle b;
   hf_meta meta;
   hf_meta_reset(&meta);
   if (!hf_battle_init(&b, g->ren, 5, "idle", &meta)) {
-    check(false, "yard player: a run starts with an empty roster");
+    check(false, "yard player: a run starts in the roster's hull");
     return;
   }
-  check(HF_PLAYER_SHIPS_N == 0, "yard player: the roster is empty until the player's own hull lands");
+  check(HF_PLAYER_SHIPS_N == 1 && HF_PLAYER_SHIPS[0].hull != NULL,
+        "yard player: the roster is one hull and it is a drawing");
+  const int idx = hf_hull_art_find(&b.art, HF_PLAYER_SHIPS[0].hull);
+  check(idx >= 0, "yard player: the drawing the roster names loads into the registry the run uses");
+  check(b.player.design != NULL, "yard player: and the run's hull is a real design");
+  if (idx >= 0 && b.player.design != NULL) {
+    const hf_ship_design *d = b.player.design;
+    check(strcmp(d->name, HF_PLAYER_SHIPS[0].hull) == 0, "yard player: built from the drawing, not generated");
+    check(d->gw == b.art.items[idx].grid.cols && d->gh == b.art.items[idx].grid.rows,
+          "yard player: on the grid the drawing was cut into");
+    check(d->n_mods > 0 && d->n_mods == b.art.items[idx].grid.n_modules,
+          "yard player: with a module for every covered cell");
+    check(d->size == HF_SIZE_CAPITAL && fabsf(d->length - b.art.items[idx].length) < 0.01f,
+          "yard player: at the class and the length her JSON gives");
+  }
+  check(b.n_weapons == HF_PLAYER_SHIPS[0].n_start, "yard player: with the hull's own opening fit on it");
+  // The fit is the hull's own mounts in the hull's own order, and the guns are
+  // the ones the sheet draws: an autocannon pair in the turret and a machine gun
+  // in each of the two stern nests. A fit that had drifted from the drawing would
+  // still fly; what it would not do is shoot from the barrels the art shows.
+  check(b.mount_cap == 3 && b.n_weapons == 3, "yard player: three mounts, because the drawing has three");
+  check(b.weapons[0].id == HF_WPN_AUTOCANNON && b.weapons[0].hardpoint == 0,
+        "yard player: her main gun is in the turret, which is the first mount");
+  check(b.weapons[1].id == HF_WPN_MG && b.weapons[2].id == HF_WPN_MG,
+        "yard player: and a machine gun in each of the two stern nests");
+  // The reserve hull is still there for a roster that has nothing, and it names
+  // no drawing — which is how a run told to fly it gets a generated ship.
+  check(hf_player_ship_at(HF_PLAYER_SHIPS_N)->hull == NULL, "yard player: the reserve hull names no drawing");
   check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0,
-        "yard player: the drawn hulls are still in the registry the run loaded");
-  check(b.player.design != NULL, "yard player: and the reserve hull is a real design");
-  check(b.n_weapons > 0, "yard player: with a gun on it");
+        "yard player: and the other drawings are still in the registry");
   hf_battle_free(&b, g->ren);
 }
 
@@ -4765,7 +4879,13 @@ static void test_kinetic_family(hf_gfx *g) {
     check((d->spin_up > 0.0f) == want[i].spins, "kinetic: and spins up exactly where it should");
     check(d->kind == HF_PROJ_BULLET || d->kind == HF_PROJ_SLUG || d->kind == HF_PROJ_SHELL,
           "kinetic: every one of them throws a solid round");
-    check(d->blast <= 34.0f, "kinetic: none of them is an area weapon");
+    // The autocannon is the exception and it is on purpose: Filia's main gun
+    // throws a *shell*, and a shell bursts. What the family shares is that the
+    // round is solid and has to arrive — a shell that lands beside a hull still
+    // does its work, which is why a naval gun can afford to fire slowly, and the
+    // rest of the family is still forbidden from being artillery.
+    const float blast_cap = (want[i].id == HF_WPN_AUTOCANNON) ? 60.0f : 34.0f;
+    check(d->blast <= blast_cap, "kinetic: none of them is an area weapon, bar the naval shell");
   }
 
   // A gatling at full spin fires meaningfully faster than one that is cold, and
@@ -5264,6 +5384,36 @@ static void test_ship_growth(hf_gfx *g) {
   // fighter because the roster's first hull was one — the reserve hull is a
   // frigate, so what is checked is the property rather than the stepping stone:
   // every rung is a bigger hull with more modules on it, arriving whole.
+  // The hull in the roster is a capital, and a capital has nowhere to climb: its
+  // step is parked past the end of the ladder on purpose, because the alternative
+  // is a boss kill rebuilding the ship the player drew into a generated one. That
+  // is the first half of what this checks, and the half that matters for her.
+  check(b.growth_step >= 4, "growth: a hull at the top of the ladder has nowhere to climb");
+  const int mods_before_a_boss = b.player_design.n_mods;
+  hf_battle_grow_player(&b, g->ren);
+  check(b.player_design.size == HF_SIZE_CAPITAL && b.player_design.n_mods == mods_before_a_boss,
+        "growth: and a boss kill leaves the drawn hull alone");
+
+  // The ladder itself, asked of a hull that is *on* it. Nothing in the roster is
+  // below a capital any more, so the run is put back on a frigate the same way
+  // the ladder would have built one — same call, same seed, same attach — and the
+  // property under test is unchanged: every rung is a bigger hull, arriving whole,
+  // and the fit survives the rebuild.
+  {
+    hf_ship_design start;
+    if (!hf_ship_generate(&start, g->ren, &b.rng, b.player_design.faction, HF_SIZE_FRIGATE)) {
+      check(false, "growth: a hull to start the ladder from");
+      hf_battle_free(&b, g->ren);
+      return;
+    }
+    const float px = b.player.x, py = b.player.y, pr = b.player.rot;
+    hf_ship_design_free(&b.player_design);
+    b.player_design = start;
+    b.growth_step = (int)b.player_design.size;
+    hf_ship_attach(&b.player, &b.player_design, px, py, pr);
+    hf_battle_rebind_mounts(&b);
+  }
+
   bool climbed = true, kept_weapons = true;
   int steps = 0;
   for (int guard = 0; guard < 6; guard++) {
@@ -5461,7 +5611,17 @@ static void test_chest_screen(hf_gfx *g) {
   }
   b.spawn_enabled = false;
 
-  const int weapons_before = b.n_weapons;
+  // A fingerprint of everything a chest can change on the ship. The count of
+  // guns is not enough once a hull has a fixed number of mounts: a chest that
+  // hands the player a weapon for one of three full mounts changes the *gun* and
+  // not the count, and an elemental mod changes neither — both are real changes
+  // and the old test called them nothing happening.
+  uint32_t fit_before = (uint32_t)b.n_weapons;
+  for (int i = 0; i < b.n_weapons; i++) {
+    fit_before = fit_before * 131u + (uint32_t)b.weapons[i].id * 32u + (uint32_t)b.weapons[i].level;
+    for (int m = 0; m < HF_WMOD_COUNT; m++) fit_before = fit_before * 131u + b.weapons[i].mods[m];
+  }
+  for (int i = 0; i < HF_PAS_COUNT; i++) fit_before = fit_before * 131u + b.passives[i];
   hf_chest_drop(&b.chests, &b.rng, b.player.x + 8.0f, b.player.y, 3);
   check(b.chests.live == 1, "chest: one lands on the field");
 
@@ -5488,12 +5648,13 @@ static void test_chest_screen(hf_gfx *g) {
   check(b.open_done, "chest: the reveal finishes on its own");
 
   // The loot has to have reached the ship, one way or another.
-  const bool changed = b.n_weapons != weapons_before ||
-                       b.passives[0] + b.passives[1] + b.passives[2] + b.passives[3] + b.passives[4] +
-                               b.passives[5] + b.passives[6] + b.passives[7] + b.passives[8] >
-                           0 ||
-                       b.weapons[0].level > 1;
-  check(changed, "chest: opening one changes the ship");
+  uint32_t fit_after = (uint32_t)b.n_weapons;
+  for (int i = 0; i < b.n_weapons; i++) {
+    fit_after = fit_after * 131u + (uint32_t)b.weapons[i].id * 32u + (uint32_t)b.weapons[i].level;
+    for (int m = 0; m < HF_WMOD_COUNT; m++) fit_after = fit_after * 131u + b.weapons[i].mods[m];
+  }
+  for (int i = 0; i < HF_PAS_COUNT; i++) fit_after = fit_after * 131u + b.passives[i];
+  check(fit_after != fit_before, "chest: opening one changes the ship");
 
   // And closing it gives the world back.
   b.interactive = true;
@@ -6704,12 +6865,15 @@ static void test_strike_craft(hf_gfx *g) {
     }
     check(shot_off > 0 && hf_strike_decks(&carrier->ship) == 0, "strike: the deck can be shot off the hull");
 
-    const uint64_t after = b.strikes.launched;
+    // The player's own hull has decks too, so the shared total is not the thing
+    // to read: what the enemy carrier's silence means is that no *enemy* aircraft
+    // appeared, and the pool counts the two sides separately for exactly this.
+    const uint64_t after = b.strikes.launched_enemy;
     for (int i = 0; i < 240; i++) {
       b.strikes.due[1] = 0.0f; // ask for a launch on every single tick
       hf_battle_tick(&b, g->ren, HF_TICK_DT);
     }
-    check(b.strikes.launched == after, "strike: and a carrier with no deck launches nothing at all");
+    check(b.strikes.launched_enemy == after, "strike: and a carrier with no deck launches nothing at all");
     hf_battle_free(&b, g->ren);
   }
 

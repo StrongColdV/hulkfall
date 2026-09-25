@@ -118,6 +118,11 @@ typedef struct {
   // second, which is cheaper than tracking hull identity for a cosmetic delay.
   float pd_cd[HF_ENEMY_MAX];
   uint64_t launched;
+  // The same count, split by whose deck it left. One pool serves both sides on
+  // purpose — the aircraft are the same object whoever launched them — but "did
+  // that carrier launch anything" is a question about one side, and a shared
+  // total cannot answer it once the player's own hull has decks.
+  uint64_t launched_player, launched_enemy;
   uint64_t lost;
   uint64_t intercepted;
 } hf_strike_pool;

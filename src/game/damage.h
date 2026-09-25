@@ -51,6 +51,12 @@ typedef enum {
   HF_PEN_LIGHT = 0, // autocannon, flak, point defence: turned by heavy plate
   HF_PEN_KINETIC,   // railgun, ion: defeats plate unless the angle is bad
   HF_PEN_HEAVY,     // plasma, mortar, missile, blast: plate is not a defence
+  // A bolt of light. Plate neither turns it nor ricochets it, because there is
+  // nothing solid in it to bounce: it arrives, it burns, and what it burns keeps
+  // burning. Only the blaster carries this, and it carries it so that a fight
+  // between two ships armed with nothing else is a fight about heat and time
+  // rather than about who happens to be side-on.
+  HF_PEN_ENERGY,
 } hf_pen_class;
 
 // How a hit ended, when it did not simply bite.
@@ -123,6 +129,13 @@ typedef struct {
 
   bool core_lost;     // the reactor or the bridge went
   bool any_damage;    // something at all came off the shield/armour/modules
+  // What the hit actually cost the target, across shield, armour and structure,
+  // including everything a burst splashed onto its neighbours. It is not the
+  // same number as the one the weapon was fired with, and the difference is the
+  // whole reason it is here: a shell that bursts for thirty does its work over
+  // half a dozen modules, and a run that pays experience for fighting has to be
+  // paid for what it did rather than for what it was holding.
+  float damage_done;
   int n_chunks;
   hf_chunk chunks[HF_MAX_CHUNKS];
   int n_mods_alive;

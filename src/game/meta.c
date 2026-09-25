@@ -39,27 +39,37 @@ uint32_t hf_meta_track_cost(hf_meta_track t, int current_level) {
 // begins with the strangest weapons in the game.
 // The roster of hulls the player can fly.
 //
-// Empty on purpose. It held five starting ships — four generated ones and the
-// drawn K-03_BROADSIDE cruiser — and the player's next hull is being drawn by
-// hand instead. Keeping the old entries "just in case" would leave four ships in
-// the hangar that nothing intends to support, and the game would keep starting
-// people in a fighter that is about to stop existing.
+// One entry, and it is the hull the player drew: Filia, off the technical sheet
+// in docs/handover-filia.md. The five generated starters and the drawn
+// K-03_BROADSIDE cruiser that used to be here are gone — the sheet is explicit
+// that this hull has exactly three mounts and nothing else may be bolted to her,
+// and a hangar offering four ships nothing supports is a hangar full of lies.
 //
-// The table is read through hf_player_ship_at() everywhere, so an empty roster is
-// a supported state rather than a crash: a run still flies, in the fallback hull
-// defined below.
+// Her opening hand is the three mounts the sheet describes: the twin autocannon
+// in the barbette (the drawing's two barrels, one trigger), and the port and
+// starboard aft nests, which are autocannons because a mount is only as good as
+// the gun in it and those two have to be able to answer a fighter. The order is
+// the hull's own mount order — turret, then port, then starboard — so the fit
+// and the drawing agree about which gun is which.
+//
+// The table is read through hf_player_ship_at() everywhere, so a roster that
+// somehow ends up empty is a supported state rather than a crash: a run still
+// flies, in the fallback hull defined below.
 const hf_player_ship HF_PLAYER_SHIPS[] = {
-    // Intentionally empty: see above. `sizeof` of a table with no entries is a
-    // GNU extension used here only so the array stays a real array; the count
-    // below is what everything reads.
+    {"FILIA", "citadel battleship: a twin turret and two aft nests, drawn by hand", HF_FACTION_HEGEMONY,
+     HF_SIZE_CAPITAL, {HF_WPN_AUTOCANNON, HF_WPN_MG, HF_WPN_MG}, 3, 0, "FILIA"},
 };
 
-// The hull a run flies while the roster is empty.
+// The hull a run flies when the roster has nothing to offer.
 //
 // Generated, not drawn, and it says so in its own name — a placeholder that
 // looks like a decision is how a placeholder survives into a release. It is a
 // Hegemony frigate with the kit that measured best for a hull nobody has chosen
 // yet: a round that bites, a mount that fires often, and something that reaches.
+//
+// Nothing reaches it through the hangar: it answers only for an index the roster
+// does not have, which is what keeps "every reader goes through
+// hf_player_ship_at" honest.
 static const hf_player_ship FALLBACK_SHIP = {
     "RESERVE CUTTER", "a stand-in hull while the roster is empty", HF_FACTION_HEGEMONY, HF_SIZE_FRIGATE,
     {HF_WPN_AUTOCANNON, HF_WPN_RAILGUN, HF_WPN_MISSILES}, 3, 0, NULL,
@@ -96,7 +106,7 @@ void hf_meta_reset(hf_meta *m) {
   memset(m, 0, sizeof *m);
   m->magic = HF_META_MAGIC;
   m->version = 1;
-  m->ships_unlocked = 1u; // the scout is always available
+  m->ships_unlocked = 1u; // the hull a run starts in is always available
   m->selected_ship = 0;
   m->checksum = meta_checksum(m);
 }
@@ -105,17 +115,17 @@ bool hf_meta_valid(const hf_meta *m) {
   if (!m) return false;
   if (m->magic != HF_META_MAGIC) return false;
   if (m->version != 1) return false;
-  // "One hull unlocked" and "the chosen hull is in the roster" were both true
-  // statements about a record when the roster had five entries and are both
-  // false ones now that it is empty — a save written by a build with the old
-  // roster would be refused by this one, which is exactly what the record is not
-  // for. What the record has to guarantee is that it is a record: a known magic,
-  // a version this build understands, tracks inside their limits, and a checksum
+  // What the record has to guarantee is that it is a record: a known magic, a
+  // version this build understands, tracks inside their limits, and a checksum
   // that matches its own contents.
-  if (HF_PLAYER_SHIPS_N > 0) {
-    if (m->ships_unlocked == 0) return false;
-    if (m->selected_ship >= (uint32_t)HF_PLAYER_SHIPS_N) return false;
-  }
+  //
+  // Which hull it says was chosen is deliberately *not* part of that. The roster
+  // changes — it held five hulls, then none while Filia was being drawn, and now
+  // holds her — and a record that names a hull this build does not have is still
+  // a true record of what the player earned. Refusing it would delete their
+  // salvage to punish them for a ship that no longer exists; hf_meta_load repairs
+  // the selection instead. That is not hypothetical: it is the save that was on
+  // this machine when Filia landed, which chose hull 1 of a roster of one.
   for (int i = 0; i < HF_META_TRACK_COUNT; i++) {
     if (m->tracks[i] > HF_META_TRACKS[i].max_level) return false;
   }
@@ -156,6 +166,13 @@ bool hf_meta_load(hf_meta *m) {
   // A file that fails validation is treated as absent. Reading it anyway would
   // mean a corrupt save silently granting whatever the bytes happened to say.
   if (!hf_meta_valid(&tmp)) return false;
+
+  // The hull it names, repaired rather than refused: a record written before the
+  // roster changed names a hull this build may not have, and the only part of it
+  // that is wrong is which ship is selected. Everything the player earned is
+  // kept, and the run starts in the first hull there is. The next write records
+  // the repair, so this happens once per roster change and never again.
+  if (tmp.selected_ship >= (uint32_t)HF_PLAYER_SHIPS_N) tmp.selected_ship = 0;
 
   *m = tmp;
   return true;
