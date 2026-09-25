@@ -28,7 +28,7 @@ const HF_SNAP_SHIP := 24
 const HF_SNAP_SHOCK := 8
 const HF_SNAP_SHOT := 14
 const HF_SNAP_SHOTFX := 10
-const HF_SNAP_STATS := 20
+const HF_SNAP_STATS := 21
 const HF_SNAP_STRIKE := 8
 const HF_SNAP_STRIKE_INT_STRIDE := 2
 const HF_SNAP_VERSION := 10
@@ -56,6 +56,7 @@ const HF_SH_VERSION := 0
 # HF_SS
 const HF_SS_ARMOR_FRAC := 3
 const HF_SS_BOSSES := 9
+const HF_SS_CARDS := 20
 const HF_SS_CHESTS := 14
 const HF_SS_CHUNKS := 8
 const HF_SS_ELITES := 15

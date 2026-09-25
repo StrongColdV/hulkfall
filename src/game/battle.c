@@ -358,6 +358,13 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   memset(b, 0, sizeof *b);
   b->seed = seed;
   b->bot = bot ? bot : "idle";
+  {
+    // HF_CARDS=0 hides the card screens and the experience bar with them: the
+    // level is still earned and still counted, the upgrade is refused. Set by
+    // the launcher, read once per run, and the default is the game's own.
+    const char *e = SDL_getenv("HF_CARDS");
+    b->progression = !(e && e[0] == '0');
+  }
   // Nothing is waiting for a mount. Zero is a real mod (`MINI BLAST`) and a real
   // weapon (`AUTOCANNON`), so "none" has to be said out loud.
   b->pending_mod = HF_WMOD_COUNT;
@@ -3253,6 +3260,11 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
   }
 
   if (b->choosing) {
+    if (!b->progression) {
+      // No cards in this run: the level is taken and the offer is dropped.
+      b->choosing = false;
+      return;
+    }
     if (b->interactive) return; // waiting on a person
     // A headless run picks from its own seeded stream, so the same seed still
     // produces the same run and the same build.

@@ -251,6 +251,12 @@ typedef struct {
   // what a broadside is.
   float in_turn;
   float aim_x, aim_y;
+  // Whether levels hand out cards at all. On by default — the run's whole
+  // economy is built on it — and switched off from the launcher while the tempo
+  // and the guns are being settled, because a screen that stops the world to ask
+  // a question nobody has an answer for yet is a screen in the way. Nothing else
+  // changes: levels are still gained and still counted, the card is declined.
+  bool progression;
   bool aim_valid;
   // The velocity of whatever the aim point is on, for a pilot that cannot lead a
   // round by hand: zero when a person is aiming, the target's own motion when a

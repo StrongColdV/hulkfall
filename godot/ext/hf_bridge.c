@@ -534,6 +534,7 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
     wf(&w, b->player.shield);
     wf(&w, b->player.shield_max);
   }
+  wf(&w, b->progression ? 1.0f : 0.0f);
 
   // ── ships ──
   int n_ships = 0;

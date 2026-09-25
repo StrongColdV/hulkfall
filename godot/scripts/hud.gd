@@ -43,7 +43,11 @@ func _draw() -> void:
 	if battle.show_info:
 		_draw_ship_info(f, st)
 	_draw_run_panel(f, st, vw)
-	_draw_xp_bar(f, st, vw, vh)
+	# The experience bar is only drawn in a run that has something to spend a
+	# level on: it is a promise, and a run with the cards switched off has
+	# nothing to promise. See HF_SS_CARDS.
+	if f[st + HulkfallBattle.HF_SS_CARDS] > 0.5:
+		_draw_xp_bar(f, st, vw, vh)
 	_draw_banner(f, vw, vh)
 	_draw_control_mode(vh)
 	_draw_fps(vh)

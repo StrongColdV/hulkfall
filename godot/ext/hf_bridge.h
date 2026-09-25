@@ -58,7 +58,7 @@
 // snapshot. That is not a crash: the client reads ship records out of the stats
 // block and draws a world with nothing in it, which is exactly what a missing
 // starfield and a blank screen turn out to be.
-#define HF_SNAP_STATS 20
+#define HF_SNAP_STATS 21
 #define HF_SNAP_SHIP 24
 #define HF_SNAP_SHOT 14
 #define HF_SNAP_FX 12
@@ -127,6 +127,10 @@ enum {
   HF_SS_HULL_HP_MAX,
   HF_SS_SHIELD_HP,
   HF_SS_SHIELD_HP_MAX,
+  // 1 while levels hand out cards. The experience bar is a promise that a level
+  // will ask the player something, and a run with the cards switched off has
+  // nothing to ask — so the bar goes with them. See hf_battle.cards.
+  HF_SS_CARDS,
 };
 
 // ship[i], plus an integer mirror in the int array carrying the sprite handle

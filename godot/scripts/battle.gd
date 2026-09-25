@@ -123,6 +123,7 @@ const GN_STRIDE := L.HF_UI_GUN_STRIDE
 # states of a ship built out of modules — see the panel in hud.gd.
 # The hull's own mounts: engines, thrusters, guns. See hf_bridge_player_fixtures.
 const FIX_STRIDE := L.HF_UI_FIX_STRIDE
+const HF_SS_CARDS := L.HF_SS_CARDS
 const HF_SS_HULL_HP := L.HF_SS_HULL_HP
 const HF_SS_HULL_HP_MAX := L.HF_SS_HULL_HP_MAX
 const HF_SS_SHIELD_HP := L.HF_SS_SHIELD_HP
