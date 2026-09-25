@@ -135,7 +135,7 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // weaving aircraft it used to land 15.6 damage a second against an
     // autocannon's 20.0 — a gun whose whole job is aircraft and which loses to a
     // general-purpose one is a gun nobody has a reason to fit.
-    [HF_WPN_FLAK] = {"FLAK BURST", "FLK", 0.85f, 7.0f, 520.0f, 0.42f, 0.30f, 9, HF_SPREAD_CONE, 0.0f, 0.0f, 0, 0.0f,
+    [HF_WPN_FLAK] = {"FLAK BURST", "FLK", 0.85f, 8.5f, 520.0f, 0.42f, 0.30f, 9, HF_SPREAD_CONE, 0.0f, 0.0f, 0, 0.0f,
                      2.5f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 380.0f, {255, 200, 140}, HF_FIRE_NORMAL, 0.0f, false,
                      HF_MOUNT_TURRET, 1.50f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_STORM, 0.0f, 6.50f, 1, 0.0f},
     // One enormous unstable bolt. Slow, so the drift has time to matter: it is

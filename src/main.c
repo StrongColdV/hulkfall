@@ -3198,7 +3198,11 @@ static void test_loot_and_levels(hf_gfx *g) {
   // Kept alive by healing rather than by a shield: a shield soaks the damage
   // *before* the hull does, and experience is paid for what the fighting cost the
   // target — which for a shielded one is a fraction of what the guns did.
-  for (int i = 0; i < 3600 && b.level == level_before; i++) {
+  // Long enough for the guns to pay for a level at the measured rate: the first
+  // level costs twelve experience and the rate is 0.012 a point of damage, so a
+  // hull that is being chewed has to be chewed for a while. The window is the
+  // test's, not the game's.
+  for (int i = 0; i < 7200 && b.level == level_before; i++) {
     hf_ship_heal(&target->ship);
     hf_battle_tick(&b, g->ren, HF_TICK_DT);
   }
