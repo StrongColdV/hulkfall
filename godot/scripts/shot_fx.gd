@@ -202,6 +202,18 @@ static func shot(c: CanvasItem, soft: Texture2D, style: int, kind: int, pos: Vec
 						Color(col.r, col.g, col.b, 0.18 + 0.45 * blink), lw(radius * 0.13), true)
 			blob(c, soft, pos, radius * 0.55, Color(col.r, col.g, col.b, 0.25 + 0.75 * blink))
 
+		HulkfallBattle.PS_PLAIN:
+			# The declared plain round: a bullet. Same rule as the fallback below
+			# — a streak with a floor under it and a head brighter than the body,
+			# because a round that is a dot is a round nobody watches — drawn a
+			# little tighter, since a bullet is smaller than a shell.
+			var bspan := clampf(9.0 + sp * 0.018, 9.0, 22.0)
+			var btail := pos - u * bspan
+			c.draw_line(btail, pos, Color(col.r, col.g, col.b, 0.28), lw(radius * 2.0), true)
+			c.draw_line(btail, pos, col, lw(radius * 0.9), true)
+			blob(c, soft, pos, radius * 3.6, Color(col.r, col.g, col.b, 0.40))
+			blob(c, soft, pos, radius * 1.1, Color(1.0, 1.0, 1.0, 0.98))
+
 		HulkfallBattle.PS_NEEDLE:
 			# Thin, very fast, barely there: a long hairline and a small head. The
 			# halo is kept tight so the needle stays the smallest round on screen —
@@ -274,11 +286,27 @@ static func shot(c: CanvasItem, soft: Texture2D, style: int, kind: int, pos: Vec
 					# position to this one, which is what makes fast fire legible.
 					# Three passes, brightest at the head, so the round has a front
 					# and a back instead of being a line of even weight.
-					var tailp := prev if prev.distance_squared_to(pos) > 0.01 else pos - u * 6.0
-					c.draw_line(tailp, pos, Color(col.r, col.g, col.b, 0.35), lw(radius * 1.9), true)
-					c.draw_line(tailp, pos, col, lw(radius * 0.9), true)
-					blob(c, soft, pos, radius * 4.0, Color(col.r, col.g, col.b, 0.45))
-					blob(c, soft, pos, radius * 1.1, Color(1.0, 1.0, 1.0, 0.95))
+					# The streak is as long as the round is fast.
+					#
+					# A tracer drawn from last tick's position is as long as the
+					# round travelled in a tick, which is the right shape and the
+					# wrong length: at sixty ticks a second a 460-unit round moves
+					# under eight units a frame, and a dash eight units long is a
+					# dot with a smear on it. Measured against the reference
+					# frames, a round there reads as a dash of ten to twenty
+					# pixels with a bright head — so the streak has a floor and
+					# grows with speed, and the head is drawn brighter and larger
+					# than the body. What a player needs from a round in flight is
+					# not its exact position but which way it is going and how
+					# fast, and both of those are the streak.
+					var span := clampf(10.0 + sp * 0.020, 10.0, 26.0)
+					var tailp := pos - u * span
+					c.draw_line(tailp, pos, Color(col.r, col.g, col.b, 0.30), lw(radius * 2.4), true)
+					c.draw_line(tailp, pos, col, lw(radius * 1.0), true)
+					c.draw_line(tailp, pos - u * span * 0.35, Color(1.0, 0.97, 0.90, 0.85), lw(radius * 0.5), true)
+					blob(c, soft, pos, radius * 4.2, Color(col.r, col.g, col.b, 0.42))
+					blob(c, soft, pos, radius * 2.6, Color(col.r, col.g, col.b, 0.55))
+					blob(c, soft, pos, radius * 1.2, Color(1.0, 1.0, 1.0, 0.98))
 
 
 # ── muzzle flashes ───────────────────────────────────────────────────────────
