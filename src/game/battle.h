@@ -252,6 +252,10 @@ typedef struct {
   float in_turn;
   float aim_x, aim_y;
   bool aim_valid;
+  // The velocity of whatever the aim point is on, for a pilot that cannot lead a
+  // round by hand: zero when a person is aiming, the target's own motion when a
+  // bot is. See the note in bot_input.
+  float aim_vx, aim_vy;
   bool firing_hold; // player asked to hold fire (unused for now, but wired)
   const char *bot;
 

@@ -34,21 +34,21 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
     // can be the only gun in a battleship's turret — a slow-firing gun that
     // misses is a gun that does nothing, and a burst does not care whether the
     // barrel was a metre to the left.
-    [HF_WPN_AUTOCANNON] = {"AUTOCANNON", "AC", 0.90f, 60.0f, 700.0f, 1.10f, 0.025f, 1, HF_SPREAD_CONE, 0.0f, 45.0f, 0,
+    [HF_WPN_AUTOCANNON] = {"AUTOCANNON", "AC", 0.90f, 60.0f, 460.0f, 1.65f, 0.025f, 1, HF_SPREAD_CONE, 0.0f, 45.0f, 0,
                            0.0f, 3.4f, HF_PROJ_SHELL, HF_PROJ_STYLE_PLAIN, 640.0f, {255, 214, 150}, HF_FIRE_NORMAL,
                            0.0f, false, HF_MOUNT_TURRET, 2.60f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_GATLING, 0.0f,
                            2.20f, 2, 26.0f},
     // The machine gun in a barbette: small, quick, and mounted so lightly that it
     // is already on the target. Short-ranged on purpose — it is the gun a capital
     // keeps for what gets past the turret.
-    [HF_WPN_MG] = {"MACHINE GUN", "MG", 0.09f, 5.0f, 780.0f, 0.72f, 0.070f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
+    [HF_WPN_MG] = {"MACHINE GUN", "MG", 0.09f, 5.0f, 520.0f, 1.05f, 0.070f, 1, HF_SPREAD_SWEEP, 0.0f, 0.0f, 0,
                    0.0f, 1.6f, HF_PROJ_BULLET, HF_PROJ_STYLE_PLAIN, 640.0f, {255, 242, 196}, HF_FIRE_NORMAL,
                    0.0f, false, HF_MOUNT_TURRET, 1.15f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_CYCLONE, 0.0f,
                    5.00f, 1, 0.0f},
     // The blaster: what everything in this sky shoots with that is not the
     // player. A bolt of light rather than a round — fast, flat, and nothing for a
     // plate to turn away, because a ricochet needs something solid to bounce.
-    [HF_WPN_BLASTER] = {"BLASTER", "BLST", 0.55f, 12.0f, 620.0f, 0.70f, 0.020f, 1, HF_SPREAD_CONE, 0.0f, 0.0f, 0,
+    [HF_WPN_BLASTER] = {"BLASTER", "BLST", 0.55f, 12.0f, 430.0f, 1.00f, 0.020f, 1, HF_SPREAD_CONE, 0.0f, 0.0f, 0,
                         0.0f, 2.6f, HF_PROJ_BOLT, HF_PROJ_STYLE_ARC, 720.0f, {150, 220, 255}, HF_FIRE_NORMAL,
                         0.0f, false, HF_MOUNT_TURRET, 2.80f, HF_RARITY_COMMON, HF_PAS_FLUX, HF_WPN_EV_LANCE, 0.0f,
                         1.60f, 1, 0.0f},

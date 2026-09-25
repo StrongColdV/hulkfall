@@ -37,6 +37,39 @@ static float player_mass_mul(const hf_battle *b) {
   if (size == HF_SIZE_CRUISER) return 0.65f;
   return 0.55f;
 }
+
+// How hard she pushes, as opposed to how fast she ends up going.
+//
+// These were one number and they are two, and separating them is the whole of
+// "тяжёлое движение кораблей". A ship's *weight* is not its top speed — ours was
+// already in the reference's league, a hundred-metre hull at 1.4 of its own
+// lengths a second against a StarSector cruiser's two — it is how long it takes
+// to get there and how long it takes to stop. Measured against the reference
+// frames, a capital there spends seconds coming up to speed; ours spent half a
+// second, because the acceleration had been tuned on a fighter and then applied
+// to everything. So thrust falls much faster with the class than top speed does,
+// and a capital now takes about two and a half seconds to reach its own maximum
+// and coasts for a long way when the key is released.
+static float player_thrust_mul(const hf_battle *b) {
+  const int size = b->player_design.size;
+  if (size <= HF_SIZE_FIGHTER) return 1.0f;
+  if (size == HF_SIZE_FRIGATE) return 0.50f;
+  if (size == HF_SIZE_DESTROYER) return 0.30f;
+  if (size == HF_SIZE_CRUISER) return 0.19f;
+  return 0.12f;
+}
+
+// And how fast the bow comes round. A hundred metres of hull does not pivot like
+// a dart: the manoeuvring thrusters are the same size on every class here, and
+// what changes is the lever arm they are fighting.
+static float player_turn_mul(const hf_battle *b) {
+  const int size = b->player_design.size;
+  if (size <= HF_SIZE_FIGHTER) return 1.0f;
+  if (size == HF_SIZE_FRIGATE) return 0.75f;
+  if (size == HF_SIZE_DESTROYER) return 0.55f;
+  if (size == HF_SIZE_CRUISER) return 0.40f;
+  return 0.30f;
+}
 // How hard the hull is slowed by nothing at all. The user asked for the ship to
 // be inertial, and this is the whole of it: at 1.85 the term below settles the
 // hull at accel/drag — 281 units a second — so releasing the thrust stops the
@@ -792,11 +825,16 @@ static void bot_input(hf_battle *b) {
         !b->enemies.items[sticky].ship.destroyed) {
       aim_target = &b->enemies.items[sticky].ship;
     }
-    const float dx = aim_target->x - b->player.x, dy = aim_target->y - b->player.y;
-    const float dist = sqrtf(dx * dx + dy * dy) + 1e-3f;
-    const float tof = dist / 760.0f; // a middling round speed
-    b->aim_x = aim_target->x + aim_target->vx * tof;
-    b->aim_y = aim_target->y + aim_target->vy * tof;
+    // The aim point is where the target *is*, and its velocity goes with it, so
+    // that each gun can lead by its own muzzle velocity. It used to be a point
+    // led here with a fixed "middling round speed" of 760 — which was wrong for
+    // every gun in the table and visibly wrong the moment the rounds got slower:
+    // measured, a bot with a 460 m/s gun aimed as if it were a 760 one and put
+    // its shells a hull's length behind a crossing fighter.
+    b->aim_x = aim_target->x;
+    b->aim_y = aim_target->y;
+    b->aim_vx = aim_target->vx;
+    b->aim_vy = aim_target->vy;
     b->aim_valid = true;
   }
 
@@ -2170,8 +2208,9 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
                      (b->player.design && b->player.design->n_hardpoints > 0);
 
   const float mass = player_mass_mul(b);
-  float ax = b->in_x * HF_PLAYER_ACCEL * mass;
-  float ay = b->in_y * HF_PLAYER_ACCEL * mass;
+  const float thrust = player_thrust_mul(b);
+  float ax = b->in_x * HF_PLAYER_ACCEL * thrust;
+  float ay = b->in_y * HF_PLAYER_ACCEL * thrust;
   if (keyed) {
     // Forward is where the bow points. `in_y` is negative for W, so the forward
     // component is its negation, and S backs her down on the forward thrusters
@@ -2179,8 +2218,8 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
     // and "slow astern" is the whole of what the sheet gives her for it.
     const float fwd = -b->in_y * (b->in_y > 0.0f ? HF_PLAYER_REVERSE_FRACTION : 1.0f);
     const float lat = b->in_x;
-    ax = (sinf(p->rot) * fwd + cosf(p->rot) * lat) * HF_PLAYER_ACCEL * mass;
-    ay = (-cosf(p->rot) * fwd + sinf(p->rot) * lat) * HF_PLAYER_ACCEL * mass;
+    ax = (sinf(p->rot) * fwd + cosf(p->rot) * lat) * HF_PLAYER_ACCEL * thrust;
+    ay = (-cosf(p->rot) * fwd + sinf(p->rot) * lat) * HF_PLAYER_ACCEL * thrust;
   }
   const float k = 1.0f / (1.0f + HF_PLAYER_DRAG * dt);
   p->vx = (p->vx + ax * dt) * k;
@@ -2209,7 +2248,7 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   const bool broadside = keyed;
   float want = p->rot;
   if (broadside && (b->in_turn > 0.01f || b->in_turn < -0.01f)) {
-    const float rate = HF_PLAYER_TURN * hf_ship_manoeuvre(p) * dt;
+    const float rate = HF_PLAYER_TURN * player_turn_mul(b) * hf_ship_manoeuvre(p) * dt;
     want = p->rot + (b->in_turn > 0.0f ? rate : -rate);
   } else if (b->aim_valid && !broadside) {
     want = atan2f(b->aim_x - p->x, -(b->aim_y - p->y));
@@ -2223,7 +2262,7 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   // modules like anything else: shoot them off and the ship stops answering the
   // stick as quickly. This is the whole of what makes them worth having — an
   // animated plume that cannot be damaged is decoration.
-  const float max_turn = HF_PLAYER_TURN * hf_ship_manoeuvre(p) * dt;
+  const float max_turn = HF_PLAYER_TURN * player_turn_mul(b) * hf_ship_manoeuvre(p) * dt;
   p->rot += (d > max_turn) ? max_turn : ((d < -max_turn) ? -max_turn : d);
 
   if (p->flash > 0.0f) p->flash = fmaxf(0.0f, p->flash - dt * 4.5f);
@@ -2448,7 +2487,11 @@ static void tick_weapons(hf_battle *b, SDL_Renderer *ren, float dt) {
     if (b->aim_valid && !flak_has_air) {
       tx = b->aim_x;
       ty = b->aim_y;
-      tvx = tvy = 0.0f;
+      // A person's crosshair has no velocity and the round goes where they point
+      // — that is the bargain the mouse makes. A bot's aim point carries the
+      // target's motion, because a bot has no hands to lead with.
+      tvx = b->aim_vx;
+      tvy = b->aim_vy;
       has_target = true;
     } else if (has_target) {
       // An aircraft has already been chosen; nothing below may override it.
