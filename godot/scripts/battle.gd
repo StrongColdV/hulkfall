@@ -393,11 +393,12 @@ var sky_gain := 1.0
 # A hundred-metre hull is 135 pixels long on screen at the simulation's own
 # zoom, which is the whole reason this exists: the sheet's panel lines are one
 # source pixel wide, so at 135 pixels they are a third of a screen pixel and
-# invisible. At 4x the same hull is 540 pixels and the sprite is being magnified
-# past its own 416, which is where the range stops. The step is a ratio, not an
-# amount, so a notch of the wheel feels the same at every magnification.
+# invisible. At 6x the same hull is 810 pixels, which is where a hull cut at
+# thirty-two pixels per cell reaches its own resolution; past that the game
+# would be magnifying its own pixels. The step is a ratio, not an amount, so a
+# notch of the wheel feels the same at every magnification.
 const ZOOM_MIN := 0.45
-const ZOOM_MAX := 4.0
+const ZOOM_MAX := 6.0
 const ZOOM_STEP := 1.22
 var zoom_gain := 1.0
 var zoom_want := 1.0

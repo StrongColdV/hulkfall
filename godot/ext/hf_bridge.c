@@ -123,7 +123,16 @@ static void mask_rebuild(hf_damage_mask *m, const hf_ship *s, uint32_t stamp) {
   m->gw = gw;
   m->gh = gh;
   m->margin = HF_SPRITE_MARGIN;
-  m->px_per_cell = HF_PX_PER_CELL;
+  // How far apart the cells are *in this hull's own artwork*, which is a
+  // property of the drawing and not of the constant. A generated hull is baked
+  // at HF_PX_PER_CELL, so for one of those the two are the same number; a drawn
+  // hull is baked at whatever density its drawing was cut at, which is
+  // `world_per_px` turned around. Sending the constant for both put the damage
+  // mask of any hull drawn at another density on the wrong cells — invisible
+  // while every drawing happened to be cut at sixteen, and wrong the moment one
+  // was not.
+  const float ppc = (d->world_per_px > 0.0f) ? 1.0f / d->world_per_px : (float)HF_PX_PER_CELL;
+  m->px_per_cell = (int)(ppc + 0.5f);
   m->stamp = stamp;
   m->hit = false;
   memset(m->rgba, 0, sizeof m->rgba);
