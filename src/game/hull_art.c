@@ -324,7 +324,12 @@ static void read_mounts(const char *text, hf_hull_art *a) {
     if (*p != '{') continue;
     const char *end = strchr(p, '}');
     if (!end) break;
-    char obj[256];
+    // Big enough for the whole object, and that is not a detail: an object
+    // longer than this window is *skipped entirely* rather than truncated, so a
+    // mount that grew one field too many silently stopped existing. Measured:
+    // adding the art patch to three gun mounts took the file from three guns to
+    // none, and the only symptom was a ship with no turrets on it.
+    char obj[512];
     const size_t n = (size_t)(end - p) + 1;
     if (n < sizeof obj) {
       memcpy(obj, p, n);
@@ -359,6 +364,32 @@ static void read_mounts(const char *text, hf_hull_art *a) {
           a->guns[a->n_guns].sep = sep;
           a->guns[a->n_guns].side = (side > 0.5f) ? 1 : ((side < -0.5f) ? -1 : 0);
           a->guns[a->n_guns].barrels = (barrels >= 2.0f) ? 2 : 1;
+          // The mount's own slice of the picture, in sprite pixels. Read but not
+          // yet used: the next step cuts these out of the hull sprite and erases
+          // them in it, so that a gun can be drawn turning — and so that a gun
+          // whose module has been shot off disappears from the hull instead of
+          // staying drawn on it.
+          {
+            const char *vp = json_value(obj, "vis");
+            float vx = 0.0f, vy = 0.0f, vw = 0.0f, vh = 0.0f;
+            if (vp && *vp == '{') {
+              char vobj[192];
+              const char *vend = strchr(vp, '}');
+              const size_t vn = vend ? (size_t)(vend - vp) + 1 : 0;
+              if (vn > 0 && vn < sizeof vobj) {
+                memcpy(vobj, vp, vn);
+                vobj[vn] = 0;
+                json_number(vobj, "x", &vx);
+                json_number(vobj, "y", &vy);
+                json_number(vobj, "w", &vw);
+                json_number(vobj, "h", &vh);
+              }
+            }
+            a->guns[a->n_guns].vis_x = (int)vx;
+            a->guns[a->n_guns].vis_y = (int)vy;
+            a->guns[a->n_guns].vis_w = (int)vw;
+            a->guns[a->n_guns].vis_h = (int)vh;
+          }
           a->n_guns++;
         } else if (!strcmp(type, "rcs") && a->n_rcs < 8) {
           a->rcs[a->n_rcs].x = x;
@@ -1086,6 +1117,11 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
 
     if (getenv("HF_DBG_ANATOMY")) {
       fprintf(stderr, "  mounts %s: %d declared, %d fixtures\n", a->name, out->n_hardpoints, out->n_fixtures);
+      for (int i = 0; i < a->n_guns; i++) {
+        if (a->guns[i].vis_w <= 0) continue;
+        fprintf(stderr, "    art patch %d: %d,%d %dx%d (mount at %.0f,%.0f)\n", i, a->guns[i].vis_x, a->guns[i].vis_y,
+                a->guns[i].vis_w, a->guns[i].vis_h, (double)a->guns[i].x, (double)a->guns[i].y);
+      }
       for (int i = 0; i < out->n_hardpoints; i++) {
         fprintf(stderr, "    mount %d: side %d, bearing %.2f, arc %.2f, traverse %.2f, %d barrel(s), module %d\n", i,
                 out->hardpoints[i].side, (double)out->hardpoints[i].bearing, (double)out->hardpoints[i].arc,

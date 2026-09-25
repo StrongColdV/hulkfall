@@ -102,6 +102,12 @@ typedef struct {
     float traverse;    // radians per second; 0 for the weapon's own
     int barrels;       // 1, or 2 for a twin mount that alternates
     float sep;         // sprite pixels between two barrels' centrelines
+    // The rectangle of the *artwork* that belongs to this mount and has to turn
+    // with it: a barbette and its barrels for a turret, an armoured pocket and a
+    // short barrel for a machine-gun nest. Zero width means the mount has none,
+    // which is every drawing made before this existed — those keep their guns
+    // baked into the hull, where they cannot move.
+    int vis_x, vis_y, vis_w, vis_h;
   } guns[16];
   int n_guns;
   // Manoeuvring thrusters: outboard, at the ends, where the lever arm is.

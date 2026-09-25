@@ -4664,6 +4664,18 @@ static void test_yard_player(hf_gfx *g) {
   check(hf_player_ship_at(HF_PLAYER_SHIPS_N)->hull == NULL, "yard player: the reserve hull names no drawing");
   check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0,
         "yard player: and the other drawings are still in the registry");
+  // Her guns' own slices of the picture, which is what will let a turret turn:
+  // three mounts, three patches, each one big enough to hold the thing it is.
+  if (idx >= 0) {
+    const hf_hull_art *art = &b.art.items[idx];
+    int patches = 0;
+    for (int i = 0; i < art->n_guns; i++) {
+      if (art->guns[i].vis_w > 0) patches++;
+    }
+    check(patches == 3, "yard player: each of her three mounts carries the art that turns with it");
+    check(art->n_guns == 3 && art->guns[0].vis_w > 120 && art->guns[0].vis_h > 200,
+          "yard player: and the turret's patch holds the whole barbette, not half of it");
+  }
   hf_battle_free(&b, g->ren);
 }
 
