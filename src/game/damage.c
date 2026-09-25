@@ -1782,7 +1782,10 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
   float pen_mul = 1.0f;
   {
     const hf_module *m = &s->design->mods[idx];
-    if (m->kind == HF_CELL_ARMOR_HEAVY && pen != HF_PEN_HEAVY) {
+    // Heavy plate refuses a *solid* round. It has nothing to refuse in a bolt of
+    // light: there is no angle for it to skate off and no mass for it to turn,
+    // so energy skips the whole business and arrives.
+    if (m->kind == HF_CELL_ARMOR_HEAVY && pen != HF_PEN_HEAVY && pen != HF_PEN_ENERGY) {
       // The outward normal of the plate, in the hull's frame. The hull is long
       // and thin, so the flank normal dominates: that is what makes a shot
       // into the side of an armoured hull the shot that bounces.

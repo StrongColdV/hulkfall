@@ -2001,6 +2001,61 @@ static void test_install(hf_gfx *g) {
   hf_battle_free(&b, g->ren);
 }
 
+// The bolt of light, and what it leaves behind.
+//
+// A blaster is not a faster bullet with a different colour: plate neither turns
+// it nor ricochets it, and what it touches keeps burning. The first half of that
+// is a table row and a penetration class; the second half is the destruction
+// model, and it is the half that changes what a fight is about — a hull that has
+// been shot with bolts is a hull with a fire in it, and a fire spreads on its
+// own.
+static void test_blaster_burn(hf_gfx *g) {
+  static hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 88, "idle", NULL)) {
+    check(false, "blaster: the run starts");
+    return;
+  }
+  b.n_weapons = 1;
+  hf_weapon_init(&b.weapons[0], HF_WPN_BLASTER);
+  hf_battle_rebind_mounts(&b);
+
+  hf_enemy *target = stage_duel(&b, g->ren, 240.0f, HF_SIZE_FRIGATE);
+  if (!target) {
+    check(false, "blaster: a target can be staged");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  target->ship.shield_max = target->ship.shield = 0.0f;
+  for (int i = 0; i < 600 && target->ship.burn <= 0.0f; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(target->ship.burn > 0.0f, "blaster: a bolt leaves what it hits burning");
+
+  // And the same round against heavy plate: no ricochet, because there is
+  // nothing solid in it to bounce. A kinetic round of the same size can be
+  // turned away; this one cannot, and that is the whole difference between the
+  // two ammunition types in the new world.
+  static hf_ship plate;
+  static hf_ship_design heavy;
+  if (!hf_ship_generate(&heavy, g->ren, &b.rng, HF_FACTION_HEGEMONY, HF_SIZE_DESTROYER)) {
+    check(false, "blaster: a hull to shoot at");
+    hf_battle_free(&b, g->ren);
+    return;
+  }
+  hf_ship_attach(&plate, &heavy, 0.0f, 0.0f, 0.0f);
+  int shot = 0, stopped = 0;
+  for (int i = 0; i < 400; i++) {
+    hf_hit_result r = hf_ship_damage(&plate, g->ren, plate.design->mods[i % plate.design->n_mods].wx,
+                                     plate.design->mods[i % plate.design->n_mods].wy, 40.0f, 0.0f, 1.0f, &b.rng,
+                                     HF_PEN_ENERGY);
+    if (!r.any_damage) continue;
+    shot++;
+    if (r.stopped == HF_STOP_RICOCHET) stopped++;
+  }
+  check(shot > 0 && stopped == 0, "blaster: and heavy plate does not ricochet it");
+  hf_ship_detach(&plate);
+  hf_ship_design_free(&heavy);
+  hf_battle_free(&b, g->ren);
+}
+
 // The two modal windows close.
 //
 // "The window for getting a level or choosing a module does not close during
@@ -7151,6 +7206,7 @@ static int run_selftest(void) {
   test_chest_screen(&g);
   test_material(&g);
   test_shields(&g);
+  test_blaster_burn(&g);
   test_shockwaves(&g);
   test_strike_craft(&g);
   test_archetypes(&g);

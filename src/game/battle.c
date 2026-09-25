@@ -1237,6 +1237,22 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
 
   b->mods_destroyed += (uint64_t)hit.mods_destroyed;
 
+  // A bolt of light sets alight what it touches.
+  //
+  // This is the destruction model's new condition, and it is the reason the
+  // blaster is a different weapon rather than a faster bullet. A kinetic round
+  // is finished when it stops: it has spent itself on a plate and the damage is
+  // over. A bolt is not — it arrives, it burns through, and the module it
+  // touched keeps burning afterwards, which is a thing the *ship* now has to
+  // deal with rather than a number that was subtracted from it. A fight between
+  // two ships armed with bolts is therefore a fight about heat and time, and one
+  // between a bolt and a gun is a fight about who can afford to be patient.
+  //
+  // Ignition is not a particle effect here: `burn` is a state of the hull that
+  // spreads, damages, and is drawn, and it has been in the model since the
+  // elemental rounds landed.
+  if (pen == HF_PEN_ENERGY && hit.damage_done > 0.0f) hf_ship_ignite_at(ship, wx, wy, 0.55f);
+
   // What a hit throws depends on what it hit. This is the whole reason the
   // material is a property of the hull rather than a palette swap: the same
   // damage model produces sparks and burning plating on a built ship, and
