@@ -569,6 +569,25 @@ int hf_bridge_meta_track(hf_bridge *br, int index, int32_t *out, int cap);
 int hf_bridge_meta_track_name(int index, char *out, int cap);
 int hf_bridge_meta_track_desc(int index, char *out, int cap);
 
+// What the player's guns are doing, one record per mount, for the overlay that
+// draws their arcs and their dispersion on the screen.
+//
+// Everything is in milliradians and in the hull's own frame, because the client
+// draws it and the client has no business knowing how a mount is stored: it
+// needs where a gun *can* shoot, where it *is* pointing, and how wide its
+// pattern is. `masked` is carried as a flag rather than left to be inferred from
+// silence, because "this gun cannot shoot because the turret is across it" is a
+// different thing from "this gun is reloading" and the player is owed the
+// difference.
+//
+// { id, hardpoint, side, masked, level, bearing_mrad, arc_mrad, aim_mrad, spread_mrad }
+#define HF_UI_GUN_STRIDE 9
+// Room for six mounts' worth of that record, which is more than any hull has
+// and is a buffer rather than a contract: a hull that declared more guns than
+// this would have its last mounts left out of the overlay and nothing else.
+#define HF_UI_GUN_CAP (6 * HF_UI_GUN_STRIDE)
+int hf_bridge_player_guns(hf_bridge *br, int32_t *out, int cap);
+
 // Per ship: { unlocked, cost, selected, faction, size, n_start_weapons }
 #define HF_UI_SHIP_STRIDE 6
 int hf_bridge_meta_ship(hf_bridge *br, int index, int32_t *out, int cap);

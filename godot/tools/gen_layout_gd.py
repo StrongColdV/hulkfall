@@ -74,6 +74,9 @@ WANTED_PREFIXES = (
     # had to reach the screen, and the script side was carrying its own copy of
     # both numbers — the same arrangement that once misread a projectile.
     "HF_UI_FIT_",
+    # The gun overlay's record, for the same reason and by the same precedent:
+    # the client draws the arcs, so the client has to know the stride.
+    "HF_UI_GUN_",
 )
 
 # HF_TICK_HZ is layout (the fixed simulation step) but HF_TICK_DT is written in

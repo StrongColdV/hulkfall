@@ -334,5 +334,8 @@ const HF_LOOT_INT_STRIDE := 2
 const HF_UI_FIT_HEADER := 9
 const HF_UI_FIT_STRIDE := 9
 
+# HF_UI_GUN
+const HF_UI_GUN_STRIDE := 9
+
 # derived
 const HF_TICK_DT := 1.0 / HF_TICK_HZ

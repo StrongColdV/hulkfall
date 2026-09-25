@@ -578,49 +578,37 @@ static bool dump_surface(const uint8_t *rgba, int w, int h, const char *path) {
 // the damage model and not a test drawing on a sprite.
 static int seed_scars(hf_bridge *br) {
   int hit = 0;
-  // How the scar seeding below is meant to be used, and how it is not: this was
-  // written to wear a hull down so the dump would have a wounded one to compare,
-  // and it does not work. Six light rounds leave modules at zero — the model
-  // kills a module rather than wearing it, which is why the mask's health field
-  // is 255 or 0 on every hull measured — and the wave system replaces a hull on
-  // the tick it dies, so every field read a second later is new ships.
+  // Wear a hull down so the dump has a wounded one to compare.
   //
-  // It is kept because it is the closest thing to a wounding tool the harness
-  // has and the next attempt starts from here, and because a future run that
-  // does find a wounded hull can be checked against the same dump.
+  // The first version of this fired six sixties at the middle of a hull and
+  // reported that the model "kills a module rather than wearing it". That was
+  // true of *that* gun: sixty damage against a module of fifty is a kill, and a
+  // killed module is not a wound — the mask reads health, and a dead module is
+  // zero. What the dump needs is plating with hit points left on it, so the
+  // damage is now the module's own maximum, applied at the module's own centre,
+  // with heavy penetration so that plate does not turn it away: half of it is
+  // spent on armour, and what reaches the module leaves it standing and marked.
   for (int s = 0; s < HF_ENEMY_MAX && hit < 4; s++) {
     hf_enemy *e = &br->battle.enemies.items[s];
     if (!e->alive || !e->ship.design || e->ship.n_alive <= 3) continue;
     const hf_ship_design *d = e->ship.design;
-    // At the hull, with a radius that reaches the modules, rather than at a
-    // module's own centre. Choosing a module and aiming at it is what the
-    // bridge's own debug path does and it did nothing here — twice, for two
-    // different reasons — and what this needs is not precision, it is a hull
-    // with worn plating in it.
     const int before = e->ship.n_alive;
-    // Light and repeated rather than one heavy round: seven hundred at once took
-    // a scout from thirty modules to three, and a hull that loses a module is
-    // *replaced* by the wave system on the same tick — so the field the dump
-    // then read was full of brand new ships with nothing wrong with them. What
-    // is wanted is plating that is worn, not a ship that has just died.
     int worn = 0;
-    for (int k = 0; k < 6; k++) {
-      hf_ship_damage(&e->ship, br->gfx.ren, e->ship.x, e->ship.y, 60.0f, 0.0f, 0.0f, &br->battle.rng,
-                     HF_PEN_LIGHT);
-    }
-    // The design is where the mask reads health from, so a hit that does not
-    // move it is a hit that did nothing as far as the picture is concerned.
-    // Counted here rather than assumed: "the scar seeding ran" and "the hull is
-    // worn" are two different statements and the dump needs the second.
-    for (int mm = 0; mm < d->n_mods; mm++) {
-      if (d->mods[mm].hp > 0 && d->mods[mm].hp < d->mods[mm].hp_max) worn++;
+    for (int k = 0; k < d->n_mods && worn < 3; k++) {
+      if (!e->ship.alive[k]) continue;
+      const hf_module *m = &d->mods[k];
+      const float amount = (float)m->hp_max;
+      const float cr = cosf(e->ship.rot), sr = sinf(e->ship.rot);
+      const float wx = e->ship.x + m->wx * cr - m->wy * sr;
+      const float wy = e->ship.y + m->wx * sr + m->wy * cr;
+      hf_ship_damage(&e->ship, br->gfx.ren, wx, wy, amount, 0.0f, 0.0f, &br->battle.rng, HF_PEN_HEAVY);
+      if (e->ship.alive[k] && d->mods[k].hp > 0 && d->mods[k].hp < d->mods[k].hp_max) worn++;
     }
     if (getenv("HF_DUMP_TRACE"))
       printf("  dump          '%s' %d modules, %d worn, %d alive\n", d->name ? d->name : "?", d->n_mods, worn,
              e->ship.n_alive);
-    if (getenv("HF_DUMP_TRACE"))
-      printf("  dump          '%s' %d -> %d modules alive\n", d->name ? d->name : "?", before, e->ship.n_alive);
-    hit++;
+    (void)before;
+    if (worn > 0) hit++;
   }
   return hit;
 }

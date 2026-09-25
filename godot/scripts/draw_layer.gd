@@ -53,6 +53,15 @@ var shields := true
 # them. The question "do the ships show fire out of the back" is a question about
 # a difference, and a difference needs both halves of it.
 var plumes := true
+# The gun overlay: what each of the player's mounts covers, where its barrels are
+# laid and how wide its pattern is — the arcs-and-dispersion picture, switched on
+# and off with a key while flying (G), and reachable from the command line with
+# --guns so a frame can be taken of it. It is a *reading* of the mount model
+# rather than decoration: a gun that is silent because the turret is across its
+# nest and a gun that is silent because it is still coming round look the same
+# from outside, and this is the difference drawn.
+var guns := false
+var gun_buf := PackedInt32Array()
 
 # What the hulls are lit by, in world space, refilled by gather_lights(). Held
 # here rather than in the lighting code because building the list means reading
@@ -111,7 +120,10 @@ func _draw() -> void:
 		Layer.BEHIND: _draw_behind()
 		Layer.DEBRIS: _draw_debris()
 		Layer.SHIPS: _draw_ships()
-		Layer.FRONT: _draw_front()
+		Layer.FRONT:
+			_draw_front()
+			if guns:
+				_draw_guns()
 
 # Where each float section begins. The header, camera and stats sections have
 # fixed sizes; everything after them is a running sum of the counts in the
@@ -1050,3 +1062,78 @@ func _blob(centre: Vector2, r: float, col: Color) -> void:
 # A line width in world units, floored so that a hairline round stays visible.
 func _lw(w: float) -> float:
 	return maxf(0.7, w)
+
+# ── the guns: arcs, bearings, dispersion ─────────────────────────────────────
+#
+# StarSector's weapon-arc overlay, plus the one thing it does not draw: the cone
+# each gun's own pattern spreads into. A mount's arc is what it *can* do; the
+# dispersion is what it will actually do with it, and on a hull whose guns are
+# laid by hand the second number is the one the player is really aiming with.
+#
+# Everything comes from the bridge in the hull's own frame: `bearing` is where the
+# mount's field is centred, `arc` is its half-width, `aim` is where the barrels
+# are right now and `spread` is the half-angle of the volley. The colour is the
+# state: green on target, amber still coming round, red masked by one of the
+# ship's own mounts laid across it.
+func _draw_guns() -> void:
+	var f: PackedFloat32Array = battle.floats
+	var i: PackedInt32Array = battle.ints
+	var psi := HulkfallBattle.SH_HEADER + HulkfallBattle.SH_CAMERA + HulkfallBattle.SH_STATS
+	# The player is the first ship in the list: the snapshot is built with the
+	# player's own hull in front of everything else.
+	var px := f[psi + HulkfallBattle.SH_X]
+	var py := f[psi + HulkfallBattle.SH_Y]
+	var rot := deg_to_rad(f[psi + HulkfallBattle.SH_ROT])
+	var length := f[psi + HulkfallBattle.SH_LENGTH]
+	# The buffer has to exist before the bridge can fill it: the extension writes
+	# into the array's own storage, and an array of length zero is a null pointer
+	# that comes back as "no guns" rather than as an error.
+	if gun_buf.size() < HulkfallBattle.GN_STRIDE * 6:
+		gun_buf.resize(HulkfallBattle.GN_STRIDE * 6)
+	var n := battle.sim.player_guns(gun_buf)
+	if n <= 0:
+		return
+	# The nose, as a bearing: every angle the bridge sends is measured off it.
+	var nose := rot - PI * 0.5
+	var at := Vector2(px, py)
+	var reach := length * 1.6
+	for g in n:
+		var b := g * HulkfallBattle.GN_STRIDE
+		var side := gun_buf[b + 1]
+		var masked := gun_buf[b + 2] != 0
+		var bearing := float(gun_buf[b + 3]) * 0.001
+		var arc := float(gun_buf[b + 4]) * 0.001
+		var aim := float(gun_buf[b + 5]) * 0.001
+		var spread := float(gun_buf[b + 6]) * 0.001
+		var err := absf(angle_difference(nose + aim, nose + bearing))
+		var col := Color(0.45, 1.0, 0.55) # on target
+		if masked:
+			col = Color(1.0, 0.35, 0.30)
+		elif err > 0.08:
+			col = Color(1.0, 0.78, 0.30)
+		# What the mount covers: a wedge from the hull's centre out to its reach.
+		_fan(at, nose + bearing - arc, nose + bearing + arc, reach,
+				Color(col.r, col.g, col.b, 0.05))
+		# What the volley will do inside it: the dispersion cone about the barrel.
+		_fan(at, nose + aim - spread, nose + aim + spread, reach * 0.55,
+				Color(col.r, col.g, col.b, 0.14))
+		# And the barrel itself.
+		var far := at + Vector2(cos(nose + aim), sin(nose + aim)) * reach
+		draw_line(at, far, Color(col.r, col.g, col.b, 0.72), 1.2)
+		# The nest's own mark, so which side a masked gun is on is readable.
+		if side != 0:
+			draw_circle(at + Vector2(cos(nose + bearing), sin(nose + bearing)) * (length * 0.5), 3.0, col)
+
+# One wedge, as a fan of triangles. `from` and `to` are bearings, `radius` is how
+# far the wedge reaches.
+func _fan(at: Vector2, from: float, to: float, radius: float, col: Color) -> void:
+	var steps := 10
+	var pts := PackedVector2Array()
+	pts.append(at)
+	for s in steps + 1:
+		var a := lerpf(from, to, float(s) / float(steps))
+		pts.append(at + Vector2(cos(a), sin(a)) * radius)
+	var cols := PackedColorArray()
+	for p in pts.size():
+		cols.append(col)
+	draw_polygon(pts, cols)

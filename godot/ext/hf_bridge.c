@@ -1353,6 +1353,35 @@ static hf_meta *meta_of(hf_bridge *br) {
   return &br->meta;
 }
 
+int hf_bridge_player_guns(hf_bridge *br, int32_t *out, int cap) {
+  if (!out || !br->running) return 0;
+  const hf_battle *b = &br->battle;
+  const hf_ship_design *d = b->player.design;
+  int n = 0;
+  for (int i = 0; i < b->n_weapons && (n + 1) * HF_UI_GUN_STRIDE <= cap; i++) {
+    const hf_weapon *w = &b->weapons[i];
+    const hf_weapon_def *def = &HF_WEAPONS[w->id];
+    const bool declared = d && w->hardpoint >= 0 && w->hardpoint < d->n_hardpoints;
+    const hf_hardpoint *hp = declared ? &d->hardpoints[w->hardpoint] : NULL;
+    const float nose = b->player.rot - 1.5707963f;
+    float laid = w->aim - nose;
+    while (laid > 3.14159265f) laid -= 6.28318531f;
+    while (laid < -3.14159265f) laid += 6.28318531f;
+    int32_t *g = out + n * HF_UI_GUN_STRIDE;
+    g[0] = (int32_t)w->id;
+    g[1] = (int32_t)w->hardpoint;
+    g[2] = hp ? (int32_t)hp->side : 0;
+    g[3] = w->masked ? 1 : 0;
+    g[4] = (int32_t)w->level;
+    g[5] = (int32_t)((hp ? hp->bearing : 0.0f) * 1000.0f);
+    g[6] = (int32_t)((hp ? hp->arc : def->arc) * 1000.0f);
+    g[7] = (int32_t)(laid * 1000.0f);
+    g[8] = (int32_t)(def->spread_rad * 1000.0f);
+    n++;
+  }
+  return n;
+}
+
 int hf_bridge_meta_state(hf_bridge *br, int32_t *out, int cap) {
   if (!br->running || !out || cap < HF_UI_META_HEADER) return 0;
   const hf_meta *m = meta_of(br);

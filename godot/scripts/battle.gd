@@ -115,6 +115,9 @@ const SH_FUSE := L.HF_SSH_FUSE
 # nil for its own nodes two hundred thousand times in forty-five seconds.
 const SH_MANOEUVRE := L.HF_SSH_MANOEUVRE
 const SI_STRIDE := L.HF_SHIP_INT_STRIDE
+# The gun overlay's record: {id, hardpoint, side, masked, level, bearing, arc,
+# aim, spread}, milliradians for the four angles. See hf_bridge_player_guns.
+const GN_STRIDE := L.HF_UI_GUN_STRIDE
 const SI_SPRITE := L.HF_SSI_SPRITE
 const SI_FLAGS := L.HF_SSI_FLAGS
 const SI_TIER := L.HF_SSI_TIER
@@ -400,6 +403,11 @@ var sky_gain := 1.0
 const ZOOM_MIN := 0.45
 const ZOOM_MAX := 6.0
 const ZOOM_STEP := 1.22
+# The gun overlay: what each mount covers, where its barrels are laid and how
+# wide the volley spreads. Off by default — it is a reading instrument, not a
+# HUD — and toggled with G.
+var show_guns := false
+
 var zoom_gain := 1.0
 var zoom_want := 1.0
 # What a screenshot run waits for before it freezes. `cards`, `chest` and `over`
@@ -462,6 +470,10 @@ func _parse_args() -> void:
 			# touched, so the frame is still the frame that second produced.
 			zoom_gain = float(args[i + 1])
 			zoom_want = zoom_gain
+		elif args[i] == "--guns":
+			# The gun overlay on from the first frame, so a frame can be taken of
+			# it. The key that toggles it while flying is G.
+			show_guns = true
 		elif args[i] == "--styles":
 			stage_styles = true
 		elif args[i] == "--blast" and i + 1 < args.size():
@@ -1235,6 +1247,9 @@ func _make_layer(node_name: String, which: int, additive: bool) -> Node2D:
 	node.set("wash", _wash)
 	node.set("shields", _shields)
 	node.set("plumes", _plumes)
+	# The gun overlay belongs to the front layer: it is drawn over the hulls and
+	# it uses the same world transform they do.
+	node.set("guns", show_guns)
 	if additive:
 		var mat := CanvasItemMaterial.new()
 		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
@@ -1362,6 +1377,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.keycode == KEY_R:
 		zoom_want = 1.0
+		return
+	if event.keycode == KEY_G:
+		# The gun overlay: arcs, bearings and dispersion. A reading instrument
+		# rather than a HUD, so it is on a key and starts off. It is drawn by the
+		# front layer, which is the one that has the camera's own transform.
+		show_guns = not show_guns
+		glow_front.guns = show_guns
 		return
 	if _key_debug:
 		# The raw return value and the buffer contents, not just the boolean: a
