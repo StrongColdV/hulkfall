@@ -23,6 +23,27 @@ both are checked rather than assumed:
     tools/slice-filia.py SHEET.png --out yard/filia-hull.png --grid 12x26
     tools/slice-filia.py SHEET.png            # measure only, write nothing
 
+The shipped hull was cut from the artist's own top-down render — not from the
+seven-panel sheet, which is why `--alpha` is the path taken: the render is RGBA
+with a transparent background, so its alpha *is* the silhouette and nothing has
+to be guessed about leader lines or dimension text. The numbers below are what
+the tool printed when the file in assets/ships/player was made:
+
+    tools/slice-filia.py 39e87245-....png --alpha 8 --grid 12x26 --cell 32 \
+        --out assets/ships/player/FILIA.png
+
+    hull: 809x1625 px, aspect 2.01 long/short, fill 74%,
+          symmetric to 99.9% (centre drift 11.0 px)
+    fitted to 12x26 cells at 32 px = 384x832 px,
+          sheet scale 47% x 51% y, sprite 384x832 with 0 px margin
+
+Sixteen pixels to the cell was the first trial and it only holds up to 3x zoom;
+at 32 the panel lines and the plating on the turret are still there at 6x, which
+is as far in as the camera goes. The 12x26 grid is the sheet's own — 46 units of
+beam across twelve columns of 3.85 — so the drawing is squeezed 8% across to fit
+it. The alternative was a grid that matches the render and contradicts the
+sheet, and the sheet is the document.
+
 The background is taken from the sheet's own commonest colour; the ship is the
 largest connected blob of everything that is not it. Leader lines, arrows,
 dimension text and the neighbouring panels all fall out of that for free,
