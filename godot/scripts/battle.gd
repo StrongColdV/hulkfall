@@ -384,7 +384,23 @@ var _hide_behind := false
 var _hide_front := false
 var _hide_ships := false
 var sky_gain := 1.0
+# The camera's magnification, as a factor over whatever the simulation asked
+# for. The simulation owns `zoom` — it is part of the frame and of the balance —
+# so the player's zoom rides on top as a separate number and never writes back
+# into the run: a screenshot taken while zoomed in is still the second it was
+# taken at.
+#
+# A hundred-metre hull is 135 pixels long on screen at the simulation's own
+# zoom, which is the whole reason this exists: the sheet's panel lines are one
+# source pixel wide, so at 135 pixels they are a third of a screen pixel and
+# invisible. At 4x the same hull is 540 pixels and the sprite is being magnified
+# past its own 416, which is where the range stops. The step is a ratio, not an
+# amount, so a notch of the wheel feels the same at every magnification.
+const ZOOM_MIN := 0.45
+const ZOOM_MAX := 4.0
+const ZOOM_STEP := 1.22
 var zoom_gain := 1.0
+var zoom_want := 1.0
 # What a screenshot run waits for before it freezes. `cards`, `chest` and `over`
 # wait for a screen; `shield`, `shield-low`, `shield-break` and `shield-rise`
 # wait for a state of the player's bubble, which lasts a fraction of a second
@@ -444,6 +460,7 @@ func _parse_args() -> void:
 			# being looked at is a hundred pixels across. The simulation is not
 			# touched, so the frame is still the frame that second produced.
 			zoom_gain = float(args[i + 1])
+			zoom_want = zoom_gain
 		elif args[i] == "--styles":
 			stage_styles = true
 		elif args[i] == "--blast" and i + 1 < args.size():
@@ -1301,7 +1318,7 @@ func _process(delta: float) -> void:
 
 	_sync_sprites()
 	_sync_hulls()
-	_update_camera()
+	_update_camera(delta)
 	_update_sky()
 
 	debris_layer.queue_redraw()
@@ -1326,7 +1343,24 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if hangar == null or hangar.is_open():
 		return
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			zoom_want = clampf(zoom_want * ZOOM_STEP, ZOOM_MIN, ZOOM_MAX)
+			get_viewport().set_input_as_handled()
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			zoom_want = clampf(zoom_want / ZOOM_STEP, ZOOM_MIN, ZOOM_MAX)
+			get_viewport().set_input_as_handled()
+		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	if event.keycode == KEY_EQUAL or event.keycode == KEY_KP_ADD:
+		zoom_want = clampf(zoom_want * ZOOM_STEP, ZOOM_MIN, ZOOM_MAX)
+		return
+	if event.keycode == KEY_MINUS or event.keycode == KEY_KP_SUBTRACT:
+		zoom_want = clampf(zoom_want / ZOOM_STEP, ZOOM_MIN, ZOOM_MAX)
+		return
+	if event.keycode == KEY_R:
+		zoom_want = 1.0
 		return
 	if _key_debug:
 		# The raw return value and the buffer contents, not just the boolean: a
@@ -1946,7 +1980,7 @@ func _prune_textures() -> void:
 		membranes.erase(handle)
 		extents.erase(handle)
 
-func _update_camera() -> void:
+func _update_camera(delta: float) -> void:
 	camera.position = Vector2(floats[CAM + C_X], floats[CAM + C_Y])
 	# The camera's own offset carries the shake, so the world moves under a
 	# steady interface rather than the interface shaking with it.
@@ -1956,6 +1990,13 @@ func _update_camera() -> void:
 		camera.offset = Vector2(sin(phase * 1.7), cos(phase * 2.3)) * shake * 26.0
 	else:
 		camera.offset = Vector2.ZERO
+	# Eased, and with the same curve whatever the frame rate: the exponential
+	# form is what makes a quarter of a second of settling come out at sixty
+	# frames and at six hundred alike.
+	var settle := 1.0 - exp(-14.0 * delta)
+	zoom_gain = lerpf(zoom_gain, zoom_want, settle)
+	if absf(zoom_gain - zoom_want) < 0.0005:
+		zoom_gain = zoom_want
 	var z := floats[CAM + C_ZOOM] * zoom_gain
 	camera.zoom = Vector2(z, z)
 
