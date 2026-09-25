@@ -33,6 +33,9 @@
 // a game.
 #define HF_PLAYER_DRAG 0.15f
 #define HF_PLAYER_TURN 7.0f
+// Astern, on the forward manoeuvring thrusters: a third of the ahead power, and
+// that is the whole of it. See tick_player.
+#define HF_PLAYER_REVERSE_FRACTION 0.34f
 #define HF_PLAYER_SHIELD 140.0f
 #define HF_PLAYER_ARMOR 160.0f
 // Points of shield per second once the delay has elapsed. Fast enough that
@@ -875,6 +878,28 @@ static void bot_input(hf_battle *b) {
   if (len > 1.0f) {
     b->in_x /= len;
     b->in_y /= len;
+  }
+
+  // A hull with mounts of its own is steered rather than pointed, and a bot has
+  // to steer it: it has no hands, and the axes it just wrote mean "forward" and
+  // "sideways" once the helm is in the player's hands. So the same intent is
+  // expressed twice — as a course to hold and as a pair of thrusters — and the
+  // hull is brought round onto the target, which is what a person does with a
+  // ship whose guns are on rings and whose nests face aft.
+  if (b->player.design && b->player.design->n_hardpoints > 0) {
+    const float world_x = b->in_x, world_y = b->in_y;
+    const float want = atan2f(t->x - b->player.x, -(t->y - b->player.y));
+    float turn = want - b->player.rot;
+    while (turn > 3.14159265f) turn -= 6.28318531f;
+    while (turn < -3.14159265f) turn += 6.28318531f;
+    // Proportional, clamped: a bot that slams the helm over is a bot that
+    // circles its target instead of closing on it.
+    b->in_turn = fmaxf(-1.0f, fminf(1.0f, turn * 2.0f));
+    const float cr = cosf(b->player.rot), sr = sinf(b->player.rot);
+    const float fwd = world_x * sinf(b->player.rot) - world_y * cosf(b->player.rot);
+    const float lat = world_x * cr + world_y * sr;
+    b->in_x = lat;
+    b->in_y = -fwd;
   }
 }
 
@@ -2112,11 +2137,30 @@ void hf_battle_abandon_run(hf_battle *b) {
 static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   hf_ship *p = &b->player;
 
-  // Thrust is in world axes: the player strafes while the nose stays on the
-  // target, which is what makes a warship with side-mounted guns read
-  // correctly from above.
-  const float ax = b->in_x * HF_PLAYER_ACCEL;
-  const float ay = b->in_y * HF_PLAYER_ACCEL;
+  // A hull with guns of its own is steered, not pointed.
+  //
+  // The two kinds of ship in this game are handled differently on purpose. A
+  // hull whose guns are bolted to it is flown like a twin-stick shooter: the
+  // nose follows the pointer and WASD slides it about in world axes. A hull
+  // whose guns are *mounts* — which is what a declared hardpoint means, and what
+  // Filia is — has its barrels aimed by the pointer and its course set by the
+  // helm: W and S along her own keel, A and D on the manoeuvring thrusters. The
+  // pointer is a gun aim, not a course.
+  const bool keyed = hf_fit_is_broadside(b->weapons, b->n_weapons) ||
+                     (b->player.design && b->player.design->n_hardpoints > 0);
+
+  float ax = b->in_x * HF_PLAYER_ACCEL;
+  float ay = b->in_y * HF_PLAYER_ACCEL;
+  if (keyed) {
+    // Forward is where the bow points. `in_y` is negative for W, so the forward
+    // component is its negation, and S backs her down on the forward thrusters
+    // at a third of the power: a hundred-metre hull does not reverse like a car,
+    // and "slow astern" is the whole of what the sheet gives her for it.
+    const float fwd = -b->in_y * (b->in_y > 0.0f ? HF_PLAYER_REVERSE_FRACTION : 1.0f);
+    const float lat = b->in_x;
+    ax = (sinf(p->rot) * fwd + cosf(p->rot) * lat) * HF_PLAYER_ACCEL;
+    ay = (-cosf(p->rot) * fwd + sinf(p->rot) * lat) * HF_PLAYER_ACCEL;
+  }
   const float k = 1.0f / (1.0f + HF_PLAYER_DRAG * dt);
   p->vx = (p->vx + ax * dt) * k;
   p->vy = (p->vy + ay * dt) * k;
@@ -2140,7 +2184,7 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   // and owns the decision; otherwise the pointer steers, as it always has. A fit
   // built around barbettes never steers with the pointer — a broadside fights
   // where it is pointed and the cursor is a gun aim, not a course.
-  const bool broadside = hf_fit_is_broadside(b->weapons, b->n_weapons);
+  const bool broadside = keyed;
   float want = p->rot;
   if (broadside && (b->in_turn > 0.01f || b->in_turn < -0.01f)) {
     const float rate = HF_PLAYER_TURN * hf_ship_manoeuvre(p) * dt;

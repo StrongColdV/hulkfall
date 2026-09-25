@@ -4541,6 +4541,76 @@ static void test_broadside_arc(void) {
   check(hf_fit_is_broadside(mixed, 2), "broadside: and one barbette aboard is enough to change the handling");
 }
 
+// The helm of a hull whose guns are mounts.
+//
+// Filia's sheet gives her controls as plainly as it gives her guns: W ahead, A
+// and D on the manoeuvring thrusters, S a very slow astern on the forward ones,
+// and the turrets following the pointer. That is a different ship to fly from
+// one whose guns are bolted down — the pointer is a gun aim rather than a course
+// — and it is the difference between a capital that can keep its guns on a
+// target while it moves and one that has to choose between the two.
+static void test_helm(hf_gfx *g) {
+  static hf_battle b;
+  if (!hf_battle_init(&b, g->ren, 71, "idle", NULL)) {
+    check(false, "helm: the battle starts");
+    return;
+  }
+  // A person at the controls and nothing to shoot at: what is under test is the
+  // helm, not the fight. The idle pilot is cleared rather than set because it
+  // writes zeroes into the axes every tick.
+  b.bot = NULL;
+  b.spawn_enabled = false;
+  for (int i = 0; i < HF_ENEMY_MAX; i++) {
+    if (b.enemies.items[i].ship.design) hf_ship_detach(&b.enemies.items[i].ship);
+    memset(&b.enemies.items[i], 0, sizeof b.enemies.items[i]);
+  }
+  b.enemies.live = 0;
+  b.interactive = true;
+  b.aim_valid = false;
+  check(b.player.design && b.player.design->n_hardpoints > 0, "helm: the player's hull declares its own mounts");
+
+  // Ahead. She starts with her bow up the screen, so she must gain speed along
+  // -y and not along +x: the axes are the ship's, not the world's.
+  b.in_x = 0.0f;
+  b.in_y = -1.0f;
+  b.in_turn = 0.0f;
+  for (int i = 0; i < 30; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  const float fwd = sqrtf(b.player.vx * b.player.vx + b.player.vy * b.player.vy);
+  check(fwd > 20.0f && b.player.vy < -20.0f && fabsf(b.player.vx) < 6.0f,
+        "helm: W drives her along her own keel, not along the world's axis");
+
+  // Astern: the forward manoeuvring thrusters, and slow.
+  b.player.vx = b.player.vy = 0.0f;
+  b.in_y = 1.0f;
+  for (int i = 0; i < 30; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  const float rev = sqrtf(b.player.vx * b.player.vx + b.player.vy * b.player.vy);
+  check(rev > 1.0f && rev < fwd * 0.7f, "helm: and S is a slow astern, not a reverse gear");
+
+  // The pointer is a gun aim, not a course: with the crosshair out to starboard
+  // and no key touched, the hull holds its heading while the barrels come round
+  // onto it.
+  b.player.vx = b.player.vy = 0.0f;
+  b.in_y = 0.0f;
+  b.aim_valid = true;
+  b.aim_x = b.player.x + 400.0f;
+  b.aim_y = b.player.y;
+  const float rot_before = b.player.rot;
+  for (int i = 0; i < 90; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(fabsf(b.player.rot - rot_before) < 0.06f, "helm: the pointer does not turn her");
+  {
+    float off = b.weapons[0].aim - (b.player.rot - 1.5707963f);
+    while (off > 3.14159265f) off -= 6.28318531f;
+    while (off < -3.14159265f) off += 6.28318531f;
+    check(fabsf(off - 1.5707963f) < 0.12f, "helm: and her turret does come round onto it");
+  }
+
+  // And A and D are what turns her.
+  b.in_turn = 1.0f;
+  for (int i = 0; i < 30; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
+  check(fabsf(b.player.rot - rot_before) > 0.10f, "helm: A and D are what turns her");
+  hf_battle_free(&b, g->ren);
+}
+
 // The player flying a drawing.
 //
 // The last step of the shipyard: a hull the author drew is chosen in the hangar
@@ -7194,6 +7264,7 @@ static int run_selftest(void) {
   test_yard_player(&g);
   test_drawn_breakup(&g);
   test_broadside_arc();
+  test_helm(&g);
   test_trigger(&g);
   test_orbits_circle(&g);
   test_system_degradation(&g);
