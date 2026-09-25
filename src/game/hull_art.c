@@ -1154,6 +1154,64 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   // carried the pirate carriers.
   if (out->n_hardpoints == 0) hf_ship_place_decks_for_class(out);
 
+  // The mounts' own art, cut out of the drawing before the hull is wrapped.
+  //
+  // Two things happen here and they have to happen together: the patch is copied
+  // out, and the same rectangle is erased in the hull. Erasing is what makes a
+  // turret *turn* — the hull underneath must not still have the old one painted
+  // on it — and it is also what makes a shot-off mount disappear from the ship
+  // instead of staying drawn on it.
+  //
+  // Behind a switch for now, while the drawing half is being built: with the
+  // patch cut and nothing drawing it, the ship would simply have no turret.
+  // `HF_MOUNT_ART=1` turns it on, the test turns it on, and the default flips
+  // the moment the client draws the patches.
+  {
+    const bool cut = getenv("HF_MOUNT_ART") && getenv("HF_MOUNT_ART")[0] == '1';
+    for (int i = 0; i < HF_HARDPOINT_MAX; i++) {
+      out->mount_surf[i] = NULL;
+      out->mount_art[i] = NULL;
+      out->mount_pivot_x[i] = out->mount_pivot_y[i] = 0;
+      out->mount_art_w[i] = out->mount_art_h[i] = 0;
+    }
+    if (cut) {
+      for (int i = 0; i < a->n_guns && i < HF_HARDPOINT_MAX; i++) {
+        if (a->guns[i].vis_w <= 0 || a->guns[i].vis_h <= 0) continue;
+        // The patch belongs to the mount that stands there, and a hull whose
+        // mounts were dropped (no field of fire declared) has nothing to cut for.
+        int hp_index = -1;
+        for (int k = 0; k < out->n_hardpoints; k++) {
+          const hf_module *m = &out->mods[out->hardpoints[k].mod];
+          const int mpx = (int)((float)m->px + (float)m->pw * 0.5f);
+          const int mpy = (int)((float)m->py + (float)m->ph * 0.5f);
+          if (abs(mpx - (int)a->guns[i].x) <= (int)a->grid.cell && abs(mpy - (int)a->guns[i].y) <= (int)a->grid.cell) {
+            hp_index = k;
+            break;
+          }
+        }
+        if (hp_index < 0) continue;
+        SDL_Surface *patch = SDL_CreateSurface(a->guns[i].vis_w, a->guns[i].vis_h,
+                                               SDL_PIXELFORMAT_RGBA32);
+        if (!patch) continue;
+        SDL_Rect src = {a->guns[i].vis_x, a->guns[i].vis_y, a->guns[i].vis_w, a->guns[i].vis_h};
+        if (!SDL_BlitSurface(a->sprite, &src, patch, NULL)) {
+          SDL_DestroySurface(patch);
+          continue;
+        }
+        // And out of the hull: filled with transparent, which for RGBA32 is a
+        // mapped zero rather than a memset of black.
+        const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(a->sprite->format);
+        SDL_FillSurfaceRect(a->sprite, &src, fmt ? SDL_MapRGBA(fmt, NULL, 0, 0, 0, 0) : 0);
+        out->mount_surf[hp_index] = patch;
+        out->mount_art[hp_index] = hf_sprite_from_surface(ren, patch);
+        out->mount_pivot_x[hp_index] = (int16_t)(a->guns[i].x - (float)a->guns[i].vis_x);
+        out->mount_pivot_y[hp_index] = (int16_t)(a->guns[i].y - (float)a->guns[i].vis_y);
+        out->mount_art_w[hp_index] = (int16_t)a->guns[i].vis_w;
+        out->mount_art_h[hp_index] = (int16_t)a->guns[i].vis_h;
+      }
+    }
+  }
+
   out->sprite = hf_sprite_from_surface(ren, a->sprite);
   if (!out->sprite) return false;
   out->sprite_w = a->sprite->w;

@@ -283,6 +283,20 @@ typedef struct {
   int n_hardpoints;
   hf_hardpoint hardpoints[HF_HARDPOINT_MAX];
 
+  // The art that turns with each mount, cut out of the hull's own drawing.
+  //
+  // Owned by the design, and that is not a detail: `hf_sprite` deliberately does
+  // not own the surface it wraps — it hands the pixels back out — so the surface
+  // has to belong to somebody, and the somebody is the design that cut it. The
+  // sprite is freed with it.
+  //
+  // `pivot_x, pivot_y` are the mount's own position *inside the patch*, in the
+  // patch's pixels: the point it turns about.
+  SDL_Surface *mount_surf[HF_HARDPOINT_MAX];
+  hf_sprite *mount_art[HF_HARDPOINT_MAX];
+  int16_t mount_pivot_x[HF_HARDPOINT_MAX], mount_pivot_y[HF_HARDPOINT_MAX];
+  int16_t mount_art_w[HF_HARDPOINT_MAX], mount_art_h[HF_HARDPOINT_MAX];
+
   // Where the ship's engines and its manoeuvring thrusters actually are, in the
   // hull's own frame.
   //

@@ -4622,6 +4622,15 @@ static void test_helm(hf_gfx *g) {
 // names a drawing the registry does not have falls back to a generated hull with
 // the right name on it, and nothing on the screen says so.
 static void test_yard_player(hf_gfx *g) {
+  // The mount patches, cut out of her own drawing. This is the half of "the
+  // turret turns" that is measurable without a renderer: the art that belongs to
+  // a mount is copied out, and the same rectangle is erased in the hull — the
+  // hull must not still have the old turret painted on it, or a turning turret
+  // would leave a second one behind.
+  //
+  // Switched on for this test only, while the drawing half is being built: with
+  // the patch cut and nothing drawing it yet, the ship would have no turret.
+  setenv("HF_MOUNT_ART", "1", 1);
   // Filia is in the roster now, so this checks the whole seam rather than half
   // of it: the roster names a drawing, the drawing loads, and the run flies
   // *that* drawing. The failure it is written against is the quiet one — a hull
@@ -4661,9 +4670,52 @@ static void test_yard_player(hf_gfx *g) {
         "yard player: and a machine gun in each of the two stern nests");
   // The reserve hull is still there for a roster that has nothing, and it names
   // no drawing — which is how a run told to fly it gets a generated ship.
+  // The patches themselves: three of them, the turret's as big as the barbette,
+  // each pivoting on its own mount.
+  if (b.player.design != NULL) {
+    const hf_ship_design *d = b.player.design;
+    int patched = 0;
+    for (int i = 0; i < d->n_hardpoints; i++) {
+      if (d->mount_art[i] && d->mount_surf[i]) patched++;
+    }
+    check(patched == 3, "yard player: each mount's own art is cut out of the drawing");
+    check(d->mount_art_w[0] == 175 && d->mount_art_h[0] == 265,
+          "yard player: and the turret's patch is the whole barbette");
+    check(d->mount_pivot_x[0] == 192 - 105 && d->mount_pivot_y[0] == 360 - 205,
+          "yard player: turning about the mount itself, not about the corner of the patch");
+  }
+  // And it is out of the hull: the rectangle is empty in the drawing the run is
+  // flying, while the flank beside it is not.
+  if (idx >= 0) {
+    const SDL_Surface *surf = b.art.items[idx].sprite;
+    const SDL_PixelFormatDetails *fmt = surf ? SDL_GetPixelFormatDetails(surf->format) : NULL;
+    int inside = 0, beside = 0;
+    if (surf && fmt) {
+      for (int y = 205; y < 470; y += 7) {
+        for (int x = 105; x < 280; x += 7) {
+          uint8_t r = 0, g2 = 0, b2 = 0, a = 0;
+          const uint32_t px = *(const uint32_t *)((const uint8_t *)surf->pixels + (size_t)y * surf->pitch +
+                                                 (size_t)x * 4);
+          SDL_GetRGBA(px, fmt, NULL, &r, &g2, &b2, &a);
+          if (a > 127) inside++;
+        }
+        if (y < 470) {
+          for (int x = 0; x < 105; x += 7) {
+            uint8_t r = 0, g2 = 0, b2 = 0, a = 0;
+            const uint32_t px = *(const uint32_t *)((const uint8_t *)surf->pixels + (size_t)y * surf->pitch +
+                                                   (size_t)x * 4);
+            SDL_GetRGBA(px, fmt, NULL, &r, &g2, &b2, &a);
+            if (a > 127) beside++;
+          }
+        }
+      }
+    }
+    check(inside == 0 && beside > 100, "yard player: and the patch is gone from the hull it was cut from");
+  }
   check(hf_player_ship_at(HF_PLAYER_SHIPS_N)->hull == NULL, "yard player: the reserve hull names no drawing");
   check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0,
         "yard player: and the other drawings are still in the registry");
+  unsetenv("HF_MOUNT_ART");
   // Her guns' own slices of the picture, which is what will let a turret turn:
   // three mounts, three patches, each one big enough to hold the thing it is.
   if (idx >= 0) {

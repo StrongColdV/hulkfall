@@ -1525,6 +1525,15 @@ bool hf_named_hull_generate(hf_ship_design *d, SDL_Renderer *ren, int index) {
 }
 
 void hf_ship_design_free(hf_ship_design *d) {
+  // The mounts' art belongs to the design: the surfaces were cut for it and the
+  // sprites wrap those surfaces. Freeing one without the other is either a leak
+  // or a dangling wrapper.
+  for (int i = 0; i < HF_HARDPOINT_MAX; i++) {
+    if (d->mount_art[i]) hf_sprite_free(d->mount_art[i]);
+    if (d->mount_surf[i]) SDL_DestroySurface(d->mount_surf[i]);
+    d->mount_art[i] = NULL;
+    d->mount_surf[i] = NULL;
+  }
   if (!d) return;
   if (d->sprite) hf_sprite_free(d->sprite);
   d->sprite = NULL;
