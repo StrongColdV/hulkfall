@@ -81,6 +81,7 @@ void hf_ship_heal(hf_ship *s) {
   if (!d) return;
   for (int i = 0; i < d->n_mods; i++) {
     s->hp[i] = (uint8_t)(d->mods[i].hp_max > 255 ? 255 : d->mods[i].hp_max);
+    s->hp_ceil[i] = s->hp[i];
     s->alive[i] = 1;
   }
   s->n_alive = d->n_mods;
@@ -117,6 +118,7 @@ void hf_ship_scale(hf_ship *s, float module_mul, float shield_mul, float armor_m
     if (hp > 255) hp = 255;
     if (hp < 1) hp = 1;
     s->hp[i] = (uint8_t)hp;
+    s->hp_ceil[i] = (uint8_t)hp;
   }
   s->shield_max *= shield_mul;
   s->shield = s->shield_max;

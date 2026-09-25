@@ -219,6 +219,11 @@ typedef struct {
 } hf_hardpoint;
 
 #define HF_HARDPOINT_MAX 8
+// Engines and manoeuvring thrusters together: a drawn hull can carry up to eight
+// of each, and eight plus four is more than any hull has ever had.
+#define HF_FIXTURE_MAX 16
+#define HF_FIX_ENGINE 0
+#define HF_FIX_RCS 1
 
 typedef struct {
   hf_faction faction;
@@ -277,6 +282,23 @@ typedef struct {
   // her two nests are light barbettes that are already on the target.
   int n_hardpoints;
   hf_hardpoint hardpoints[HF_HARDPOINT_MAX];
+
+  // Where the ship's engines and its manoeuvring thrusters actually are, in the
+  // hull's own frame.
+  //
+  // The drawing says so and the file that came with it says so — the mounts in a
+  // hull's JSON are the author's own coordinates — and until this existed
+  // nothing downstream of the loader could see them: the renderer hung one plume
+  // off the stern of the sprite and sprayed the manoeuvring puffs off its
+  // outline, which on a hull whose nozzles are two thirds of the way across the
+  // transom puts the flame out of the ship's middle and the thrusters in empty
+  // space behind it. The player's report was exactly that.
+  struct {
+    float wx, wy;
+    float radius; // world units, the nozzle's own size, for the plume
+    uint8_t kind; // HF_FIX_ENGINE or HF_FIX_RCS
+  } fixtures[HF_FIXTURE_MAX];
+  int n_fixtures;
 
   // The finished hull, contour included. A damaged instance copies this and
   // cuts holes into the copy, which is why there is no second un-contoured

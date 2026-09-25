@@ -173,7 +173,37 @@ static int fuse_run(uint64_t seed, const char *bot, float seconds, fuse_stats *s
   hf_bridge br;
   if (!hf_bridge_start(&br, seed, bot, 1600, 900)) return 0;
   const int ticks = (int)(seconds * HF_TICK_HZ);
+  const bool dumping = getenv("HF_DUMP_DAMAGE") && *getenv("HF_DUMP_DAMAGE");
   for (int t = 0; t < ticks; t++) {
+    // A dump run keeps the player alive.
+    //
+    // What the dump is for is *enemy* hulls wearing their own damaged artwork,
+    // and its window is two minutes of a fight the player is not obliged to
+    // survive — measured, she does not, and a field with no ships in it dumps
+    // nothing at all (the reader then reported "-888 hulls carry a wound", which
+    // is a reading of uninitialised memory rather than of a fleet). The hull the
+    // player flies is not what is being compared, so she is kept in one piece
+    // and the comparison gets the field it needs.
+    if (dumping) {
+      // And the field is staged rather than left to the waves.
+      //
+      // The dump is about enemy hulls wearing their own damaged artwork, and it
+      // is read at the last tick of a two-minute fight. Left to itself that
+      // fight is whatever the wave plan produces: measured at seed 7, the player
+      // is dead well before the end — and a run that has ended has no field to
+      // dump at all, which the reader reported as "-888 hulls carry a wound", a
+      // reading of memory rather than of a fleet. So a dump run stops the
+      // spawner, stages a handful of hulls at a distance, and keeps the player in
+      // one piece: everything the comparison needs and nothing it does not.
+      if (t == 60) {
+        br.battle.spawn_enabled = false;
+        for (int i = 0; i < 6 && i < br.battle.n_designs; i++) {
+          const int idx = (i * 3) % br.battle.n_designs;
+          hf_battle_spawn_enemy(&br.battle, br.gfx.ren, idx, 320.0f + 60.0f * (float)i);
+        }
+      }
+      hf_ship_heal(&br.battle.player);
+    }
     hf_bridge_step(&br, HF_TICK_DT);
     hf_bridge_snapshot(&br, f32, HF_SNAP_FLOAT_CAP, i32, HF_SNAP_INT_CAP);
     fuse_tick(&br, f32, i32, t, st);
@@ -601,7 +631,7 @@ static int seed_scars(hf_bridge *br) {
       const float cr = cosf(e->ship.rot), sr = sinf(e->ship.rot);
       const float wx = e->ship.x + m->wx * cr - m->wy * sr;
       const float wy = e->ship.y + m->wx * sr + m->wy * cr;
-      hf_ship_damage(&e->ship, br->gfx.ren, wx, wy, amount, 0.0f, 0.0f, &br->battle.rng, HF_PEN_HEAVY);
+      hf_ship_damage(&e->ship, br->gfx.ren, wx, wy, amount * 0.5f, 0.0f, 0.0f, &br->battle.rng, HF_PEN_HEAVY);
       if (e->ship.alive[k] && d->mods[k].hp > 0 && d->mods[k].hp < d->mods[k].hp_max) worn++;
     }
     if (getenv("HF_DUMP_TRACE"))
@@ -616,7 +646,19 @@ static int seed_scars(hf_bridge *br) {
 static bool dump_damage(hf_bridge *br, const char *dir, int index, int handle, int design);
 
 static int dump_wounded(hf_bridge *br, const float *f32, const int32_t *i32, const char *dir) {
-  const int n_ships = (int)f32[HF_SNAP_HEADER + HF_SH_N_SHIPS];
+  // The counts are the first fields of the *header*, at the front of the buffer:
+  // `f32[HF_SH_N_SHIPS]`, not `f32[HF_SNAP_HEADER + HF_SH_N_SHIPS]`. The offset
+  // was there and it read the camera's y as a ship count — which is a coordinate
+  // in the thousands, so the loop walked off the end of the ship section reading
+  // handles out of whatever was next, and the reader reported "0 of -888 hulls
+  // carry a wound". It appeared to work while the camera happened to sit at a
+  // small positive y, which is the worst kind of check: one that passes by luck
+  // and cannot say why it failed when the luck runs out.
+  int n_ships = (int)f32[HF_SH_N_SHIPS];
+  if (n_ships < 0 || n_ships > HF_SNAP_MAX_SHIPS) {
+    if (getenv("HF_DUMP_TRACE")) printf("  dump          ship count %d is not a count\n", n_ships);
+    n_ships = 0;
+  }
   int dumped = 0;
   int hurt = 0;
   for (int s = 0; s < n_ships; s++) {
@@ -834,6 +876,13 @@ int main(int argc, char **argv) {
     if (t == ticks - 1) {
       const char *dir = getenv("HF_DUMP_DAMAGE");
       if (dir && *dir) {
+        // Wounded in the same tick it is dumped.
+        //
+        // Seeding scars early and hoping they are still there at the end does
+        // not survive contact with the fight: a wounded hull is a hull the
+        // player's guns then finish, and the dump then has nothing to compare.
+        // The wound and the reading belong together.
+        seed_scars(&br);
         // Worn first, then dumped: a module in this game dies rather than
         // wearing down, so a field left to itself has holes and no scars.
         last_floats = hf_bridge_snapshot(&br, f32, HF_SNAP_FLOAT_CAP, i32, HF_SNAP_INT_CAP);

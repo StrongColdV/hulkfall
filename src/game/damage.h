@@ -243,6 +243,11 @@ typedef struct {
   uint8_t ripple_cursor;
 
   uint8_t hp[HF_MOD_MAX];
+  // What each module's hit points were when this hull was fitted — the ceiling
+  // `hp` is measured against. Kept because the design's own `hp_max` is only the
+  // table row: a run's upgrades scale a module up, and an interface that divided
+  // by the table would show a ship at a hundred and ten per cent of its hull.
+  uint8_t hp_ceil[HF_MOD_MAX];
   uint8_t alive[HF_MOD_MAX];
   int n_alive;
   // The module count the last structural check was made at. Connectivity is the

@@ -28,7 +28,7 @@ const HF_SNAP_SHIP := 24
 const HF_SNAP_SHOCK := 8
 const HF_SNAP_SHOT := 14
 const HF_SNAP_SHOTFX := 10
-const HF_SNAP_STATS := 16
+const HF_SNAP_STATS := 20
 const HF_SNAP_STRIKE := 8
 const HF_SNAP_STRIKE_INT_STRIDE := 2
 const HF_SNAP_VERSION := 10
@@ -60,6 +60,8 @@ const HF_SS_CHESTS := 14
 const HF_SS_CHUNKS := 8
 const HF_SS_ELITES := 15
 const HF_SS_HULL_FRAC := 0
+const HF_SS_HULL_HP := 16
+const HF_SS_HULL_HP_MAX := 17
 const HF_SS_KILLS := 6
 const HF_SS_LEVEL := 4
 const HF_SS_MODS_DESTROYED := 7
@@ -67,6 +69,8 @@ const HF_SS_N_WEAPONS := 12
 const HF_SS_PENDING_LEVELS := 13
 const HF_SS_PHASE_POWER := 11
 const HF_SS_SHIELD_FRAC := 1
+const HF_SS_SHIELD_HP := 18
+const HF_SS_SHIELD_HP_MAX := 19
 const HF_SS_SHIELD_STATE := 2
 const HF_SS_SURVIVED := 10
 const HF_SS_XP_FRAC := 5
@@ -336,6 +340,9 @@ const HF_UI_FIT_STRIDE := 9
 
 # HF_UI_GUN
 const HF_UI_GUN_STRIDE := 9
+
+# HF_UI_FIX
+const HF_UI_FIX_STRIDE := 7
 
 # derived
 const HF_TICK_DT := 1.0 / HF_TICK_HZ

@@ -22,6 +22,21 @@
 // overruns every correction is worse than one that feels light.
 #define HF_PLAYER_ACCEL 520.0f
 #define HF_PLAYER_MAX_SPEED 260.0f
+// And neither does it stop or turn like one. These two constants were measured
+// on a fighter and were then applied to every hull in the game, which made a
+// hundred-metre citadel as nimble as a scout: the player's own report is
+// "корабль при этом очень быстрый", and they are right — mass has to cost
+// something. The multiplier falls with the class, from a fighter's 1.0 to a
+// capital's 0.55, and it is applied to thrust and to top speed and not to the
+// turn rate (which the manoeuvring thrusters already govern).
+static float player_mass_mul(const hf_battle *b) {
+  const int size = b->player_design.size;
+  if (size <= HF_SIZE_FIGHTER) return 1.0f;
+  if (size == HF_SIZE_FRIGATE) return 0.88f;
+  if (size == HF_SIZE_DESTROYER) return 0.76f;
+  if (size == HF_SIZE_CRUISER) return 0.65f;
+  return 0.55f;
+}
 // How hard the hull is slowed by nothing at all. The user asked for the ship to
 // be inertial, and this is the whole of it: at 1.85 the term below settles the
 // hull at accel/drag — 281 units a second — so releasing the thrust stops the
@@ -1276,7 +1291,12 @@ static bool apply_hit(hf_battle *b, SDL_Renderer *ren, hf_ship *ship, bool is_pl
   // Ignition is not a particle effect here: `burn` is a state of the hull that
   // spreads, damages, and is drawn, and it has been in the model since the
   // elemental rounds landed.
-  if (pen == HF_PEN_ENERGY && hit.damage_done > 0.0f) hf_ship_ignite_at(ship, wx, wy, 0.55f);
+  // Not every bolt: a fire per hit meant a burning hull per hit, and the field
+  // fills with them — the cost is in the fire simulation and in the particles,
+  // and the player's report was that the game got slower. A bolt lights what it
+  // hits when it hits it *properly*, which is the same rule the incendiary mod
+  // uses and the same rule a fire needs to be worth watching.
+  if (pen == HF_PEN_ENERGY && hit.damage_done >= 7.0f) hf_ship_ignite_at(ship, wx, wy, 0.5f);
 
   // What a hit throws depends on what it hit. This is the whole reason the
   // material is a property of the hull rather than a palette swap: the same
@@ -2149,8 +2169,9 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   const bool keyed = hf_fit_is_broadside(b->weapons, b->n_weapons) ||
                      (b->player.design && b->player.design->n_hardpoints > 0);
 
-  float ax = b->in_x * HF_PLAYER_ACCEL;
-  float ay = b->in_y * HF_PLAYER_ACCEL;
+  const float mass = player_mass_mul(b);
+  float ax = b->in_x * HF_PLAYER_ACCEL * mass;
+  float ay = b->in_y * HF_PLAYER_ACCEL * mass;
   if (keyed) {
     // Forward is where the bow points. `in_y` is negative for W, so the forward
     // component is its negation, and S backs her down on the forward thrusters
@@ -2158,16 +2179,17 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
     // and "slow astern" is the whole of what the sheet gives her for it.
     const float fwd = -b->in_y * (b->in_y > 0.0f ? HF_PLAYER_REVERSE_FRACTION : 1.0f);
     const float lat = b->in_x;
-    ax = (sinf(p->rot) * fwd + cosf(p->rot) * lat) * HF_PLAYER_ACCEL;
-    ay = (-cosf(p->rot) * fwd + sinf(p->rot) * lat) * HF_PLAYER_ACCEL;
+    ax = (sinf(p->rot) * fwd + cosf(p->rot) * lat) * HF_PLAYER_ACCEL * mass;
+    ay = (-cosf(p->rot) * fwd + sinf(p->rot) * lat) * HF_PLAYER_ACCEL * mass;
   }
   const float k = 1.0f / (1.0f + HF_PLAYER_DRAG * dt);
   p->vx = (p->vx + ax * dt) * k;
   p->vy = (p->vy + ay * dt) * k;
 
   const float sp2 = p->vx * p->vx + p->vy * p->vy;
-  if (sp2 > HF_PLAYER_MAX_SPEED * HF_PLAYER_MAX_SPEED) {
-    const float s = HF_PLAYER_MAX_SPEED / sqrtf(sp2);
+  const float vmax = HF_PLAYER_MAX_SPEED * mass;
+  if (sp2 > vmax * vmax) {
+    const float s = vmax / sqrtf(sp2);
     p->vx *= s;
     p->vy *= s;
   }

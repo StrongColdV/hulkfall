@@ -1061,8 +1061,31 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
       hp->sep = a->guns[i].sep * world_per_px;
       hp->mod = (int8_t)m;
     }
+    // The engines and the manoeuvring thrusters, in the same frame: the drawing
+    // is centred on its own bounding box and a cell of the grid is `cell` world
+    // units, so a mount's pixel position becomes a position on the ship.
+    {
+      const float mid_x = (float)a->grid.x0 + (float)a->grid.cols * a->grid.cell * 0.5f;
+      const float mid_y = (float)a->grid.y0 + (float)a->grid.rows * a->grid.cell * 0.5f;
+      out->n_fixtures = 0;
+      for (int i = 0; i < a->n_engines && out->n_fixtures < HF_FIXTURE_MAX; i++) {
+        out->fixtures[out->n_fixtures].wx = (a->engines[i].x - mid_x) * world_per_px;
+        out->fixtures[out->n_fixtures].wy = (a->engines[i].y - mid_y) * world_per_px;
+        out->fixtures[out->n_fixtures].radius = a->engines[i].r * world_per_px;
+        out->fixtures[out->n_fixtures].kind = HF_FIX_ENGINE;
+        out->n_fixtures++;
+      }
+      for (int i = 0; i < a->n_rcs && out->n_fixtures < HF_FIXTURE_MAX; i++) {
+        out->fixtures[out->n_fixtures].wx = (a->rcs[i].x - mid_x) * world_per_px;
+        out->fixtures[out->n_fixtures].wy = (a->rcs[i].y - mid_y) * world_per_px;
+        out->fixtures[out->n_fixtures].radius = a->rcs[i].r * world_per_px;
+        out->fixtures[out->n_fixtures].kind = HF_FIX_RCS;
+        out->n_fixtures++;
+      }
+    }
+
     if (getenv("HF_DBG_ANATOMY")) {
-      fprintf(stderr, "  mounts %s: %d declared\n", a->name, out->n_hardpoints);
+      fprintf(stderr, "  mounts %s: %d declared, %d fixtures\n", a->name, out->n_hardpoints, out->n_fixtures);
       for (int i = 0; i < out->n_hardpoints; i++) {
         fprintf(stderr, "    mount %d: side %d, bearing %.2f, arc %.2f, traverse %.2f, %d barrel(s), module %d\n", i,
                 out->hardpoints[i].side, (double)out->hardpoints[i].bearing, (double)out->hardpoints[i].arc,
@@ -1083,7 +1106,17 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   // two capitals in level one — a carrier by class, and the first capital the
   // player meets — could not launch a wing, and a player flying one could not
   // either.
-  hf_ship_place_decks_for_class(out);
+  // A hull that declares its own mounts has said what it carries, and the deck
+  // guess is for the hulls that have not.
+  //
+  // `hf_ship_place_decks_for_class` reads three straight rows of edge amidships
+  // and calls it a flight deck — a good guess about a drawing nobody has
+  // described, and a wrong one about a ship whose sheet lists its armament as
+  // three guns and nothing else. The player's own words: "у корабля ещё не
+  // должно быть истребителей". So a declared hull keeps what its section map
+  // says, and a hull with no map and no mounts keeps the guess that has always
+  // carried the pirate carriers.
+  if (out->n_hardpoints == 0) hf_ship_place_decks_for_class(out);
 
   out->sprite = hf_sprite_from_surface(ren, a->sprite);
   if (!out->sprite) return false;

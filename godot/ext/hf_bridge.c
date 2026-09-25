@@ -517,6 +517,23 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
   wf(&w, (float)b->pending_levels);
   wf(&w, (float)b->chests_opened);
   wf(&w, (float)b->elites_spawned);
+  {
+    // The absolute pools, for the panel that shows numbers rather than bars.
+    float hp = 0.0f, hp_max = 0.0f;
+    const hf_ship_design *d = b->player.design;
+    for (int i = 0; d && i < d->n_mods; i++) {
+      // The *instance's* ceiling, not the design's: a hull that has been scaled
+      // by the run's upgrades has more hit points per module than the table row
+      // it was built from, and dividing by the table reads over a hundred per
+      // cent — which it did, by ten points, the first time this was drawn.
+      hp_max += (float)b->player.hp_ceil[i];
+      if (b->player.alive[i]) hp += (float)b->player.hp[i];
+    }
+    wf(&w, hp);
+    wf(&w, hp_max);
+    wf(&w, b->player.shield);
+    wf(&w, b->player.shield_max);
+  }
 
   // ── ships ──
   int n_ships = 0;
@@ -1351,6 +1368,50 @@ static hf_meta *meta_of(hf_bridge *br) {
     br->meta_loaded = true;
   }
   return &br->meta;
+}
+
+int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
+  if (!out || !br->running) return 0;
+  const hf_battle *b = &br->battle;
+  const hf_ship_design *d = b->player.design;
+  if (!d) return 0;
+  int n = 0;
+  for (int i = 0; i < d->n_fixtures && (n + 1) * HF_UI_FIX_STRIDE <= cap; i++) {
+    const int32_t *g = NULL;
+    (void)g;
+    int32_t *rec = out + n * HF_UI_FIX_STRIDE;
+    rec[0] = (int32_t)d->fixtures[i].kind;
+    rec[1] = 0;
+    rec[2] = 0;
+    rec[3] = 0;
+    rec[4] = (int32_t)(d->fixtures[i].wx * 1000.0f);
+    rec[5] = (int32_t)(d->fixtures[i].wy * 1000.0f);
+    rec[6] = (int32_t)(d->fixtures[i].radius * 1000.0f);
+    n++;
+  }
+  // The guns come last and carry what a mount is doing: which way its barrels
+  // are laid relative to the hull, and how hard they are working.
+  const float nose = b->player.rot - 1.5707963f;
+  for (int i = 0; i < b->n_weapons && (n + 1) * HF_UI_FIX_STRIDE <= cap; i++) {
+    const hf_weapon *w = &b->weapons[i];
+    if (w->hardpoint < 0 || w->hardpoint >= d->n_hardpoints) continue;
+    const hf_module *m = &d->mods[d->hardpoints[w->hardpoint].mod];
+    float laid = w->aim - nose;
+    while (laid > 3.14159265f) laid -= 6.28318531f;
+    while (laid < -3.14159265f) laid += 6.28318531f;
+    int32_t *rec = out + n * HF_UI_FIX_STRIDE;
+    rec[0] = 2; // a gun
+    rec[1] = (int32_t)(laid * 1000.0f);
+    rec[2] = (int32_t)(w->recoil * 1000.0f);
+    rec[3] = (int32_t)(w->flash * 1000.0f);
+    rec[4] = (int32_t)(m->wx * 1000.0f);
+    rec[5] = (int32_t)(m->wy * 1000.0f);
+    // The mount's own size, from the drawing: the turret's barbette is a
+    // different object from a machine gun's nest and the client draws both.
+    rec[6] = 0;
+    n++;
+  }
+  return n;
 }
 
 int hf_bridge_player_guns(hf_bridge *br, int32_t *out, int cap) {

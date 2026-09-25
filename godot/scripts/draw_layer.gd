@@ -62,6 +62,14 @@ var plumes := true
 # from outside, and this is the difference drawn.
 var guns := false
 var gun_buf := PackedInt32Array()
+# Where the hull's engines, thrusters and guns are, straight from the drawing's
+# own mount list. See _draw_player_drive.
+var fix_buf := PackedInt32Array()
+# How many fixture records the player's hull has this frame, and whether her
+# drive is drawn from them rather than from the generic stern plume. A member
+# rather than a local because the plume pass and the pass that draws them are in
+# two different functions — which is what a scope error here looks like.
+var player_fix := 0
 
 # What the hulls are lit by, in world space, refilled by gather_lights(). Held
 # here rather than in the lighting code because building the list means reading
@@ -323,7 +331,17 @@ func _draw_behind() -> void:
 	# bright tail reads correctly even where the nozzle is not exactly right.
 	var n_ships := int(f[HulkfallBattle.H_N_SHIPS])
 	var ships_at := _ships_at()
+	# The player's own drive is drawn from her mount list, further down, when the
+	# drawing has one — which Filia's does, and every hull that came off a
+	# generator does not.
+	player_fix = 0
+	if plumes and battle.sim != null:
+		if fix_buf.size() < HulkfallBattle.FIX_STRIDE * 24:
+			fix_buf.resize(HulkfallBattle.FIX_STRIDE * 24)
+		player_fix = battle.sim.player_fixtures(fix_buf)
 	for s in n_ships if plumes else 0:
+		if s == 0 and player_fix > 0:
+			continue
 		var b := ships_at + s * HulkfallBattle.SH_SHIP
 		# The hull's artwork handle: the extent below is cached under it, and the
 		# flame has to know where the hull it belongs to actually ends. This loop
@@ -434,6 +452,18 @@ func _draw_behind() -> void:
 				draw_texture_rect(soft, Rect2(-rsize * 0.45, -rsize * 0.45, rsize * 0.9, rsize * 0.9), false,
 						Color(1.0, 0.80, 0.52, (0.16 + 0.30 * lean) * (1.0 - 0.35 * float(k))))
 				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	if plumes and player_fix > 0:
+		# The player's own drive, at the places her drawing puts it: two nozzles
+		# either side of the stern grate, eight thrusters inside the hull, and a
+		# flash at each gun. See _draw_player_drive.
+		var pb := ships_at
+		_draw_player_drive(
+				Vector2(f[pb + HulkfallBattle.SH_X], f[pb + HulkfallBattle.SH_Y]),
+				deg_to_rad(f[pb + HulkfallBattle.SH_ROT]),
+				clampf(sqrt(f[pb + HulkfallBattle.SH_VX] * f[pb + HulkfallBattle.SH_VX] +
+						f[pb + HulkfallBattle.SH_VY] * f[pb + HulkfallBattle.SH_VY]) / 240.0, 0.16, 1.0),
+				f[pb + HulkfallBattle.SH_LENGTH])
 
 # ── wreckage ─────────────────────────────────────────────────────────────────
 
@@ -1137,3 +1167,65 @@ func _fan(at: Vector2, from: float, to: float, radius: float, col: Color) -> voi
 	for p in pts.size():
 		cols.append(col)
 	draw_polygon(pts, cols)
+
+
+# ── the player's own drive, at the places the drawing puts it ────────────────
+#
+# The plume used to hang off the stern of the sprite and the manoeuvring puffs
+# off its outline, because the renderer had no idea where the engines were: the
+# snapshot carried no mount positions at all. On Filia that is visibly wrong —
+# her two nozzles sit either side of a stern grate, so the flame came out of the
+# middle of the transom, and her thrusters are *inside* the hull, so the puffs
+# appeared in empty space behind her. The player reported all three.
+#
+# Everything here comes from the hull's own JSON: engines, manoeuvring thrusters
+# and gun mounts, in world units in the hull's frame.
+func _draw_player_drive(pos: Vector2, rot: float, push: float, length: float) -> void:
+	var n := battle.sim.player_fixtures(fix_buf)
+	for g in n:
+		var rec := g * HulkfallBattle.FIX_STRIDE
+		var kind := fix_buf[rec + 0]
+		var aim := float(fix_buf[rec + 1]) * 0.001
+		var recoil := float(fix_buf[rec + 2]) * 0.001
+		var flash := float(fix_buf[rec + 3]) * 0.001
+		var at := pos + Vector2(float(fix_buf[rec + 4]) * 0.001, float(fix_buf[rec + 5]) * 0.001).rotated(rot)
+		var r := float(fix_buf[rec + 6]) * 0.001
+		if kind == 0:
+			# An engine: three layers, narrow across and long aft, sized from the
+			# nozzle the drawing shows rather than from the hull's width.
+			var size := maxf(r * 1.15, length * 0.035) * (0.7 + 0.9 * push)
+			var ex := rot + PI # aft, in world
+			draw_set_transform(at, ex, Vector2(1.05, 1.0 + 1.4 * push))
+			draw_texture_rect(soft, Rect2(-size * 2.1, -size * 2.1, size * 4.2, size * 4.2), false,
+					Color(1.0, 0.42, 0.13, 0.09 + 0.11 * push))
+			draw_set_transform(at, ex, Vector2(0.62, 0.75 + 0.9 * push))
+			draw_texture_rect(soft, Rect2(-size, -size, size * 2.0, size * 2.0), false,
+					Color(1.0, 0.58, 0.20, 0.30 + 0.38 * push))
+			draw_set_transform(at, ex, Vector2(0.40, 0.6 + 0.8 * push))
+			draw_texture_rect(soft, Rect2(-size * 0.5, -size * 0.5, size, size), false,
+					Color(1.0, 0.95, 0.82, 0.44 + 0.40 * push))
+		elif kind == 1:
+			# A manoeuvring thruster, drawing out of the hull's own flank: the
+			# exhaust leaves along the radius the mount sits on, so a thruster on
+			# the port bow pushes the bow to starboard, which is what the
+			# simulation does with it.
+			var outward := atan2(at.y - pos.y, at.x - pos.x)
+			var lean := clampf(absf(push - 0.25) * 1.6, 0.0, 1.0)
+			var psize := maxf(r * 0.9, length * 0.012) * (0.7 + 0.7 * lean)
+			draw_set_transform(at, outward, Vector2(0.7, 0.45 + 0.75 * lean))
+			draw_texture_rect(soft, Rect2(-psize, -psize, psize * 2.0, psize * 2.0), false,
+					Color(1.0, 0.72, 0.42, 0.16 + 0.30 * lean))
+		else:
+			# A gun: the flash and the barrel's run-out, in the hull's frame. The
+			# barrels themselves are drawn by the mount layer, which turns.
+			if flash > 0.02:
+				var muzzle := at + Vector2(cos(rot + aim), sin(rot + aim)) * (length * 0.10)
+				draw_set_transform(muzzle, rot + aim, Vector2(1.0, 1.0))
+				draw_texture_rect(soft, Rect2(-r * 2.4, -r * 2.4, r * 4.8, r * 4.8), false,
+						Color(1.0, 0.86, 0.52, 0.30 * flash))
+			if recoil > 0.02:
+				var back := at - Vector2(cos(rot + aim), sin(rot + aim)) * (recoil * length * 0.02)
+				draw_set_transform(back, rot + aim, Vector2(0.5, 0.5))
+				draw_texture_rect(soft, Rect2(-r, -r, r * 2.0, r * 2.0), false,
+						Color(1.0, 0.75, 0.35, 0.10 * recoil))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

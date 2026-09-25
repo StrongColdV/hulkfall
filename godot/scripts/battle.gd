@@ -118,6 +118,15 @@ const SI_STRIDE := L.HF_SHIP_INT_STRIDE
 # The gun overlay's record: {id, hardpoint, side, masked, level, bearing, arc,
 # aim, spread}, milliradians for the four angles. See hf_bridge_player_guns.
 const GN_STRIDE := L.HF_UI_GUN_STRIDE
+# The ship's own pools, as numbers: what the info panel shows beside the bars.
+# A bar is a fraction and nothing else, and "70% of the hull" is two different
+# states of a ship built out of modules — see the panel in hud.gd.
+# The hull's own mounts: engines, thrusters, guns. See hf_bridge_player_fixtures.
+const FIX_STRIDE := L.HF_UI_FIX_STRIDE
+const HF_SS_HULL_HP := L.HF_SS_HULL_HP
+const HF_SS_HULL_HP_MAX := L.HF_SS_HULL_HP_MAX
+const HF_SS_SHIELD_HP := L.HF_SS_SHIELD_HP
+const HF_SS_SHIELD_HP_MAX := L.HF_SS_SHIELD_HP_MAX
 const SI_SPRITE := L.HF_SSI_SPRITE
 const SI_FLAGS := L.HF_SSI_FLAGS
 const SI_TIER := L.HF_SSI_TIER
@@ -407,6 +416,9 @@ const ZOOM_STEP := 1.22
 # wide the volley spreads. Off by default — it is a reading instrument, not a
 # HUD — and toggled with G.
 var show_guns := false
+# The ship's numbers panel: hit points and shield as figures rather than as bars,
+# in the StarSector manner. Toggled with I, and on from --info for a frame.
+var show_info := false
 
 var zoom_gain := 1.0
 var zoom_want := 1.0
@@ -470,6 +482,8 @@ func _parse_args() -> void:
 			# touched, so the frame is still the frame that second produced.
 			zoom_gain = float(args[i + 1])
 			zoom_want = zoom_gain
+		elif args[i] == "--info":
+			show_info = true
 		elif args[i] == "--guns":
 			# The gun overlay on from the first frame, so a frame can be taken of
 			# it. The key that toggles it while flying is G.
@@ -1377,6 +1391,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.keycode == KEY_R:
 		zoom_want = 1.0
+		return
+	if event.keycode == KEY_I:
+		# The ship's numbers: how much hull is left, out of how much.
+		show_info = not show_info
+		hud.queue_redraw()
 		return
 	if event.keycode == KEY_G:
 		# The gun overlay: arcs, bearings and dispersion. A reading instrument

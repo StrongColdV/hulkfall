@@ -51,7 +51,14 @@
 // the buffer without knowing how many of anything there were.
 #define HF_SNAP_HEADER 18
 #define HF_SNAP_CAMERA 8
-#define HF_SNAP_STATS 16
+// The stats block: everything the interface needs that is not the world. It is
+// written by hf_bridge.c in the order of HF_SS_*, and the sections after it are
+// a running sum of counts and strides — so this number and that enum have to
+// agree, and a field added to one and not the other shifts every ship in the
+// snapshot. That is not a crash: the client reads ship records out of the stats
+// block and draws a world with nothing in it, which is exactly what a missing
+// starfield and a blank screen turn out to be.
+#define HF_SNAP_STATS 20
 #define HF_SNAP_SHIP 24
 #define HF_SNAP_SHOT 14
 #define HF_SNAP_FX 12
@@ -109,6 +116,17 @@ enum {
   HF_SS_PENDING_LEVELS,
   HF_SS_CHESTS,
   HF_SS_ELITES,
+  // What the ship has left, in numbers rather than as a bar.
+  //
+  // The interface has always carried the *fractions* — a bar is a fraction and
+  // nothing else — and the question a player asks when the shooting stops is the
+  // absolute one: how much hull is left, out of how much. For a hull built out of
+  // modules that is the sum over the living ones, which is the ship's hit points
+  // in the sense the genre means it, and the shield is its own pool.
+  HF_SS_HULL_HP,
+  HF_SS_HULL_HP_MAX,
+  HF_SS_SHIELD_HP,
+  HF_SS_SHIELD_HP_MAX,
 };
 
 // ship[i], plus an integer mirror in the int array carrying the sprite handle
@@ -587,6 +605,21 @@ int hf_bridge_meta_track_desc(int index, char *out, int cap);
 // this would have its last mounts left out of the overlay and nothing else.
 #define HF_UI_GUN_CAP (6 * HF_UI_GUN_STRIDE)
 int hf_bridge_player_guns(hf_bridge *br, int32_t *out, int cap);
+
+// What the hull is wearing, one record per engine, manoeuvring thruster and gun:
+// where it is in the hull's own frame, how big it is, what it is doing.
+//
+// These exist because the renderer had none of it. A plume was hung off the
+// stern of the *sprite* and a manoeuvring puff off its outline, which on a hull
+// whose nozzles sit two thirds of the way across the transom puts the flame out
+// of the ship's middle and the thrusters in empty space behind it — the player's
+// report, and the reason the drawing's own mount coordinates are now carried all
+// the way to the screen.
+//
+// { kind, aim_mrad, recoil_milli, flash_milli, wx_milli, wy_milli, r_milli }
+// Positions are world units ×1000 in the hull's frame, nose towards -Y.
+#define HF_UI_FIX_STRIDE 7
+int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap);
 
 // Per ship: { unlocked, cost, selected, faction, size, n_start_weapons }
 #define HF_UI_SHIP_STRIDE 6

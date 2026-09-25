@@ -77,6 +77,7 @@ WANTED_PREFIXES = (
     # The gun overlay's record, for the same reason and by the same precedent:
     # the client draws the arcs, so the client has to know the stride.
     "HF_UI_GUN_",
+    "HF_UI_FIX_",
 )
 
 # HF_TICK_HZ is layout (the fixed simulation step) but HF_TICK_DT is written in

@@ -40,6 +40,8 @@ func _draw() -> void:
 	var vh := size.y
 
 	_draw_ship_panel(f, st)
+	if battle.show_info:
+		_draw_ship_info(f, st)
 	_draw_run_panel(f, st, vw)
 	_draw_xp_bar(f, st, vw, vh)
 	_draw_banner(f, vw, vh)
@@ -162,6 +164,48 @@ func _draw_ship_panel(f: PackedFloat32Array, st: int) -> void:
 	# Armour is a thin strip: it never refills, so it does not deserve a bar of
 	# its own weight.
 	_bar(Rect2(r.position + Vector2(14, 88), Vector2(308, 5)), armor, STEEL)
+
+# The ship's numbers, on a key.
+#
+# StarSector answers "how much of me is left" with a small panel of figures
+# rather than a bar, and a bar is genuinely not enough here: a hull built out of
+# modules loses them one at a time, so 70% of the *points* and 70% of the
+# *modules* are two different states of the same ship, and only one of them tells
+# you whether the next hit takes a gun off. The panel shows both, in numbers and
+# in percent, next to the bars it belongs to.
+#
+# Toggled with I. Everything here comes from the snapshot: the pools are the
+# player's own, summed over the living modules at the C end.
+func _draw_ship_info(f: PackedFloat32Array, st: int) -> void:
+	var r := Rect2(24, 140, 336, 118)
+	_panel(r, STEEL, Color(0.03, 0.035, 0.05, 0.86))
+
+	var hull := f[st + 0]
+	var shield := f[st + 1]
+	var armor := f[st + 3]
+	var hp := f[st + HulkfallBattle.HF_SS_HULL_HP]
+	var hp_max := f[st + HulkfallBattle.HF_SS_HULL_HP_MAX]
+	var sh := f[st + HulkfallBattle.HF_SS_SHIELD_HP]
+	var sh_max := f[st + HulkfallBattle.HF_SS_SHIELD_HP_MAX]
+
+	_text(r.position + Vector2(14, 22), "SHIP", AMBER_DIM, 12)
+
+	_text(r.position + Vector2(14, 46), "HULL", STEEL, 13)
+	_text_right(r.position + Vector2(r.size.x - 14, 46),
+			"%d / %d" % [int(hp), int(hp_max)], WHITE, 13)
+	_text_right(r.position + Vector2(r.size.x - 14, 66),
+			"%d%%" % int(hull * 100.0), AMBER_DIM, 12)
+
+	_text(r.position + Vector2(14, 88), "SHIELD", STEEL, 13)
+	_text_right(r.position + Vector2(r.size.x - 14, 88),
+			"%d / %d" % [int(sh), int(sh_max)], WHITE, 13)
+	_text_right(r.position + Vector2(r.size.x - 14, 108),
+			"%d%%" % int(shield * 100.0), AMBER_DIM, 12)
+
+	# Armour has no pool to divide: it is plating, and what is left of it is a
+	# fraction by construction.
+	_text(r.position + Vector2(150, 46), "ARMOUR", STEEL, 13)
+	_text_right(r.position + Vector2(226, 46), "%d%%" % int(armor * 100.0), WHITE, 13)
 
 func _draw_run_panel(f: PackedFloat32Array, st: int, vw: float) -> void:
 	var r := Rect2(vw - 300, 24, 276, 104)

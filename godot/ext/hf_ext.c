@@ -171,6 +171,7 @@ typedef enum {
   HF_M_MOD_DESC,
   HF_M_PLAYER_MOUNTS,
   HF_M_PLAYER_GUNS,
+  HF_M_PLAYER_FIXTURES,
   HF_M_DEBUG_FIT,
   HF_M_DEBUG_BREAK,
   HF_M_DECLINE,
@@ -270,6 +271,10 @@ static const hf_method_def METHODS[] = {
     // The overlay: what each of the player's mounts covers, where it is laid and
     // how wide its pattern is. See hf_bridge_player_guns.
     {"player_guns", HF_M_PLAYER_GUNS, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
+    // Where the hull's engines, thrusters and guns are, and what they are doing:
+    // the plume, the puff and the muzzle all belong to a place on the ship, and
+    // this is the place. See hf_bridge_player_fixtures.
+    {"player_fixtures", HF_M_PLAYER_FIXTURES, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
     // Development only: hands the player a weapon and leaves the picker up, so
     // the screen can be photographed at a chosen second. See hf_bridge_debug_fit.
     {"debug_fit", HF_M_DEBUG_FIT, HF_V_BOOL, 1, {HF_V_INT}, {"weapon_id"}},
@@ -628,6 +633,13 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
       int32_t *out = i32_view(a[0].obj);
       r->kind = HF_V_INT;
       r->i = (s->started && out) ? hf_bridge_player_guns(&s->br, out, HF_UI_GUN_CAP) : 0;
+      return;
+    }
+
+    case HF_M_PLAYER_FIXTURES: {
+      int32_t *out = i32_view(a[0].obj);
+      r->kind = HF_V_INT;
+      r->i = (s->started && out) ? hf_bridge_player_fixtures(&s->br, out, HF_UI_GUN_CAP) : 0;
       return;
     }
 
