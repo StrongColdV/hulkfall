@@ -1607,6 +1607,42 @@ def run(args):
         if p.role in counting:
             counting[p.role] += 1
             p.file = "_%s-%s%d.png" % (name, p.role, counting[p.role])
+    # A part the author cut out themselves: the file name they gave, and its own
+    # pixels as the part's mask rather than a rectangle to segment. This is the
+    # one form the loader cannot get wrong — see the `art` branch in
+    # `hf_hull_art_design` — so it is worth being able to say.
+    for spec in (args.art or "").split():
+        role, _, rest = spec.partition("=")
+        who, _, path = rest.partition("@")
+        for p in moving:
+            if p.role != role or path == "":
+                continue
+            if who and who.lower() not in p.name.lower():
+                continue
+            full = path if os.path.isabs(path) else os.path.join(args.out or ".", path)
+            if not os.path.exists(full):
+                # Also try it beside the drawing, which is where an author will
+                # have put it and where the loader will look for it.
+                alt = os.path.join(os.path.dirname(args.doc or (args.armed[0] if args.armed else "")), path)
+                if os.path.exists(alt):
+                    full = alt
+                else:
+                    raise SystemExit("hf-parts: --art %s names %s, which is not at %s or %s"
+                                     % (spec, path, full, alt))
+            aw, ah, apx = read_png(full)
+            if (aw, ah) != (w, h):
+                raise SystemExit("hf-parts: %s is %dx%d and the hull is %dx%d — a mount's art "
+                                 "is the hull's own canvas or it cannot be registered to it"
+                                 % (path, aw, ah, w, h))
+            p.mask = bytearray(1 if apx[q * 4 + 3] >= ALPHA else 0 for q in range(w * h))
+            p.file = path
+            p.pivot = refine_pivot(p.mask, w, h) if any(p.mask) else p.pivot
+            warm = warm_mask(apx, w)
+            p.bearing, p.long = bearing_axis(p.mask, w, h, p.pivot[0], p.pivot[1], warm)
+            p.reach = reach_along(p.mask, w, h, p.pivot[0], p.pivot[1], p.bearing)
+            p.box = box_of(p.mask, w, h)
+            print("  %s: art from %s, %d px, pivot %.1f,%.1f" % (
+                p.name, path, sum(p.mask), p.pivot[0], p.pivot[1]))
 
     print("%s: %dx%d on %s" % (name, w, h, from_doc))
     for p in parts:
@@ -1714,6 +1750,13 @@ def main():
                          'the measurement — see barrel_bands.')
     ap.add_argument("--sep", default=None,
                     help='override the distance between twin barrels: ROLE=name@D, in texels')
+    ap.add_argument("--art", default=None,
+                    help='say which file holds a part the author cut out themselves: '
+                         'ROLE=name@FILE (e.g. turret=nest-port@_FILIA-nest-port.png). The '
+                         'file is the part alone on the hull canvas, which is the one form '
+                         'the loader cannot get wrong. Parts that arrive from a PSD already '
+                         'have their file; this is for the ones that do not, and it is also '
+                         'the escape hatch for a rectangle the measurement cannot settle.')
     ap.add_argument("--preview", default=None, help="write the decision as a picture here")
     ap.add_argument("--report", action="store_true", help="say what it decided; write nothing")
     ap.add_argument("-v", "--verbose", action="store_true")

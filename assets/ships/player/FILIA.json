@@ -29,7 +29,7 @@
     {
       "type": "gun",
       "x": 192.0,
-      "y": 376.0,
+      "y": 360.0,
       "r": 16.0,
       "side": 0,
       "bearing": 0.012,
@@ -46,11 +46,11 @@
       "art": "_FILIA-turret.png",
       "pivot": {
         "x": 192.0,
-        "y": 376.0
+        "y": 360.0
       },
       "reach": 172.03,
       "role": "turret",
-      "why": "a mount: 18102 px of disc under its pivot, 46%x32% of the hull (barrels and their separation from the author: two, 42 texels apart)"
+      "why": "a mount: the centre of the largest disc inside her turret is (192, 376) and the written pivot is (192, 360) — 16 texels apart, and that is not an error: the written one is where she turns and the measured one is where her thickest material is. The loader takes the pivot from the mount's position and the patch's box, so the two are one number."
     },
     {
       "type": "gun",

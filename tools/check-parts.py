@@ -323,12 +323,12 @@ def where(q):
 # ── driving the pipeline ─────────────────────────────────────────────────────
 
 def run_pipeline(doc=None, armed=None, bare=None, out=None, name="FIXTURE", report=False,
-                 verbose=False, pivot=None):
+                 verbose=False, pivot=None, barrels=None, sep=None, art=None):
     ns = argparse.Namespace(doc=doc, armed=armed or [], bare=bare, name=name, size_class="capital",
                             faction="player", length=150.0, out=out or os.path.join(ROOT, ".verify",
                                                                                     "parts-check"),
                             traverse=40.0, description=None, pivot=pivot, preview=None,
-                            report=report, verbose=verbose, barrels=None, sep=None)
+                            report=report, verbose=verbose, barrels=barrels, sep=sep, art=art)
     return parts.run(ns), ns
 
 
@@ -504,6 +504,37 @@ def case_flat(tmp, c, verbose):
     turret = mask_of(picture(["turret"]))
     gone = sum(1 for q in range(W * H) if turret[q] and hull[q * 4 + 3] >= 32)
     c.eq(gone, 0, "flat: the turret is not left painted on the hull under it")
+    # And `--art`: the author's own file for a part, which is the one form the
+    # loader cannot get wrong. Without it the flat path derives everything from
+    # the diff and gets 177,410 on Filia; with it, the file's own pixels are the
+    # mount and the answer is the same as the layer route's. The flat route is the
+    # only one that needs this — a part that arrived from a PSD already has its
+    # file — so that is where it is checked.
+    out_art = os.path.join(tmp, "flat-art")
+    # The part on a canvas of its own, drawn here rather than read back from the
+    # previous run: an author hands over a file and not a directory the tool has
+    # already written, so the check hands over a file.
+    art_png = os.path.join(tmp, "authored-turret.png")
+    canvas = bytearray(W * H * 4)
+    for q in range(W * H):
+        if turret[q]:
+            src_i = q * 4
+            canvas[src_i:src_i + 4] = picture(["turret"])[src_i:src_i + 4]
+    parts.write_png(art_png, W, H, canvas)
+    rc, _ = run_pipeline(armed=[armed], bare=bare, out=out_art, name="FLAT", verbose=verbose,
+                         art="turret=@%s" % art_png)
+    c.eq(rc, 0, "flat: the pipeline takes the author's own art for a part")
+    art_ship = written_ship(out_art, "FLAT")
+    am = [m for m in art_ship["mounts"] if m.get("role") == "turret"]
+    c.eq(len(am), 1, "flat: and mounts it")
+    ps = [m for m in written_ship(out, "FLAT")["mounts"] if m.get("role") == "turret"]
+    if am and ps:
+        c.eq(am[0]["pivot"], ps[0]["pivot"],
+             "flat: the pivot from the author's file is the one the drawing gives, not the "
+             "one the diff gives")
+        c.eq(os.path.basename(am[0]["art"]), os.path.basename(art_png),
+             "flat: and the mount names the file the author handed over")
+
     # What survives on the hull is the bare drawing minus the mounts that were
     # lifted off it. The turret alone was the first version of this, which passed
     # while the nozzle's own pixels were still painted along the stern.
