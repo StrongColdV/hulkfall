@@ -613,7 +613,13 @@ def bearing_axis(mask, w, h, cx, cy, warm=None):
             reach_hot = max(1.0, spread_from(mask, w, h, cx, cy))
             if hot < -0.05 * reach_hot:
                 ex, ey = -ex, -ey
-    return math.atan2(ex, -ey), math.hypot(sxx, syy)
+    # The second return value used to be `hypot(sxx, syy)` — the magnitude of the
+    # covariance, which is a spread and not a length, and on Filia's turret comes
+    # out as 171,754,478. It was read as "how long the part is" and used to bound
+    # a search, so the search ran to the canvas diagonal; the barrels it then
+    # found were whatever the slices happened to hit. What the callers want is the
+    # distance to the farthest pixel, which is what this returns.
+    return math.atan2(ex, -ey), spread_from(mask, w, h, cx, cy)
 
 
 def reach_along(mask, w, h, cx, cy, bearing):
@@ -962,24 +968,37 @@ def hull_of(parts):
 # ── assembly ─────────────────────────────────────────────────────────────────
 
 def barrel_bands(part, w, h, depth=3):
-    """A twin mount's barrels, counted where they actually separate.
+    """A mount's barrels, as the two bands its own axis shows.
 
-    `components` counts *connected* groups, and on a real turret the two barrels
-    are joined by their own trunk: the whole gun is one component and the count
-    comes out one. What separates them is a gap across the barrels' axis, and the
-    gap only exists far enough forward of the mounting — nearer the pivot the
-    slice is the trunk and reads as one wide band. So the mount is sliced at
-    several depths ahead of the pivot and the *widest* set of bands found is the
-    one that describes it: two bands of material with a gap between them are two
-    barrels, one band is one.
+    `components` counts *connected* groups, and on a turret the barrels are joined
+    by their own trunk: the whole gun is one component and the count comes out
+    one. What separates the barrels is a gap across the mount's own axis, and that
+    gap only exists far enough forward — nearer the pivot the slice is the trunk
+    and reads as one band.
 
-    The slice is taken ahead of the pivot because behind it is the deck.
+    So the mount is sliced at increasing depths ahead of the pivot, and a slice
+    proposes a pair when its two widest bands look like a barrel pair: thin beside
+    the gap between them, and close enough together to be one weapon. The pair
+    returned is the one that holds for the most slices.
+
+    **This is a heuristic and it is defeated by some drawings.** Filia's own
+    turret, measured: her side bulges read as barrel-shaped bands 84 and 83 wide
+    with 147 between them and hold that shape for 29 slices, while her actual
+    barrels are a 78-wide pair with 16 between and hold for 15. Both pairs pass
+    every test that can be stated without a model of what a turret looks like, and
+    the longer-lived one is the bulges. So for a drawing like hers this returns
+    the wrong pair, or nothing, and the honest answer is the one the game uses
+    anyway: `--barrels NAME=N` and `--sep NAME=D` on the command line, which are
+    what an author who knows their own drawing should reach for. The synthetic
+    fixture — one pair and nothing else — is what this is written for and it
+    answers it exactly.
     """
     cx, cy = part.pivot
     bx, by = math.sin(part.bearing), -math.cos(part.bearing)
-    best = None
-    widest = 1
     reach = max(2, int(part.long if part.long else (w + h) / 2.0))
+    best_run, best_at = 0, None
+    total_run = 0
+    run = 0
     for d in range(2, min(reach, max(w, h)) + 1, depth):
         seen = {}
         hit = False
@@ -997,33 +1016,45 @@ def barrel_bands(part, w, h, depth=3):
                 seen[perp] = seen.get(perp, 0) + 1
         if not hit:
             break
-        # A slice of the trunk reads as one wide band and a slice of the barrels
-        # as two thin ones, so the bands of a *mount* are the ones from the
-        # thinnest slice that still contains everything: at the tips the slice
-        # has left the guns behind and is a few pixels of antialiasing.
-        bands, run = [], None
+        bands, r = [], None
         for v in sorted(seen):
-            if run is not None and v == run[1] + 1:
-                run[1] = v
-                run[2] += seen[v]
+            if r is not None and v == r[1] + 1:
+                r[1] = v
+                r[2] += seen[v]
             else:
-                if run is not None:
-                    bands.append(run)
-                run = [v, v, seen[v]]
-        if run is not None:
-            bands.append(run)
-        # A band of a few pixels is antialiasing or a rivet, not a barrel.
+                if r is not None:
+                    bands.append(r)
+                r = [v, v, seen[v]]
+        if r is not None:
+            bands.append(r)
+        # A band of a few texels is antialiasing or a rivet, not a barrel.
         bands = [b for b in bands if b[2] >= 2 * depth]
-        # Kept only while the slice still holds most of what the previous one
-        # held: the tips are a slice that has left the guns and is a speck.
-        total = sum(b[2] for b in bands)
-        if bands and total >= 0.4 * widest:
-            best = bands
-        elif bands and best is not None:
-            widest = max(widest, total)
-        if total > widest:
-            widest = total
-    return best or []
+        pair = None
+        if len(bands) >= 2:
+            two = sorted(bands, key=lambda b: -b[2])[:2]
+            two.sort(key=lambda b: b[0])
+            gap = two[1][0] - two[0][1] - 1
+            span = two[1][1] - two[0][0] + 1
+            wide = two[0][2] + two[1][2]
+            # One weapon, not two things at opposite ends of a hull, and each
+            # barrel thin beside the gap it stands next to. The second test is
+            # what keeps a nozzle's two openings from reading as a twin gun.
+            if gap >= 2 and gap * 2 <= span and gap < wide:
+                pair = two
+        if pair is None:
+            run = 0
+            continue
+        run += 1
+        total_run += 1
+        if run > best_run:
+            best_run, best_at = run, pair
+    # A pair that only exists in one slice is a coincidence of the drawing. The
+    # floor is a count of texels and not a fraction of the mount: measured, the
+    # synthetic twin holds its two barrels for about ten texels of its
+    # thirty-five, and a rule demanding a quarter of the mount refused it.
+    if best_at is None or best_run * depth < max(6.0, 0.2 * reach):
+        return []
+    return best_at
 
 
 def separation_of(part, w, h):
@@ -1560,6 +1591,16 @@ def run(args):
                     p.bearing, p.long = bearing_axis(p.mask, w, h, p.pivot[0], p.pivot[1],
                                                      warm_mask(rgba, w))
                     p.reach = reach_along(p.mask, w, h, p.pivot[0], p.pivot[1], p.bearing)
+    for spec in (args.barrels or "").split():
+        role, _, n = spec.partition("@")
+        for p in moving:
+            if p.role == role:
+                p.barrels = max(1, int(n))
+    for spec in (args.sep or "").split():
+        role, _, d = spec.partition("@")
+        for p in moving:
+            if p.role == role:
+                p.separation = float(d)
     counting = {"turret": 0, "nozzle": 0, "vernier": 0}
     for p in moving:
         if p.role in counting:
@@ -1666,6 +1707,12 @@ def main():
     ap.add_argument("--description", default=None)
     ap.add_argument("--pivot", default=None,
                     help='override one pivot: ROLE=name@x,y (e.g. turret=part-2@305,120)')
+    ap.add_argument("--barrels", default=None,
+                    help='override the barrel count: ROLE=name@N (e.g. turret@2). The '
+                         'count is measured from the drawing, and some drawings defeat '
+                         'the measurement — see barrel_bands.')
+    ap.add_argument("--sep", default=None,
+                    help='override the distance between twin barrels: ROLE=name@D, in texels')
     ap.add_argument("--preview", default=None, help="write the decision as a picture here")
     ap.add_argument("--report", action="store_true", help="say what it decided; write nothing")
     ap.add_argument("-v", "--verbose", action="store_true")

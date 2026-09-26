@@ -98,7 +98,7 @@ W, H = 160, 240
 # bounding box is then the barrels' box plus the trunk. A trunk drawn wider than
 # the guns widens the vis rectangle the game is handed, which is a drawing
 # detail leaking into a number the loader derives.
-TRUNK = (74, 76, 12, 10)
+TRUNK = (70, 76, 20, 10)
 
 # Where the turret turns: the middle of its trunk. Written down as the trunk's
 # own centre rather than as a number beside it, because a fixture that states a
@@ -110,8 +110,15 @@ PIVOT = (TRUNK[0] + (TRUNK[2] - 1) / 2.0, TRUNK[1] + (TRUNK[3] - 1) / 2.0)
 # row short of it, which makes the trunk a separate connected component and the
 # turret two parts: the layer splitter is right to cut a layer at its gaps, and
 # a drawing whose gun is not touching its own mounting is two drawings.
-BARRELS = [(74, 46, 2, 40), (84, 46, 2, 40)]
-MUZZLES = [(74, 46, 2, 4), (84, 46, 2, 4)]
+# Two bars of metal with air between them, and the air is *narrower* than the
+# metal: that is what makes the pair one weapon. The fixture used to draw two
+# hairlines 8 texels apart inside a 12-wide trunk, which is the opposite
+# proportion — measured, the two bars came out 6 texels wide each with a gap of
+# 8, so "a gun's barrels are thin beside the gap between them" was true of the
+# fixture and false of Filia's turret, whose barrels are 78 wide with 16 between.
+# A fixture that states the opposite of the drawing is worse than no fixture.
+BARRELS = [(71, 46, 5, 40), (84, 46, 5, 40)]
+MUZZLES = [(71, 46, 5, 4), (84, 46, 5, 4)]
 # On the stern, overlapping the hull: the engine cell in the section map is
 # painted onto a cell the hull actually covers, so a nozzle drawn entirely below
 # the transom has nowhere to put its cell and the map comes out with none.
@@ -321,7 +328,7 @@ def run_pipeline(doc=None, armed=None, bare=None, out=None, name="FIXTURE", repo
                             faction="player", length=150.0, out=out or os.path.join(ROOT, ".verify",
                                                                                     "parts-check"),
                             traverse=40.0, description=None, pivot=pivot, preview=None,
-                            report=report, verbose=verbose)
+                            report=report, verbose=verbose, barrels=None, sep=None)
     return parts.run(ns), ns
 
 
@@ -401,11 +408,21 @@ def case_psd(tmp, c, verbose):
         c.near(t["pivot"]["y"], PIVOT[1], 2.0, "psd: the turret turns about its own pivot (y)")
         c.near(math.degrees(t["bearing"]), 0.0, 5.0, "psd: its barrels point where it was drawn")
         c.eq(t["barrels"], 2, "psd: two barrels, because the drawing has two")
-        c.near(t["sep"], 10.0, 0.5, "psd: and they are the distance apart that they are drawn")
+        # Derived from the drawing rather than typed: the distance between the
+        # two barrels' own centres is what `sep` means, and a number written down
+        # beside the rectangles goes stale the next time they move.
+        want_sep = (BARRELS[1][0] + BARRELS[1][2] / 2.0) - (BARRELS[0][0] + BARRELS[0][2] / 2.0)
+        c.near(t["sep"], want_sep, 0.5, "psd: and they are the distance apart that they are drawn")
         c.eq(t["side"], 0, "psd: a mount on the centre line has no side")
         c.eq(t["art"], "_FIXTURE-turret1.png", "psd: the mount names the layer that turns")
         c.check(t["reach"] > 24.0, "psd: the barrels reach past the pivot (%.1f px)" % t["reach"])
-        c.eq(t["vis"], {"x": 74, "y": 46, "w": 12, "h": 40},
+        # And it is the part's *own* box, which is the barrels' span widened by
+        # the trunk underneath them — the drawing decides, not the rectangles.
+        vis_x = min(BARRELS[0][0], TRUNK[0])
+        vis_y = BARRELS[0][1]
+        vis_w = max(BARRELS[1][0] + BARRELS[1][2], TRUNK[0] + TRUNK[2]) - vis_x
+        vis_h = (TRUNK[1] + TRUNK[3]) - vis_y
+        c.eq(t["vis"], {"x": vis_x, "y": vis_y, "w": vis_w, "h": vis_h},
              "psd: the vis rectangle is the part's own bounding box")
     nozzle = [m for m in ship["mounts"] if m.get("role") == "nozzle"]
     c.check(bool(nozzle) and nozzle[0]["type"] == "engine",
