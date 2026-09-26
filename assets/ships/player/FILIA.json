@@ -35,7 +35,7 @@
       "bearing": 0.012,
       "arc": 2.6,
       "barrels": 2,
-      "sep": 26.0,
+      "sep": 42.0,
       "traverse": 2.2,
       "vis": {
         "x": 105,
@@ -50,7 +50,7 @@
       },
       "reach": 172.03,
       "role": "turret",
-      "why": "a mount: 18102 px of disc under its pivot, 46%x32% of the hull"
+      "why": "a mount: 18102 px of disc under its pivot, 46%x32% of the hull (barrels and their separation from the author: two, 42 texels apart)"
     },
     {
       "type": "gun",

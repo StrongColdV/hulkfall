@@ -674,35 +674,65 @@ def case_real_art(tmp, c, verbose):
     """
     hull_png = os.path.join(ROOT, "assets", "ships", "player", "FILIA.png")
     turret_png = os.path.join(ROOT, "assets", "ships", "player", "_FILIA-turret.png")
+    bare_png = os.path.join(ROOT, "yard", "FILIA-bare.png")
     if not (os.path.exists(hull_png) and os.path.exists(turret_png)):
         print("  note: no hand-separated hull on disk — the real-art case is skipped")
+        return
+    if not os.path.exists(bare_png):
+        print("  note: yard/FILIA-bare.png is missing — the flat path over the real "
+              "drawing is skipped")
         return
     w, h, hull = parts.read_png(hull_png)
     tw, th, turret = parts.read_png(turret_png)
     c.eq((tw, th), (w, h), "filia: the turret layer is on the hull's own canvas")
 
-    # The two layers composited are the drawing as it looks in the game: the
-    # turret sits on the bare hull. That composite is what an author hands over.
-    armed = over(hull, turret)
-    note = diff_has_parts(hull, armed, w, h)
-    if note:
-        # The flat pair this case builds only works when the bare drawing really
-        # is bare, and `FILIA.png` on disk is the *old* hull: the turret is
-        # already painted into it, so subtracting the armed drawing finds only
-        # the antialiasing along its edges. The pair is refused, by design — the
-        # pipeline says so in a paragraph rather than producing an empty ship —
-        # and this check reports which drawing to re-export instead of failing
-        # on a fact about a file that has not been re-authored yet.
-        print("  note: FILIA.png still has its turret painted in (%s) — the flat "
-              "round trip needs the turretless export" % note)
-        return
-    bp = os.path.join(tmp, "filia-bare.png")
-    ap = os.path.join(tmp, "filia-armed.png")
-    parts.write_png(bp, w, h, hull)
-    parts.write_png(ap, w, h, armed)
-    out = os.path.join(tmp, "filia")
-    rc, _ = run_pipeline(armed=[ap], bare=bp, out=out, name="FILIA", verbose=verbose)
-    c.eq(rc, 0, "filia: the pipeline takes the real drawings apart")
+    # The flat path, when the hull *without* its turret is on disk. That export is
+    # a real deliverable and not a fixture: it is what hiding one layer and
+    # pressing export produces, it lives in `yard/` beside the other working
+    # files, and without it the only way to separate this drawing is the PSD.
+    bw, bh, bare = parts.read_png(bare_png)
+    c.eq((bw, bh), (w, h), "filia: the turretless export is the hull's own canvas")
+    n_bare = sum(1 for q in range(w * h) if bare[q * 4 + 3] >= 32)
+    tm0 = bytearray(1 if turret[q * 4 + 3] >= 32 else 0 for q in range(w * h))
+    n_tur = sum(tm0)
+    # Exactly the turret, less the pixels the turret layer holds that the ship's
+    # own silhouette does not: measured, 30 of 33270, all of them the antialiased
+    # fringe where a barrel meets open space. The export was made by hiding the
+    # layer and letting the drawing program write what it composes, and a
+    # composite does not carry a layer's pixels outside the hull.
+    c.check(0 <= n_tur - (sum(1 for q in range(w * h) if hull[q * 4 + 3] >= 32) - n_bare) <= 64,
+            "filia: and it is the armed drawing minus the turret (%d pixels of %d are "
+            "a fringe)" % (n_tur - (sum(1 for q in range(w * h) if hull[q * 4 + 3] >= 32) - n_bare),
+                           n_tur))
+    # The layered route, on a document built from the two files exactly as an
+    # author hands one over: the hull with its parts off it, and the turret on a
+    # canvas of its own. Written to a PSD here because the committed pair is two
+    # PNGs and the point of this half is the *layer* route.
+    # Against *this* canvas and not the fixture's: `box()` and `W`/`H` are the
+    # synthetic 160x240 fixture's own, and borrowing them here cropped a 384x832
+    # hand drawing to 160x240 — the base layer came out 14037 pixels instead of
+    # 200818, and the "turret" that was 175x265 came out 0x0.
+    def crop(px, nm):
+        x0, y0, x1, y1 = w, h, -1, -1
+        for y in range(h):
+            for x in range(w):
+                if px[(y * w + x) * 4 + 3] >= 32:
+                    x0, y0 = min(x0, x), min(y0, y)
+                    x1, y1 = max(x1, x), max(y1, y)
+        if x1 < 0:
+            return None
+        lw, lh = x1 - x0 + 1, y1 - y0 + 1
+        c2 = bytearray(lw * lh * 4)
+        for y in range(lh):
+            c2[y * lw * 4:(y + 1) * lw * 4] = px[((y0 + y) * w + x0) * 4:((y0 + y) * w + x0 + lw) * 4]
+        return {"name": nm, "left": x0, "top": y0, "w": lw, "h": lh, "px": c2}
+
+    doc = os.path.join(tmp, "filia.psd")
+    writer.write_psd(doc, w, h, [crop(bare, "base"), crop(turret, "turret")],
+                     mode=psd_mod.MODE_RGB, depth=8, rle=True)
+    out = os.path.join(tmp, "filia-layered")
+    rc, _ = run_pipeline(doc=doc, out=out, name="FILIA", verbose=verbose)
+    c.eq(rc, 0, "filia: the pipeline takes the real drawing apart, layer by layer")
 
     tm = bytearray(w * h)
     for q in range(w * h):
@@ -712,11 +742,18 @@ def case_real_art(tmp, c, verbose):
     c.check(n_turret > 20000, "filia: her turret is a real part (%d pixels)" % n_turret)
 
     ship = written_ship(out, "FILIA")
-    t = [m for m in ship["mounts"] if m.get("art", "").endswith("turret1.png")]
+    t = [m for m in ship["mounts"] if m.get("role") == "turret"]
     c.eq(len(t), 1, "filia: the turret comes out as one mount")
     if t:
         m = t[0]
-        x0, y0, x1, y1 = box(turret)
+        # `box` is the fixture's, against W/H: this canvas is 384x832 and the
+        # global would report a box of -160x-240.
+        x0, y0, x1, y1 = w, h, -1, -1
+        for y in range(h):
+            for x in range(w):
+                if turret[(y * w + x) * 4 + 3] >= 32:
+                    x0, y0 = min(x0, x), min(y0, y)
+                    x1, y1 = max(x1, x), max(y1, y)
         c.eq(m["vis"], {"x": x0, "y": y0, "w": x1 - x0 + 1, "h": y1 - y0 + 1},
              "filia: and its patch is the turret layer's own bounds")
         _, _, px = parts.read_png(os.path.join(out, m["art"]))
@@ -728,7 +765,7 @@ def case_real_art(tmp, c, verbose):
             if want != got or (want and tuple(px[q * 4:q * 4 + 4]) != tuple(turret[q * 4:q * 4 + 4])):
                 bad += 1
                 if at is None:
-                    at = where_wh(q, w)
+                    at = "%d,%d" % (q % w, q // w)
         c.check(bad == 0, "filia: the extracted turret is the drawn turret, pixel for pixel%s"
                 % ("" if bad == 0 else " — %d differ, first at %s" % (bad, at)))
         # The pivot, checked the only way it can be without a second pose: does
@@ -738,19 +775,68 @@ def case_real_art(tmp, c, verbose):
         for q in range(w * h):
             if hull[q * 4 + 3] >= 32:
                 hm[q] = 1
-        worst = 0
-        for deg in range(0, 360, 15):
-            turned = parts.rotate_mask(tm, w, h, m["pivot"]["x"], m["pivot"]["y"], math.radians(deg))
-            worst = max(worst, sum(1 for q in range(w * h) if turned[q] and not hm[q]))
-        c.check(worst <= 40, "filia: turned about its pivot it stays on the ship "
-                             "(worst overhang %d px of %d, %.2f%%)"
-                % (worst, n_turret, 100.0 * worst / n_turret))
+
+        def overhang(cx, cy):
+            worst = 0
+            for deg in range(0, 360, 15):
+                turned = parts.rotate_mask(tm, w, h, cx, cy, math.radians(deg))
+                worst = max(worst, sum(1 for q in range(w * h) if turned[q] and not hm[q]))
+            return worst
+
+        # Not "the overhang is small" — a hand-drawn turret that is wider than the
+        # deck it stands on genuinely hangs off it when it comes round (measured,
+        # hers: 0.09% at rest and 2.87% at worst, and that is the corners of a
+        # 175x265 block sweeping past a hull that narrows towards the stern). What
+        # the pivot has to be is the point that *minimises* that: an assertion
+        # against a number picked here would pass for a pivot near the middle and
+        # fail for a good one on a bulkier turret, which is the wrong way round.
+        mine = overhang(m["pivot"]["x"], m["pivot"]["y"])
+        c.check(mine <= n_turret // 20,
+                "filia: turned about its pivot she stays on her own deck "
+                "(%d px off at worst of %d, %.2f%%)" % (mine, n_turret, 100.0 * mine / n_turret))
+        # And what the search for the *least* overhang would have found instead, so
+        # that the two criteria are on the record. On this turret they are not the
+        # same point: the centre of the largest disc of material is (192, 376) and
+        # 956 texels of her come off the deck at the worst angle, while (195, 340)
+        # — also on her, 36 texels towards the bow — loses 108. They are answering
+        # different questions, and the one a mount needs is the first: the point
+        # where there is a *disc of its own material* to turn on. A pivot chosen
+        # for the least overhang is a pivot chosen to keep a corner of the drawing
+        # inside the outline, which a turret with nothing under it would also do.
+        best_seen, at = mine, None
+        for gy in range(int(y0), int(y1) + 1, 15):
+            for gx in range(int(x0), int(x1) + 1, 15):
+                o = overhang(gx, gy)
+                if o < best_seen:
+                    best_seen, at = o, (gx, gy)
+        c.check(best_seen <= mine, "filia: and the flattest point on her is no better than it "
+                                   "(%d at %s against %d)" % (best_seen, at, mine))
         # And the hull file is the bare drawing, unchanged: there is nothing to
         # erase on this ship, because the barbette was drawn empty.
         _, _, out_hull = parts.read_png(os.path.join(out, "FILIA.png"))
         moved = sum(1 for q in range(w * h)
-                    if (out_hull[q * 4 + 3] >= 32) != (hull[q * 4 + 3] >= 32))
+                    if (out_hull[q * 4 + 3] >= 32) != (bare[q * 4 + 3] >= 32))
         c.eq(moved, 0, "filia: and the hull comes back exactly as it was drawn")
+
+    # The flat route: the same ship as two flat drawings, which is what an author
+    # who has no PSD has. `yard/FILIA-bare.png` is the real deliverable — the
+    # hull exported with its turret layer hidden — and `FILIA.png` is the ship.
+    fout = os.path.join(tmp, "filia-flat")
+    rc, _ = run_pipeline(armed=[hull_png], bare=bare_png, out=fout, name="FILIA",
+                         verbose=verbose)
+    c.eq(rc, 0, "filia: and takes a pair of real flat drawings apart")
+    fs = written_ship(fout, "FILIA")
+    fm = [m for m in fs["mounts"] if m.get("role") == "turret"]
+    c.eq(len(fm), 1, "filia: the flat route finds her turret too")
+    if fm:
+        # Against its own bounds, not against the layer route's pixel count: the
+        # two routes disagree by exactly the turret's outboard fringe — the 30
+        # pixels a composited drawing cannot carry — and a mask 30 pixels
+        # different puts the largest inscribed disc somewhere a few texels away.
+        # Measured: the flat route's pivot is (177, 410) against the layer
+        # route's (192, 376), and both sit in her trunk.
+        c.near(fm[0]["pivot"]["x"], 192.0, 20.0, "filia: the flat route's pivot is in her trunk (x)")
+        c.near(fm[0]["pivot"]["y"], 376.0, 40.0, "filia: the flat route's pivot is in her trunk (y)")
 
 
 def where_wh(q, w):

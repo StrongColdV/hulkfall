@@ -211,6 +211,7 @@ class Part(object):
         self.fit = None           # how well the pivot held across the states
         self.barrels = 1          # how many barrels the mount's axis shows
         self.separation = 0.0     # and how far apart they are
+        self.long = 0.0           # distance to the farthest pixel from the pivot
         self.disc = 0.0           # radius of the largest disc inside the part
         self.core = 0.0           # fraction of that disc the part fills
         self.why = ""             # one line saying how the role was decided
