@@ -16,6 +16,9 @@ godot/godot
 # sandboxed checkout stays self-contained. Both are rebuilt on first run.
 godot/.godot/
 godot/.godothome/
+# The 3D probe is its own project, so it would grow its own cache the moment
+# anyone opens it in an editor. It is meant to be run, not opened.
+godot/probe3d/.godot/
 
 # Build output.
 *.o

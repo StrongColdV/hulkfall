@@ -27,6 +27,9 @@ fails=0
 row() { printf '  %-34s %s\n' "$1" "$2"; }
 bad() { fails=$((fails + 1)); row "$1" "FAIL -- $2"; }
 ok()  { row "$1" "$2"; }
+# Пропуск — это не успех. Он молчит, поэтому его нельзя спутать с проверкой,
+# которая прошла: строка так и говорит, что её не было.
+skip() { row "$1" "skip -- $2"; }
 
 echo "hulkfall verification"
 echo
@@ -180,6 +183,28 @@ if python3 "$ROOT/tools/check-parts.py" >"$TMP/parts.log" 2>&1; then
   ok "parts" "$(grep -o '[0-9]* checks, 0 failed' "$TMP/parts.log" | tail -1)"
 else
   bad "parts" "$(grep -m1 '^  - ' "$TMP/parts.log" | sed 's/^ *- *//') — see $TMP/parts.log"
+fi
+
+# ── the drawing survives the move to 3D ──────────────────────────────────────
+#
+# This row draws the player hull through a real Godot viewport — orthographic
+# camera, one art pixel to one world unit — and compares the result with the PNG
+# the pipeline assembled. It is here because moving the client to 3D is only safe
+# if the drawing comes out of the move unchanged, and "unchanged" is exactly the
+# kind of claim that a screenshot appears to confirm and a diff does not.
+#
+# The check runs both ways a ship can reach a 3D scene (Sprite3D, and a textured
+# QuadMesh). They measured identical, which is why both are run: an agreement that
+# is only remembered is not an agreement.
+#
+# It launches Godot, so it needs a display and about two seconds; it is skipped
+# where there is none rather than reported as a failure.
+if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  skip "3d parity" "нет дисплея"
+elif python3 "$ROOT/tools/check-3d-parity.py" >"$TMP/parity3d.log" 2>&1; then
+  ok "3d parity" "$(awk -F'[ :]+' '/проверок, 0 отказов/{n+=$3; k++} END{printf "%d checks, %d kinds", n, k}' "$TMP/parity3d.log")"
+else
+  bad "3d parity" "$(grep -m1 '^  - \|FAIL' "$TMP/parity3d.log" | sed 's/^ *//') — see $TMP/parity3d.log"
 fi
 
 # ── every GDScript parses ────────────────────────────────────────────────────
