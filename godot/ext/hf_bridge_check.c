@@ -1700,12 +1700,20 @@ int main(int argc, char **argv) {
         // transparent background is black, so the file it wrote was of a black
         // rectangle with a black ship on it. Every dumped sprite this check has
         // ever produced looked like that, and none of them was ever opened.
-        hf_png_save_rgba("bridge-sprite.png", surf);
+        //
+        // Into `build/` and not into the working directory, because this is a
+        // debug dump and the working directory is the repository: the harness is
+        // run from `godot/ext` by `make check`, so the file landed on top of the
+        // *tracked* `godot/ext/bridge-sprite.png` on every verification run and
+        // left the tree dirty. `docs/review.md` names this file as the example of
+        // an artefact that should never have been tracked.
+        static const char *const dump = "build/bridge-sprite.png";
+        hf_png_save_rgba(dump, surf);
         SDL_DestroySurface(surf);
       }
       printf("  sprite read   handle %d  %dx%d  %ld opaque px (%.1f%%)\n", handle, w, h, opaque,
              100.0 * (double)opaque / ((double)w * h));
-      printf("                wrote bridge-sprite.png\n");
+      printf("                wrote build/bridge-sprite.png\n");
       free(px);
     }
   }

@@ -56,8 +56,12 @@ __pycache__/
 # meaningless on any other machine.
 .render/
 
-# `make check` dumps a sprite next to wherever it was run from.
-/bridge-sprite.png
+# `make check` dumps a sprite into `godot/ext/build/`, which is already ignored
+# wholesale. This pattern is the belt to that braces, and it is one pattern
+# instead of two: the root copy used to be ignored and the copy in `godot/ext`
+# was not, so the same file had two policies and the tracked one was dirtied by
+# every run. See docs/review.md.
+bridge-sprite.png
 
 # Redrawn hull previews: written next to the drawings by trace-hull.py --preview
 # and regenerated in a second.
