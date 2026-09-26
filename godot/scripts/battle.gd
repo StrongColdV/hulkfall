@@ -114,6 +114,10 @@ const SH_FUSE := L.HF_SSH_FUSE
 # script load, which leaves every layer with no script and the battle reporting
 # nil for its own nodes two hundred thousand times in forty-five seconds.
 const SH_MANOEUVRE := L.HF_SSH_MANOEUVRE
+# What the engines and the thrusters are doing, as opposed to what the hull is
+# doing: the plume is drawn from these. See HF_SSH_DRIVE in the bridge.
+const SH_DRIVE := L.HF_SSH_DRIVE
+const SH_STEER := L.HF_SSH_STEER
 const SI_STRIDE := L.HF_SHIP_INT_STRIDE
 # The gun overlay's record: {id, hardpoint, side, masked, level, bearing, arc,
 # aim, spread}, milliradians for the four angles. See hf_bridge_player_guns.
@@ -1781,6 +1785,11 @@ func _sync_sprites() -> void:
 		_touch_sprite(ints[i_debris + d * SDI_STRIDE], 0.0)
 	if frame % 180 == 0:
 		_prune_textures()
+
+# The same, for a caller that is not this file: a mount's patch is fetched by the
+# layer that draws it, and `_touch_sprite` is where a sprite becomes a texture.
+func touch_sprite(handle: int, world_per_px := 0.0) -> void:
+	_touch_sprite(handle, world_per_px)
 
 func _touch_sprite(handle: int, world_per_px := 0.0) -> void:
 	tex_seen[handle] = frame

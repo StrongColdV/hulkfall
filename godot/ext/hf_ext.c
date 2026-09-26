@@ -639,7 +639,7 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
     case HF_M_PLAYER_FIXTURES: {
       int32_t *out = i32_view(a[0].obj);
       r->kind = HF_V_INT;
-      r->i = (s->started && out) ? hf_bridge_player_fixtures(&s->br, out, HF_UI_GUN_CAP) : 0;
+      r->i = (s->started && out) ? hf_bridge_player_fixtures(&s->br, out, HF_UI_FIX_CAP) : 0;
       return;
     }
 

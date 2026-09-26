@@ -1233,7 +1233,13 @@ static void ship_destroyed_effects(hf_battle *b, hf_ship *ship, bool is_player) 
   // death in the game looking like the same event and the size of what died
   // being the thing you notice. The physical front is unchanged: this radius is
   // what is drawn and what casts light, not what shoves wreckage.
-  const float blast = is_player ? 200.0f : 18.0f + 240.0f * t * t * t;
+  // 240 for the player, and that is the reference's own number rather than a
+  // taste: measured off a staged frame, a 190-unit blast is 4.5 hull lengths
+  // across and theirs is 6, and 240 lands ours on theirs (measured at four ages:
+  // 1.31 spread of bright area, still well inside the rule the shape check
+  // enforces). The enemy branch is the same correction through the cube it
+  // already had.
+  const float blast = is_player ? 240.0f : 18.0f + 300.0f * t * t * t;
   // The number of pieces an explosion throws scales with the hull too, and it
   // did not: every enemy in the game passed `strength = 2`, so a fighter and a
   // dreadnought both came apart into six fragments and eight embers and only
@@ -2216,17 +2222,56 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
 
   const float mass = player_mass_mul(b);
   const float thrust = player_thrust_mul(b);
-  float ax = b->in_x * HF_PLAYER_ACCEL * thrust;
-  float ay = b->in_y * HF_PLAYER_ACCEL * thrust;
+  const float spool = hf_ship_spool(p->design);
+  float ax, ay;
   if (keyed) {
+    // What the helm is asking for, in the hull's own frame: `fwd` along the keel
+    // and `lat` across it — and then what the engines are *actually* doing.
+    //
+    // This is the whole of "the ship has to be heavy". A command is not a
+    // velocity: the drive winds up towards the commanded setting and winds down
+    // when it is let go, and the thrusters answer the stick the same way, so a
+    // hundred-metre hull takes seconds to get going, coasts when the throttle
+    // closes, and does not stop turning on the frame the key comes up. The two
+    // ramped numbers are also the picture — the plume is drawn from `drive` and
+    // the sideways puffs from `steer` — which is what makes the flame the
+    // engine's output rather than a decoration proportional to speed.
+    //
     // Forward is where the bow points. `in_y` is negative for W, so the forward
-    // component is its negation, and S backs her down on the forward thrusters
-    // at a third of the power: a hundred-metre hull does not reverse like a car,
-    // and "slow astern" is the whole of what the sheet gives her for it.
+    // component is its negation, and S backs her down at a third of the power: a
+    // hundred-metre hull does not reverse like a car, and "slow astern" is the
+    // whole of what the sheet gives her for it. Astern goes into the same
+    // `drive` number with a negative sign, so backing down is a spool-down
+    // through zero and then a spool-up the other way — the ship stops before it
+    // goes backwards, and that pause is the mass.
     const float fwd = -b->in_y * (b->in_y > 0.0f ? HF_PLAYER_REVERSE_FRACTION : 1.0f);
-    const float lat = b->in_x;
-    ax = (sinf(p->rot) * fwd + cosf(p->rot) * lat) * HF_PLAYER_ACCEL * thrust;
-    ay = (-cosf(p->rot) * fwd + sinf(p->rot) * lat) * HF_PLAYER_ACCEL * thrust;
+    const float turn_cmd = (b->in_turn > 0.01f || b->in_turn < -0.01f) ? b->in_turn : 0.0f;
+    p->drive = hf_ship_spool_step(p->drive, fwd, spool, dt);
+    // The thrusters serve the slide and the turn together and are one number:
+    // what the picture needs is which way they are pushing, and what the
+    // simulation needs is how much of them is wound up.
+    const float rcs = b->in_x + turn_cmd * 0.55f;
+    p->steer = hf_ship_spool_step(p->steer, rcs > 1.0f ? 1.0f : (rcs < -1.0f ? -1.0f : rcs), spool * 1.6f, dt);
+    const float out = HF_PLAYER_ACCEL * thrust;
+    // Sideways is the thrusters only, and it goes as their spool: the slide
+    // answers the stick over about a second, and a hull sliding with its
+    // nozzles cold does not happen. A turn on its own does not translate her —
+    // the nozzles' couple turns the hull — so the slide is driven by the helm's
+    // own `in_x` and only gated by how far the thrusters have wound up.
+    const float gate = fabsf(p->steer);
+    const float lat = b->in_x * gate;
+    ax = (sinf(p->rot) * p->drive + cosf(p->rot) * lat) * out;
+    ay = (-cosf(p->rot) * p->drive + sinf(p->rot) * lat) * out;
+  } else {
+    // A hull whose guns are bolted on is still flown like a twin-stick shooter:
+    // the nose follows the pointer and WASD slides it about. It gets no spool,
+    // and that is deliberate rather than an oversight — this is the arcade half
+    // of the roster, the hulls with no mounts on them, and the two kinds of ship
+    // are handled differently on purpose.
+    ax = b->in_x * HF_PLAYER_ACCEL * thrust;
+    ay = b->in_y * HF_PLAYER_ACCEL * thrust;
+    p->drive = 0.0f;
+    p->steer = 0.0f;
   }
   const float k = 1.0f / (1.0f + HF_PLAYER_DRAG * dt);
   p->vx = (p->vx + ax * dt) * k;
@@ -2255,8 +2300,12 @@ static void tick_player(hf_battle *b, SDL_Renderer *ren, float dt) {
   const bool broadside = keyed;
   float want = p->rot;
   if (broadside && (b->in_turn > 0.01f || b->in_turn < -0.01f)) {
+    // The commanded angle is where the hull would be at full turn rate; how much
+    // of it she actually comes round by is the thrusters' own spool above, so a
+    // heavy hull leans into a turn and then coasts out of it instead of snapping
+    // to the new heading and stopping dead on the frame the key comes up.
     const float rate = HF_PLAYER_TURN * player_turn_mul(b) * hf_ship_manoeuvre(p) * dt;
-    want = p->rot + (b->in_turn > 0.0f ? rate : -rate);
+    want = p->rot + (b->in_turn > 0.0f ? rate : -rate) * fabsf(p->steer);
   } else if (b->aim_valid && !broadside) {
     want = atan2f(b->aim_x - p->x, -(b->aim_y - p->y));
   } else if (sp2 > 100.0f && !broadside) {
@@ -2975,6 +3024,34 @@ static int drawn_design_of_class(const hf_battle *b, int size, int nth) {
 static int pick_design(hf_battle *b, int max_size) {
   int candidates[HF_BATTLE_DESIGNS];
   int n = 0;
+
+  // One hull, on demand, for measurement.
+  //
+  // A level's enemies are drawn from everything its faction owns below a size,
+  // which is right for a game and useless for a test: "does the destroyer's
+  // broadside read as heavy" is a question about one hull, and a run that shows
+  // it one time in six spends five sixths of its frames on somebody else. So
+  // `HF_TEST_HULL=FR-01_MULTI_ROLE` pins the roster to that drawing — the name
+  // is the drawing's own file name — and every enemy that is allowed to be that
+  // size comes out of it.
+  //
+  // It ignores the size ceiling, and that is the point of it: a level opens with
+  // fighters and works up, so a pin that respected the ceiling would put the
+  // hull being measured in front of the player some time after the first minute
+  // — and the frame being looked at is taken at twenty seconds. The ceiling
+  // exists to pace a game, and this switch exists to take a measurement.
+  //
+  // A name that is not in the roster changes nothing at all, which is why the
+  // harness counts what actually flew.
+  {
+    const char *want = getenv("HF_TEST_HULL");
+    if (want && want[0]) {
+      for (int i = 0; i < b->n_designs; i++) {
+        if (!b->designs[i].name || strcmp(b->designs[i].name, want) != 0) continue;
+        return i;
+      }
+    }
+  }
 
   // The artwork first, and only if there is none does the generated roster get
   // a turn.

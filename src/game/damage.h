@@ -304,6 +304,25 @@ typedef struct {
   float decay_carry; // and for a fire dying down, which is a rate like any other
   uint8_t n_fires;
 
+  // What the engines and the manoeuvring thrusters are doing right now, 0..1,
+  // as opposed to what the helm asked for.
+  //
+  // This is the whole of "the ships must be heavy": a command is not a velocity.
+  // The main drive spools up towards the commanded throttle and spools down when
+  // it is let go, and the thrusters answer the stick the same way, so a hundred-
+  // metre hull takes seconds to get going, coasts when the throttle is closed,
+  // and does not stop turning on the frame the key comes up. Both sides of the
+  // fight run on these two numbers, which is why they live on the ship and not
+  // in the player's input handling.
+  //
+  // They are also the picture: the plume is drawn from `drive` and the sideways
+  // puffs from `steer`, so the flame is the engine's output rather than a
+  // decoration proportional to speed — a ship coasting at full speed with the
+  // throttle closed shows no flame at all, and one that is still winding up
+  // shows fire before it has moved anywhere.
+  float drive;  // 0..1, the main engines
+  float steer;  // -1..1, the manoeuvring thrusters: negative is to port
+
   float flash;    // 1 on the tick of a hit, decaying — drives the white flash
   float burn;     // 0..1, how badly the hull is on fire
   float burn_emit; // smoke accumulator, so burning costs particles at a rate
@@ -323,6 +342,22 @@ typedef struct {
 // where the pool had it while keeping the part that makes the model
 // interesting.
 #define HF_ARMOR_MITIGATION 0.50f
+
+// How fast the engines and the manoeuvring thrusters answer the helm, in units
+// of "fraction of the way to the commanded setting per second".
+//
+// A rate rather than a delay, and scaled by the hull: a fighter's drive is at
+// full within a fifth of a second, a capital's takes about a second and a half,
+// which is the difference the reference frames are made of — their cruiser takes
+// seconds to work up to speed and seconds to lose it, and that lag *is* the
+// weight. The numbers are per size class and go through hf_ship_spool below.
+float hf_ship_spool(const hf_ship_design *d);
+
+// And one step of that answer: `cur` moved towards `want` without overshooting,
+// winding up at `rate` per second and shutting down three times faster. Both the
+// main drive and the thrusters are integrated with this one function, so the two
+// cannot drift apart in how heavy they feel.
+float hf_ship_spool_step(float cur, float want, float rate, float dt);
 
 // How much of its manoeuvring authority a hull still has, 0..1.
 //

@@ -296,6 +296,15 @@ typedef struct {
   hf_sprite *mount_art[HF_HARDPOINT_MAX];
   int16_t mount_pivot_x[HF_HARDPOINT_MAX], mount_pivot_y[HF_HARDPOINT_MAX];
   int16_t mount_art_w[HF_HARDPOINT_MAX], mount_art_h[HF_HARDPOINT_MAX];
+  // How far the mount reaches from its pivot along the bearing it was drawn on,
+  // in the patch's pixels: where the muzzle is.
+  //
+  // Measured off the artwork rather than assumed to be the top of the patch,
+  // because the two are only the same for a mount drawn facing the nose. A stern
+  // nest is drawn facing aft-outward, so the far corner of its patch is nowhere
+  // near its barrels, and the flash would come out of the wrong end of a machine
+  // gun. Zero for a mount with no art.
+  int16_t mount_reach[HF_HARDPOINT_MAX];
 
   // Where the ship's engines and its manoeuvring thrusters actually are, in the
   // hull's own frame.

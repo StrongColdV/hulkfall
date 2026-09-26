@@ -8,6 +8,13 @@
 // before Godot is involved at all.
 //
 //   make check
+//
+// setenv is POSIX and this is a strict C11 build, so the feature-test macro has
+// to come before any header is pulled in — the harness pins the test hull the
+// way the game reads it, and a declaration that arrives implicitly is a warning
+// here and a link error on the next platform.
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -170,7 +177,7 @@ static int fuse_run(uint64_t seed, const char *bot, float seconds, fuse_stats *s
   memset(st, 0, sizeof *st);
   st->first_tick = -1;
   st->min_fuse = 2.0f;
-  hf_bridge br;
+  static hf_bridge br;
   if (!hf_bridge_start(&br, seed, bot, 1600, 900)) return 0;
   const int ticks = (int)(seconds * HF_TICK_HZ);
   const bool dumping = getenv("HF_DUMP_DAMAGE") && *getenv("HF_DUMP_DAMAGE");
@@ -290,7 +297,12 @@ static void sample_bodies(const hf_debris_pool *p, float *sep, float *radius) {
 // comes off it. Returns false if no hull came apart, which is itself a failure:
 // a test that quietly measures nothing passes for the wrong reason.
 static bool breakup_drill(uint64_t seed, int design_idx, breakup_report *out) {
-  hf_bridge d;
+  // Static, and every bridge in this file is: `hf_bridge` carries the sprite
+  // table and the damage masks for every hull in the game and is four megabytes
+  // — two of them on an eight-megabyte stack is a segfault, and whether the two
+  // frames overlap is the compiler's business rather than this file's. It has
+  // crashed twice that way, both times after an unrelated edit moved the code.
+  static hf_bridge d;
   if (!hf_bridge_start(&d, seed, "duel", 1600, 900)) {
     fprintf(stderr, "drill design %d: the run would not start: %s\n", design_idx, hf_bridge_last_error());
     return false;
@@ -631,8 +643,21 @@ static int seed_scars(hf_bridge *br) {
       const float cr = cosf(e->ship.rot), sr = sinf(e->ship.rot);
       const float wx = e->ship.x + m->wx * cr - m->wy * sr;
       const float wy = e->ship.y + m->wx * sr + m->wy * cr;
-      hf_ship_damage(&e->ship, br->gfx.ren, wx, wy, amount * 0.5f, 0.0f, 0.0f, &br->battle.rng, HF_PEN_HEAVY);
-      if (e->ship.alive[k] && d->mods[k].hp > 0 && d->mods[k].hp < d->mods[k].hp_max) worn++;
+      // Applied until the module is *marked* rather than once, and that is the
+      // armour's doing: half a module's own hit points is spent on the plate
+      // over it, so one application left every module at full health and the
+      // dump had nothing to compare — measured, "92 modules, 0 worn, 92 alive"
+      // on every hull in the field. The loop stops the moment the plate is
+      // through, so a module is still left standing rather than killed: what a
+      // wound is here is hit points spent on a module that is still there.
+      for (int attempt = 0; attempt < 4; attempt++) {
+        hf_ship_damage(&e->ship, br->gfx.ren, wx, wy, amount * 0.5f, 0.0f, 0.0f, &br->battle.rng, HF_PEN_HEAVY);
+        if (!e->ship.alive[k]) break;
+        if (d->mods[k].hp > 0 && d->mods[k].hp < d->mods[k].hp_max) {
+          worn++;
+          break;
+        }
+      }
     }
     if (getenv("HF_DUMP_TRACE"))
       printf("  dump          '%s' %d modules, %d worn, %d alive\n", d->name ? d->name : "?", d->n_mods, worn,
@@ -705,6 +730,10 @@ static int dump_wounded(hf_bridge *br, const float *f32, const int32_t *i32, con
     // modules, so a ship that has had half its plating shot away reports one.
     const int n_alive = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_MODS_ALIVE];
     const int n_mods = (design >= 0 && design < br->battle.n_designs) ? br->battle.designs[design].n_mods : -1;
+    if (getenv("HF_DUMP_TRACE")) {
+      printf("  dump          ship %d design %d: %d of %d modules living, mask %d\n", s, design, n_alive, n_mods,
+             (int)meta[3]);
+    }
     if (n_mods <= 0 || n_alive >= n_mods) continue;
     if (dump_damage(br, dir, s, handle, design)) dumped++;
   }
@@ -782,7 +811,13 @@ int main(int argc, char **argv) {
   const int roster_at = argc > 4 ? (int)strtol(argv[4], NULL, 10) : 0;
   const int roster_every = argc > 5 ? (int)strtol(argv[5], NULL, 10) : 0;
 
-  hf_bridge br;
+  // One hull for the whole run, for the measurements that are about a hull. See
+  // pick_design: the census below is what proves the pin took, because a name
+  // that is not in the roster is deliberately a no-op and a silent no-op is a
+  // measurement of the wrong ship.
+  if (!getenv("HF_TEST_HULL")) setenv("HF_TEST_HULL", "FR-01_MULTI_ROLE", 1);
+
+  static hf_bridge br;
   if (!hf_bridge_start(&br, seed, bot, 1600, 900)) {
     fprintf(stderr, "start failed: %s\n", hf_bridge_last_error());
     return 1;
@@ -818,6 +853,22 @@ int main(int argc, char **argv) {
   int closest_tick = -1;
   int overlap_ticks = 0;
   int overlap_worst = 0;
+
+  // The census of what actually flew: how many enemies were the pinned hull and
+  // how many were anything else of destroyer size or bigger. The pin overrides
+  // the level's own size ceiling, so the claim being checked is that it left
+  // nothing else in the air at that scale — which is what makes a measurement
+  // taken under it a measurement of one hull.
+  // What the engines were doing while the bot flew, which is the evidence that
+  // the plume has something to draw: the picture is taken from these two numbers
+  // now, so a fight in which they never leave zero is a fight with no flames in
+  // it at all.
+  float drive_peak = 0.0f, steer_peak = 0.0f;
+  long drive_lit = 0, steer_lit = 0, drive_n = 0;
+
+  int pin_seen = 0, pin_other = 0;
+  bool design_seen[HF_BATTLE_DESIGNS];
+  memset(design_seen, 0, sizeof design_seen);
 
   // How fast the wreckage is flying, sampled every tenth of a second.
   //
@@ -980,6 +1031,43 @@ int main(int argc, char **argv) {
       }
       if (over > 0) overlap_ticks++;
       if (over > overlap_worst) overlap_worst = over;
+    }
+
+    {
+      // The player's, and the best of the enemies': the generic plume pass draws
+      // every hull without a mount list from these same two numbers, so a fight
+      // where the player burns and the whole opposition coasts would be a fight
+      // with half the flames missing — and nothing else would say so.
+      float d = br.battle.player.drive, st = fabsf(br.battle.player.steer);
+      for (int i = 0; i < HF_ENEMY_MAX; i++) {
+        const hf_enemy *e = &br.battle.enemies.items[i];
+        if (!e->alive || e->ship.destroyed) continue;
+        if (e->ship.drive > d) d = e->ship.drive;
+        if (fabsf(e->ship.steer) > st) st = fabsf(e->ship.steer);
+      }
+      if (d > drive_peak) drive_peak = d;
+      if (st > steer_peak) steer_peak = st;
+      if (d > 0.05f) drive_lit++;
+      if (st > 0.05f) steer_lit++;
+      drive_n++;
+    }
+
+    // ── which drawings the enemies were ──
+    {
+      const hf_enemy_pool *pool = &br.battle.enemies;
+      for (int i = 0; i < HF_ENEMY_MAX; i++) {
+        const hf_enemy *e = &pool->items[i];
+        if (!e->alive || !e->ship.design) continue;
+        const int di = (int)e->design_idx;
+        if (di < 0 || di >= HF_BATTLE_DESIGNS || design_seen[di]) continue;
+        design_seen[di] = true;
+        const hf_ship_design *d = &br.battle.designs[di];
+        if (d->name && strcmp(d->name, "FR-01_MULTI_ROLE") == 0) {
+          pin_seen++;
+        } else if ((int)d->size >= (int)HF_SIZE_DESTROYER) {
+          pin_other++;
+        }
+      }
     }
 
     if (roster_at > 0 && t + 1 >= roster_at && (roster_every <= 0 ? t + 1 == roster_at
@@ -1202,6 +1290,69 @@ int main(int argc, char **argv) {
     }
   }
 
+  // ── the mounts' own art, all the way to the pixels ──
+  //
+  // A turning turret is a chain of four links and every one of them fails in
+  // silence. The cut takes the patch out of the drawing — a mount with no patch
+  // keeps its barrels painted on the hull and never moves, which looks exactly
+  // like a mount with no traverse. The design carries the pivot and the reach —
+  // zero, and the barrels turn about the corner of the picture and the flash
+  // leaves the middle of the ship. The fixture record carries the handle — zero,
+  // and the client draws nothing at all. And the bridge serves that handle's
+  // pixels: a handle outside the sprite table is refused without a word, which is
+  // what the first version of this did.
+  //
+  // So this walks the chain the way the client walks it — `player_fixtures`, then
+  // `sprite_meta`, then `sprite_pixels` — and prints the numbers a screenshot
+  // cannot be counted for.
+  int mount_bad = 0;
+  int pin_bad = 0;
+  {
+    int32_t fix[HF_UI_FIX_STRIDE * 32];
+    const int n = hf_bridge_player_fixtures(&br, fix, (int)(sizeof fix / sizeof fix[0]));
+    int guns = 0, with_art = 0, reached = 0;
+    float reach_best = 0.0f;
+    int patch_w = 0, patch_h = 0;
+    int32_t meta[4];
+    static uint8_t px[512 * 512 * 4];
+    for (int i = 0; i < n; i++) {
+      const int32_t *rec = &fix[i * HF_UI_FIX_STRIDE];
+      if (rec[0] != 2) continue;
+      guns++;
+      if (rec[7] <= 0) continue;
+      with_art++;
+      if (getenv("HF_MOUNT_TRACE")) {
+        printf("  mounts        gun %d: handle %d pivot %.0f,%.0f reach %.1f art %.2f rad\n", guns, (int)rec[7],
+               (double)rec[8], (double)rec[9], (double)rec[6] * 0.001, (double)rec[10] * 0.001);
+      }
+      if (!hf_bridge_sprite_meta(&br, rec[7], meta)) continue;
+      if (meta[0] <= 0 || meta[1] <= 0) continue;
+      if ((size_t)meta[0] * (size_t)meta[1] * 4 > sizeof px) continue;
+      if (!hf_bridge_sprite_pixels(&br, rec[7], px)) continue;
+      int opaque = 0;
+      for (int k = 0; k < meta[0] * meta[1]; k++) {
+        if (px[k * 4 + 3] > 0) opaque++;
+      }
+      if (opaque == 0) continue;
+      if (rec[8] < 0 || rec[8] >= meta[0] || rec[9] < 0 || rec[9] >= meta[1]) continue;
+      if (rec[6] <= 0) continue;
+      reached++;
+      if (patch_w == 0) {
+        patch_w = meta[0];
+        patch_h = meta[1];
+      }
+      const float r = (float)rec[6] * 0.001f;
+      if (r > reach_best) reach_best = r;
+    }
+    printf("  mounts        %d guns, %d with their own art, %d of those readable to the last pixel; "
+           "largest patch %dx%d, longest reach %.1f units\n",
+           guns, with_art, reached, patch_w, patch_h, (double)reach_best);
+    if (guns < 3 || with_art != guns || reached != guns) {
+      printf("  mounts        FAILED: the client would draw %d of %d mounts\n", reached, guns);
+      mount_bad++;
+    }
+  }
+
   // ── the fit, and the picker that fills it ──
   //
   // A new weapon goes into the mount the player picks, and a headless run picks
@@ -1258,6 +1409,15 @@ int main(int argc, char **argv) {
   printf("  flashes       %d ticks with one, at most %d at once, %d bad records\n", flash_ticks, flash_max,
          flash_bad);
   printf("  layout        %d ticks where the sections did not add up\n", layout_bad);
+  printf("  engines       drive under way on %.0f%% of ticks (peak %.2f), thrusters on %.0f%% (peak %.2f)\n",
+         drive_n ? 100.0 * (double)drive_lit / (double)drive_n : 0.0, (double)drive_peak,
+         drive_n ? 100.0 * (double)steer_lit / (double)drive_n : 0.0, (double)steer_peak);
+  printf("  test hull     %d enemies of %s, %d of destroyer size or bigger that were not\n", pin_seen,
+         "FR-01_MULTI_ROLE", pin_other);
+  if (pin_seen == 0 || pin_other > 0) {
+    printf("  test hull     FAILED: the pin %s\n", pin_seen == 0 ? "matched nothing" : "let another hull through");
+    pin_bad++;
+  }
   printf("  spacing       closest pair %.2f of touching, at tick %d; %d ticks with an overlap (worst %d pairs)\n",
          (double)closest_pair, closest_tick, overlap_ticks, overlap_worst);
 
@@ -1404,7 +1564,7 @@ int main(int argc, char **argv) {
       int design;
     } CASES[] = {{"drawn", -1}, {"made", 1}};
     for (int c = 0; c < 2; c++) {
-      hf_bridge t;
+      static hf_bridge t;
       if (!hf_bridge_start(&t, seed, "duel", 800, 600)) break;
       const int design = CASES[c].design < 0 ? t.battle.art_start : CASES[c].design;
       hf_enemy *e = design >= 0 ? hf_battle_spawn_enemy(&t.battle, t.gfx.ren, design, 400.0f) : NULL;
@@ -1691,26 +1851,159 @@ int main(int argc, char **argv) {
   //
   // So: no bot, full thrust on one axis, and the hull has to move that way.
   {
-    hf_bridge hb;
-    if (!hf_bridge_start(&hb, seed, "duel", 800, 600)) {
-      printf("  input         could not start a second run to test\n");
-      input_bad = 1;
-    } else {
+    // One bridge, started twice, and not two on the stack at once: `hf_bridge`
+    // holds the sprite table and the damage masks for every hull in the game and
+    // is measured in megabytes, so a second one in the same frame is a stack
+    // overflow rather than a second run.
+    static hf_bridge hb;
+    float moved[2] = {0.0f, 0.0f};
+    // Two half-seconds: one under the caller's hand, one coasting. The absolute
+    // distance cannot be the test any more, and that is the tempo rather than a
+    // fix — a capital now takes seconds to reach its ceiling on purpose
+    // (docs/reference-starsector.md, "главный вывод"), so half a second of
+    // thrust is a few units where the twenty this used to ask for was written
+    // for a hull that reached its top speed in half a second. What the check is
+    // about is whether the caller is heard at all: the bug it was written for
+    // left the ship flying itself, and a ship flying itself does the *same*
+    // thing under thrust and under no thrust.
+    for (int pass = 0; pass < 2; pass++) {
+      if (!hf_bridge_start(&hb, seed, "duel", 800, 600)) {
+        printf("  input         could not start the %s run to test\n", pass ? "coasting" : "thrust");
+        input_bad = 1;
+        continue;
+      }
       hb.battle.bot = NULL; // what reset_input() does
-      const float x0 = hb.battle.player.x;
+      const float x0 = hb.battle.player.x, y0 = hb.battle.player.y;
       for (int t = 0; t < 30; t++) {
-        hb.battle.in_x = 1.0f; // hard to starboard, every tick
-        hb.battle.in_y = 0.0f;
+        // Along the keel, which is the axis W and S command: on a hull with its
+        // own mounts the helm is keyed rather than pointer-led, and the forward
+        // axis is the one a hand on the controls moves first.
+        hb.battle.in_x = 0.0f;
+        hb.battle.in_y = pass == 0 ? 1.0f : 0.0f;
         hb.battle.aim_valid = false;
         hf_bridge_step(&hb, HF_TICK_DT);
       }
-      const float moved = hb.battle.player.x - x0;
-      printf("  input         half a second of full thrust moved the hull %.1f units\n", moved);
-      if (moved < 20.0f) {
-        printf("  input         FAILED: the caller's input was not honoured\n");
-        input_bad = 1;
+      const float dx = hb.battle.player.x - x0, dy = hb.battle.player.y - y0;
+      moved[pass] = sqrtf(dx * dx + dy * dy);
+      hf_bridge_stop(&hb);
+    }
+    const float moved_by_hand = moved[0], coasted = moved[1];
+    printf("  input         half a second: %.1f units under thrust, %.1f coasting\n", (double)moved_by_hand,
+           (double)coasted);
+    // A hull under no thrust at all coasts straight: measured, a capital under
+    // the caller's hand covers 2.7 units in half a second and one left alone
+    // covers none of them. So the test is that the hand is *heard* — more than
+    // coasting by a margin that is not noise, and more than a floor that a
+    // zeroed input cannot reach, because a run with the input thrown away is
+    // bit for bit the coasting run.
+    if (moved_by_hand < 1.0f || moved_by_hand < coasted * 2.0f + 0.5f) {
+      printf("  input         FAILED: the caller's input was not honoured\n");
+      input_bad = 1;
+    }
+  }
+
+  // ── how heavy she is, as numbers ─────────────────────────────────────────
+  //
+  // "Корабли должны быть медленными и инертными" is a statement about a curve,
+  // and a curve can be measured: how long the drive takes to wind up, how far
+  // the hull runs on after the throttle closes, and how long a quarter turn
+  // takes. All three are printed, and the two that would be *instant* in an
+  // arcade game — the acceleration and the turn — are also asserted, because
+  // "the ship has mass" is the kind of property that quietly disappears in a
+  // refactor and is only ever noticed as a feeling.
+  //
+  // The command is a command and not a velocity: the drive winds up towards the
+  // throttle (`hf_ship.drive`) and the nozzles towards the turn rate, so the
+  // check is that the hull cannot reach its top speed inside a tick and cannot
+  // come round a quarter turn inside one either.
+  int handling_bad = 0;
+  {
+    enum { N = 60 * 14 };
+    static float v_curve[N];
+    static hf_bridge hb;
+    if (!hf_bridge_start(&hb, seed, "duel", 800, 600)) {
+      printf("  handling      could not start a run to measure\n");
+      handling_bad = 1;
+    } else {
+      hb.battle.bot = NULL;
+      float top = 0.0f, jump = 0.0f;
+      float prev = 0.0f;
+      for (int t = 0; t < N; t++) {
+        hb.battle.in_y = -1.0f; // full ahead
+        hb.battle.in_x = 0.0f;
+        hb.battle.in_turn = 0.0f;
+        hb.battle.aim_valid = false;
+        hf_bridge_step(&hb, HF_TICK_DT);
+        const hf_ship *p = &hb.battle.player;
+        const float v = sqrtf(p->vx * p->vx + p->vy * p->vy);
+        v_curve[t] = v;
+        if (v > top) top = v;
+        // The largest speed change in one tick, which is the whole of "a command
+        // is not a velocity": an arcade hull would show one enormous jump on the
+        // frame the key goes down.
+        if (v - prev > jump) jump = v - prev;
+        prev = v;
+      }
+      float t_half = -1.0f, t_90 = -1.0f;
+      for (int t = 0; t < N; t++) {
+        if (t_half < 0.0f && v_curve[t] >= top * 0.5f) t_half = (float)t * HF_TICK_DT;
+        if (t_90 < 0.0f && v_curve[t] >= top * 0.9f) t_90 = (float)t * HF_TICK_DT;
+      }
+      // Throttle closed: how long the hull runs on, and how far.
+      float coast_time = -1.0f, coast_dist = 0.0f;
+      const float x0 = hb.battle.player.x, y0 = hb.battle.player.y;
+      for (int t = 0; t < N; t++) {
+        hb.battle.in_y = 0.0f;
+        hb.battle.in_x = 0.0f;
+        hb.battle.aim_valid = false;
+        hf_bridge_step(&hb, HF_TICK_DT);
+        const hf_ship *p = &hb.battle.player;
+        const float v = sqrtf(p->vx * p->vx + p->vy * p->vy);
+        if (coast_time < 0.0f && v <= top * 0.5f) {
+          coast_time = (float)t * HF_TICK_DT;
+          const float dx = p->x - x0, dy = p->y - y0;
+          coast_dist = sqrtf(dx * dx + dy * dy);
+        }
+      }
+      // And a quarter turn on the thrusters, from rest.
+      hb.battle.player.vx = hb.battle.player.vy = 0.0f;
+      const float rot0 = hb.battle.player.rot;
+      float turn90 = -1.0f;
+      for (int t = 0; t < 60 * 8; t++) {
+        hb.battle.in_y = 0.0f;
+        hb.battle.in_x = 0.0f;
+        hb.battle.in_turn = 1.0f;
+        hb.battle.aim_valid = false;
+        hf_bridge_step(&hb, HF_TICK_DT);
+        float turned = hb.battle.player.rot - rot0;
+        while (turned > 3.14159265f) turned -= 6.28318531f;
+        while (turned < -3.14159265f) turned += 6.28318531f;
+        if (turn90 < 0.0f && fabsf(turned) >= 1.5707963f) turn90 = (float)t * HF_TICK_DT;
       }
       hf_bridge_stop(&hb);
+      printf("  handling      ahead to %.0f u/s: half at %.1fs, 90%% at %.1fs; biggest one-tick jump %.2f u/s\n",
+             (double)top, (double)t_half, (double)t_90, (double)jump);
+      printf("  handling      throttle closed: half the speed after %.1fs and %.0f units of run-on; "
+             "quarter turn in %.1fs\n",
+             (double)coast_time, (double)coast_dist, (double)turn90);
+      // The engine's own limit, with a margin for the drag term: a capital
+      // accelerates at HF_PLAYER_ACCEL * thrust_mul, and one tick of that is the
+      // most the speed may change. Instant would be tens of units in one tick.
+      const float per_tick = 520.0f * 0.12f * HF_TICK_DT; // the capital's own numbers
+      if (jump > per_tick * 1.5f + 0.5f) {
+        printf("  handling      FAILED: the hull gained %.2f u/s in one tick, more than its engines can\n",
+               (double)jump);
+        handling_bad = 1;
+      }
+      if (turn90 < 0.25f) {
+        printf("  handling      FAILED: a quarter turn in %.2fs is a hull with no mass\n", (double)turn90);
+        handling_bad = 1;
+      }
+      if (coast_time < 1.0f) {
+        printf("  handling      FAILED: the hull stopped in %.2fs, which is brakes and not inertia\n",
+               (double)coast_time);
+        handling_bad = 1;
+      }
     }
   }
 
@@ -1926,6 +2219,9 @@ int main(int argc, char **argv) {
   if (getenv("HF_DUMP_DAMAGE") && *getenv("HF_DUMP_DAMAGE"))
     printf("  dump          %d wounded hull(s) written to %s\n", g_dumped, getenv("HF_DUMP_DAMAGE"));
 
-  if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad || fit_bad || plume_bad) return 1;
+  if (flash_bad || layout_bad || input_bad || determinism_bad || fuse_bad || fit_bad || plume_bad || mount_bad ||
+      pin_bad || handling_bad) {
+    return 1;
+  }
   return 0;
 }

@@ -66,6 +66,43 @@ static void durability_for_size(hf_size_class size, float *shield, float *armor)
   *armor = AR[i];
 }
 
+// The helm's answer to "how long does this hull take to obey", in the same units
+// the reference frames are measured in: seconds to cross most of the way to the
+// commanded setting. Kept as a rate per second of simulation rather than as a
+// time constant because that is what the two integrators below need, and because
+// a rate reads honestly at the extremes — a fighter's 6 is "immediately" and a
+// capital's 0.9 is "you can watch it happen".
+float hf_ship_spool(const hf_ship_design *d) {
+  const int size = d ? (int)d->size : (int)HF_SIZE_FRIGATE;
+  switch (size) {
+    case HF_SIZE_FIGHTER: return 6.0f;
+    case HF_SIZE_FRIGATE: return 3.4f;
+    case HF_SIZE_DESTROYER: return 2.2f;
+    case HF_SIZE_CRUISER: return 1.4f;
+    default: return 0.9f;
+  }
+}
+
+// One step of either integrator: move `cur` towards `want`, never overshooting.
+// Both the drive and the thrusters use it, so the two cannot drift apart in how
+// heavy they feel.
+//
+// Shutting down is three times faster than winding up, and that asymmetry is the
+// whole reason the helm feels like a helm rather than like a dial that someone
+// turns slowly both ways. Closing a throttle is quick — the turbine spins down
+// and the thrust is gone — while bringing a cold drive up to power is not, and
+// the same is true of a manoeuvring thruster answering the stick. It also keeps
+// "slow astern" usable: the order to back down has to get through the drive
+// being wound up ahead of it, and at the winding-up rate alone that took most of
+// a second of coasting before the retros bit at all.
+float hf_ship_spool_step(float cur, float want, float rate, float dt) {
+  const float step = (fabsf(want) > fabsf(cur) ? rate : rate * 3.0f) * dt;
+  const float d = want - cur;
+  if (d > step) return cur + step;
+  if (d < -step) return cur - step;
+  return want;
+}
+
 void hf_ship_attach(hf_ship *s, const hf_ship_design *d, float x, float y, float rot) {
   memset(s, 0, sizeof *s);
   s->design = d;

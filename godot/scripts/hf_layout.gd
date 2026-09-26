@@ -24,7 +24,7 @@ const HF_SNAP_LOOT := 5
 const HF_SNAP_MAX_FLASH := 40
 const HF_SNAP_MAX_STRIKE := 32
 const HF_SNAP_RIPPLE := 4
-const HF_SNAP_SHIP := 24
+const HF_SNAP_SHIP := 26
 const HF_SNAP_SHOCK := 8
 const HF_SNAP_SHOT := 14
 const HF_SNAP_SHOTFX := 10
@@ -89,6 +89,7 @@ const HF_SC_ZOOM := 2
 # HF_SSH
 const HF_SSH_BEAM := 18
 const HF_SSH_BURN := 12
+const HF_SSH_DRIVE := 24
 const HF_SSH_FLASH := 11
 const HF_SSH_FUSE := 22
 const HF_SSH_HULL_FRAC := 10
@@ -102,6 +103,7 @@ const HF_SSH_SHIELD_FRAC := 9
 const HF_SSH_SHIELD_MAX := 21
 const HF_SSH_SHIELD_STATE := 8
 const HF_SSH_SPAWN_ANIM := 13
+const HF_SSH_STEER := 25
 const HF_SSH_TINT_A := 7
 const HF_SSH_TINT_B := 6
 const HF_SSH_TINT_G := 5
@@ -343,7 +345,7 @@ const HF_UI_FIT_STRIDE := 9
 const HF_UI_GUN_STRIDE := 9
 
 # HF_UI_FIX
-const HF_UI_FIX_STRIDE := 7
+const HF_UI_FIX_STRIDE := 11
 
 # derived
 const HF_TICK_DT := 1.0 / HF_TICK_HZ

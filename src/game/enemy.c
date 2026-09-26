@@ -247,8 +247,17 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
   const float d = angle_delta(s->rot, want_rot);
   // The same loss the player suffers: a hull that has lost its manoeuvring
   // thrusters turns like a barge, on both sides of the fight.
+  //
+  // And the same inertia: the nozzles wind up towards the commanded rate instead
+  // of the hull snapping to it, so a frigate is on its new heading in a third of
+  // a second and a capital leans into the turn over about a second and a half.
+  // Both sides run the same two numbers — see hf_ship.drive.
   const float max_turn = e->turn_rate * hf_ship_manoeuvre(s) * dt;
-  s->rot += (d > max_turn) ? max_turn : ((d < -max_turn) ? -max_turn : d);
+  const float turn_demand = d / 0.35f;
+  const float turn_clamped = turn_demand > 1.0f ? 1.0f : (turn_demand < -1.0f ? -1.0f : turn_demand);
+  const float spool = hf_ship_spool(s->design);
+  s->steer = hf_ship_spool_step(s->steer, turn_clamped, spool * 1.6f, dt);
+  s->rot += max_turn * s->steer;
 
   // Thrust only once roughly aligned: a ship that accelerates while still
   // turning carves a wide arc and looks like it is sliding. A strafing orbiter
@@ -269,6 +278,10 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
     const float wl = sqrtf(want_x * want_x + want_y * want_y) + 1e-4f;
     ax = (want_x / wl) * e->speed * e->strafe_lag;
     ay = (want_y / wl) * e->speed * e->strafe_lag;
+    // What the drawing reads: the drive is how hard the hull is pushing, the
+    // thrusters are which way. An orbiter's push is its tangent rather than its
+    // nose, and the side plumes are drawn on that side already.
+    s->drive = hf_ship_spool_step(s->drive, e->strafe_lag, spool, dt);
   } else {
     const float spool_off = s->design ? hf_enemy_strafe_rate(s->design->size) : 6.0f;
     e->strafe_lag += (0.0f - e->strafe_lag) * fminf(1.0f, dt * spool_off * 0.6f);
@@ -276,6 +289,10 @@ void hf_enemy_tick(hf_enemy *e, float dt, const hf_ship *player, hf_proj_pool *s
     const float thrust = align > 0.35f ? (align - 0.35f) / 0.65f : 0.0f;
     ax = sinf(s->rot) * e->speed * thrust;
     ay = -cosf(s->rot) * e->speed * thrust;
+    // The engine's own wind-up, which is what the plume is drawn from: a hull
+    // that has just been given the order shows a small flame that grows, rather
+    // than an instant torch under a ship that has not moved yet.
+    s->drive = hf_ship_spool_step(s->drive, thrust, spool_off * 0.5f, dt);
   }
 
   // Same drag model as the player, so the two feel like they share a universe.

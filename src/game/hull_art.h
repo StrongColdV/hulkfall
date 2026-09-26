@@ -66,6 +66,8 @@ typedef struct {
   char name[HF_HULL_ART_NAME];
   int size_class;  // hf_size_class, kept as int so this header owes ship.h nothing
   float length;    // world units, nose to tail
+  // Where this hull was loaded from: a mount's `art` names a file beside it.
+  char dir[256];
   SDL_Surface *sprite;
   // The section map drawn in the shipyard: one flat colour per kind of module,
   // painted over the artwork by the author. When it is there it *is* the
@@ -108,6 +110,13 @@ typedef struct {
     // which is every drawing made before this existed — those keep their guns
     // baked into the hull, where they cannot move.
     int vis_x, vis_y, vis_w, vis_h;
+    // And the author's own separation of it, when there is one: a file name in
+    // the hull's own directory holding that mount alone on a transparent canvas
+    // the size of the hull's. That is the honest form of the same information —
+    // the sheet draws the hull with the turret removed, so there is no rectangle
+    // to cut and no deck to invent — and it takes precedence over `vis` when it
+    // is there. See tools/filia-layers.py.
+    char art[48];
   } guns[16];
   int n_guns;
   // Manoeuvring thrusters: outboard, at the ends, where the lever arm is.

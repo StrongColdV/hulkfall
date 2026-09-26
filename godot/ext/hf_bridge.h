@@ -59,7 +59,7 @@
 // block and draws a world with nothing in it, which is exactly what a missing
 // starfield and a blank screen turn out to be.
 #define HF_SNAP_STATS 21
-#define HF_SNAP_SHIP 24
+#define HF_SNAP_SHIP 26
 #define HF_SNAP_SHOT 14
 #define HF_SNAP_FX 12
 #define HF_SNAP_DEBRIS 9
@@ -179,6 +179,19 @@ enum {
   // still turns at half rate — the picture and the simulation disagreeing, which
   // is exactly the class of bug this project keeps paying for.
   HF_SSH_MANOEUVRE,
+  // What the engines and the manoeuvring thrusters are doing, 0..1, as opposed
+  // to what the helm asked for — the two numbers the plume and the sideways
+  // puffs are drawn from. Sent because the picture used to be taken from the
+  // hull's *speed*, which is a different thing in both directions: a ship
+  // coasting at full speed with the throttle closed threw a full flame, and one
+  // winding its drive up from rest threw none until it was already moving. The
+  // flame is the engine's output; the speed is what the engine has done so far.
+  //
+  // `drive` is signed: negative is a hull backing down on its retro thrusters.
+  // `steer` is the transverse effort, positive to starboard, and it is what
+  // turning and sliding both look like from outside.
+  HF_SSH_DRIVE,
+  HF_SSH_STEER,
 };
 // int mirror, same index as the float record
 enum {
@@ -604,10 +617,13 @@ int hf_bridge_meta_track_desc(int index, char *out, int cap);
 //
 // { id, hardpoint, side, masked, level, bearing_mrad, arc_mrad, aim_mrad, spread_mrad }
 #define HF_UI_GUN_STRIDE 9
-// Room for six mounts' worth of that record, which is more than any hull has
-// and is a buffer rather than a contract: a hull that declared more guns than
-// this would have its last mounts left out of the overlay and nothing else.
-#define HF_UI_GUN_CAP (6 * HF_UI_GUN_STRIDE)
+// Room for a mount per hardpoint, which is the most a hull can declare. It has
+// to be the most: the caller passes this as the cap, the bridge fills records
+// until the cap is reached, and a cap that is one mount short drops the *last*
+// mount — which on a hull whose guns are listed after its engines is every gun
+// it has, silently, with an overlay that still draws the hull perfectly well.
+#define HF_UI_GUN_CAP (HF_HARDPOINT_MAX * HF_UI_GUN_STRIDE)
+_Static_assert(HF_UI_GUN_CAP / HF_UI_GUN_STRIDE >= HF_HARDPOINT_MAX, "room for every mount");
 int hf_bridge_player_guns(hf_bridge *br, int32_t *out, int cap);
 
 // What the hull is wearing, one record per engine, manoeuvring thruster and gun:
@@ -620,9 +636,32 @@ int hf_bridge_player_guns(hf_bridge *br, int32_t *out, int cap);
 // report, and the reason the drawing's own mount coordinates are now carried all
 // the way to the screen.
 //
-// { kind, aim_mrad, recoil_milli, flash_milli, wx_milli, wy_milli, r_milli }
-// Positions are world units ×1000 in the hull's frame, nose towards -Y.
-#define HF_UI_FIX_STRIDE 7
+// { kind, aim_mrad, recoil_milli, flash_milli, wx_milli, wy_milli, r_milli,
+//   art_handle, pivot_x_px, pivot_y_px, art_mrad }
+//
+// Positions are world units ×1000 in the hull's frame, nose towards -Y. For a
+// *gun* the last four carry the art that turns with it: the sprite handle of the
+// patch cut out of the hull's drawing, the point inside that patch the mount
+// turns about, and the angle to turn it by. The angle is measured from the way
+// the mount was drawn — a mount's art is painted laid on its own declared
+// bearing, so a turret's faces the nose and a stern nest's faces aft-outward,
+// and what the client applies is the difference. Barrel length, which is where
+// the flash goes, is not a field: it is how far the muzzle is above the pivot in
+// the patch's own pixels, and the patch is on the client's side already.
+//
+// `art_handle` is zero for a hull whose mounts were not cut out of the drawing,
+// which is every hull drawn before this existed, and for a mount that has been
+// shot off — the handle is the thing that disappears from the ship when the
+// module under the mount dies.
+#define HF_UI_FIX_STRIDE 11
+// And the same buffer arithmetic as the mounts above, in records: a hull's
+// engines and thrusters come first and its guns after them, so a cap that is one
+// record short is a cap that silently removes the guns from the picture while
+// leaving the plumes exactly where they were — which is the bug this line
+// exists to make impossible.
+#define HF_UI_FIX_CAP ((HF_FIXTURE_MAX + HF_HARDPOINT_MAX) * HF_UI_FIX_STRIDE)
+_Static_assert(HF_UI_FIX_CAP / HF_UI_FIX_STRIDE >= HF_FIXTURE_MAX + HF_HARDPOINT_MAX,
+               "room for every engine, thruster and gun");
 int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap);
 
 // Per ship: { unlocked, cost, selected, faction, size, n_start_weapons }

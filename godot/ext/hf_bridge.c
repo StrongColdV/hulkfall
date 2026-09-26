@@ -465,6 +465,8 @@ static void write_ship(hf_bridge *br, writer *w, const hf_ship *s, const hf_enem
     wf(w, fuse < 0.0f ? 0.0f : (fuse > 1.0f ? 1.0f : fuse));
   }
   wf(w, hf_ship_manoeuvre(s));
+  wf(w, s->drive);
+  wf(w, s->steer);
 
   wi(w, handle);
   wi(w, (int32_t)flags);
@@ -548,6 +550,13 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
   if (!b->player.destroyed && b->player.design && b->player_design.sprite) {
     write_ship(br, &w, &b->player, NULL, true, player_design_slot, HF_SPRITE_PLAYER_BASE);
     ship_refs[n_ships++] = &b->player;
+    // Her mounts' own art, one handle per mount, in the player's own range. No
+    // ship is passed, because a patch is not a hull: it has no module grid and
+    // must not be given a damage mask.
+    for (int h = 0; h < b->player_design.n_hardpoints && h < HF_HARDPOINT_MAX; h++) {
+      const hf_sprite *patch = b->player_design.mount_art[h];
+      if (patch) sprite_claim(br, HF_SPRITE_PLAYER_BASE + 1 + h, patch, NULL, 0, NULL, 0);
+    }
   }
   for (int i = 0; i < HF_ENEMY_MAX; i++) {
     const hf_enemy *e = &b->enemies.items[i];
@@ -1059,9 +1068,17 @@ bool hf_bridge_debug_wound(hf_bridge *br, float frac) {
   for (int i = 0; i < d->n_mods && e->ship.n_alive > want && !e->ship.destroyed; i++) {
     if (!e->ship.alive[i]) continue;
     const hf_module *m = &d->mods[i];
+    // The module's own place on the hull, turned with the hull. Without the
+    // rotation this fired sixty shells at a point that is only the module's
+    // position when the ship happens to point north — and on a hull under way it
+    // is somewhere else entirely, usually off the ship, where it does nothing at
+    // all. Measured: the dump's field came back with every module on every hull
+    // alive, which is what a shot into empty space looks like.
+    const float cr = cosf(e->ship.rot), sr = sinf(e->ship.rot);
+    const float wx = e->ship.x + m->wx * cr - m->wy * sr;
+    const float wy = e->ship.y + m->wx * sr + m->wy * cr;
     for (int t = 0; t < 60 && e->ship.alive[i]; t++) {
-      hf_ship_damage(&e->ship, br->gfx.ren, e->ship.x + m->wx, e->ship.y + m->wy, 400.0f, 0.0f, 1.0f, &rng,
-                     HF_PEN_HEAVY);
+      hf_ship_damage(&e->ship, br->gfx.ren, wx, wy, 400.0f, 0.0f, 1.0f, &rng, HF_PEN_HEAVY);
     }
   }
   return e->ship.n_alive < d->n_mods;
@@ -1375,7 +1392,12 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
   if (!out || !br->running) return 0;
   const hf_battle *b = &br->battle;
   const hf_ship_design *d = b->player.design;
-  if (!d) return 0;
+  // A wreck has no plumes, no thrusters and no mounts. Without this the client
+  // is handed the *last* state of her engines and her turret with no hull under
+  // them, and — because the snapshot puts the player first and an enemy at the
+  // head of the list once she is gone — draws them on that enemy instead. The
+  // frame that caught it had a pirate wearing her turret.
+  if (!d || b->player.destroyed) return 0;
   int n = 0;
   for (int i = 0; i < d->n_fixtures && (n + 1) * HF_UI_FIX_STRIDE <= cap; i++) {
     const int32_t *g = NULL;
@@ -1388,6 +1410,7 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     rec[4] = (int32_t)(d->fixtures[i].wx * 1000.0f);
     rec[5] = (int32_t)(d->fixtures[i].wy * 1000.0f);
     rec[6] = (int32_t)(d->fixtures[i].radius * 1000.0f);
+    rec[7] = rec[8] = rec[9] = rec[10] = 0;
     n++;
   }
   // The guns come last and carry what a mount is doing: which way its barrels
@@ -1408,8 +1431,30 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     rec[4] = (int32_t)(m->wx * 1000.0f);
     rec[5] = (int32_t)(m->wy * 1000.0f);
     // The mount's own size, from the drawing: the turret's barbette is a
-    // different object from a machine gun's nest and the client draws both.
-    rec[6] = 0;
+    // different object from a machine gun's nest and the client draws both. For
+    // a gun it is how far the barrels reach from the pivot, which is where the
+    // flash goes — the patch's pixels scaled into the world, and zero for a
+    // mount with no art, which sends the flash back to a guess off the hull.
+    rec[6] = (int32_t)((float)d->mount_reach[w->hardpoint] * d->world_per_px * 1000.0f);
+    // And the art that turns with it: the handle of the patch cut out of the
+    // hull, and the pivot inside the patch. The handle is claimed in the frame
+    // below, so a client that asks for its pixels this frame gets them; a hull
+    // whose patches were not cut reports a handle with nothing behind it, and
+    // the client's sprite_meta says so and draws no patch — which is what the
+    // ship looked like before any of this existed.
+    const hf_hardpoint *hp = &d->hardpoints[w->hardpoint];
+    const bool standing = hp->mod >= 0 && hp->mod < d->n_mods && b->player.alive[hp->mod];
+    rec[7] = (d->mount_art[w->hardpoint] && standing) ? HF_SPRITE_PLAYER_BASE + 1 + (int32_t)w->hardpoint : 0;
+    rec[8] = (int32_t)d->mount_pivot_x[w->hardpoint];
+    rec[9] = (int32_t)d->mount_pivot_y[w->hardpoint];
+    // How far the mount has come round from the way it was drawn. The nest is
+    // the case that makes this a separate number: it faces aft-outward, so its
+    // art at rest is not at zero and a client that turned every patch by the
+    // laid bearing would swing both nests through the middle of the ship.
+    float art = laid - hp->bearing;
+    while (art > 3.14159265f) art -= 6.28318531f;
+    while (art < -3.14159265f) art += 6.28318531f;
+    rec[10] = (int32_t)(art * 1000.0f);
     n++;
   }
   return n;
