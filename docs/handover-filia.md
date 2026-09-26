@@ -197,11 +197,18 @@
 
 ### В РАБОТЕ И ДЕРЕВО КРАСНОЕ
 
-По решению владельца убираются **карточки, сундуки, элементарные моды и выбор
-крепления** — вся цепочка, потому что `offer_weapon()` вызывается только из карты
-и сундука, а моды выдаются только картой `HF_CARD_WEAPON_MOD`. После этого за
-прогон нельзя получить ничего нового; остаётся рост корпуса с босса
-(`hf_battle_grow_player`).
+По решению владельца убираются **карточки и сундуки**. И уточнение от него же,
+которое меняет границу: **установка модуля остаётся как механика** — «без
+карточек, оставить в закромах». То есть `hf_weapon_add_mod`, выбор крепления
+(`open_choosing`, `hf_battle_place_weapon`) и его экран **не удаляются**: у них
+просто не остаётся привода, потому что единственным он был у карты
+(`HF_CARD_WEAPON_MOD`) и сундука. Механика живёт в запасе, ожидая нового
+источника, а не вырезается вместе с ними.
+
+Что после этого за прогон нельзя получить ничего нового — это по-прежнему так;
+остаётся рост корпуса с босса (`hf_battle_grow_player`). Отличие от прежнего
+плана: выбор крепления и моды **остаются в коде**, а не удаляются вместе с
+цепочкой.
 
 Состояние: изменены `src/game/progress.h`, `src/game/battle.h`,
 `src/game/battle.c`; **`make` даёт 300 ошибок**, потому что объявления удалены, а
@@ -211,16 +218,18 @@
 
 1. `progress.c` — убрать `hf_cards_build`, `hf_card_max_level`, пул сундуков,
    `hf_chest_roll`, `hf_chest_loot`.
-2. `battle.c` — убрать `offer_weapon`/`offer_mod`, ветки `choosing`/`opening` в
-   тике, спавн сундуков с элиты, `hf_battle_choose`, `hf_battle_open_chest`,
-   `hf_battle_confirm_chest`, `hf_battle_place_weapon`, `hf_battle_decline`,
-   `open_choosing`, `pending_weapon`.
+2. `battle.c` — убрать карточную и сундучную ветки: `choosing`/`opening` в тике,
+   спавн сундуков с элиты, `hf_battle_choose`, `hf_battle_open_chest`,
+   `hf_battle_confirm_chest` и сборку предложения. **Оставить** `offer_weapon`/
+   `offer_mod`, `open_choosing`, `pending_weapon`, `hf_battle_place_weapon`,
+   `hf_battle_decline` — это и есть «в закромах».
 3. `render.c` — экраны карт и сундуков в C-клиенте.
 4. `hf_bridge.[ch]` — `card_state`, `card_choose`, `chest_*`, `fit_state`,
    `fit_choose`, `fit_decline` и их секции снапшота; **`hf_layout.gd` обязан
    следовать** — проверка `layout sync` следит за соответствием.
-5. Godot: `screens.gd` (весь слой модальных экранов), `card_icons.gd` (удалить
-   файл), `battle.gd` (ввод), `hud.gd` (полоса опыта).
+5. Godot: `screens.gd` — убрать **экран карт и экран сундука**, оставив экран
+   выбора крепления (`_draw_install`); `card_icons.gd` (удалить файл — он только
+   про карты), `battle.gd` (ввод карт и сундуков), `hud.gd` (полоса опыта).
 6. `main.c` — удалить `test_cards`, `test_mod_cards`, `test_rarity_and_luck`,
    `test_chest_merge`, `test_evolution`; вычистить фрагменты из `test_install`,
    `test_modal_screens`, `test_flak_aa`, `test_passives`, `test_trigger`,
