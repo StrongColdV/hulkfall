@@ -32,25 +32,25 @@
       "y": 360.0,
       "r": 16.0,
       "side": 0,
-      "bearing": 0.012,
+      "bearing": 0.001,
       "arc": 2.6,
       "barrels": 2,
       "sep": 42.0,
       "traverse": 2.2,
       "vis": {
-        "x": 105,
-        "y": 205,
-        "w": 175,
-        "h": 265
+        "x": 106,
+        "y": 212,
+        "w": 173,
+        "h": 247
       },
       "art": "_FILIA-turret.png",
       "pivot": {
         "x": 192.0,
         "y": 360.0
       },
-      "reach": 172.03,
+      "reach": 148.04,
       "role": "turret",
-      "why": "a mount: the centre of the largest disc inside her turret is (192, 376) and the written pivot is (192, 360) — 16 texels apart, and that is not an error: the written one is where she turns and the measured one is where her thickest material is. The loader takes the pivot from the mount's position and the patch's box, so the two are one number."
+      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py"
     },
     {
       "type": "gun",
@@ -58,16 +58,24 @@
       "y": 573.0,
       "r": 9.0,
       "side": -1,
-      "bearing": -2.25,
+      "bearing": 0.002,
       "arc": 0.95,
       "barrels": 1,
       "traverse": 5.0,
       "vis": {
-        "x": 60,
-        "y": 547,
-        "w": 44,
-        "h": 52
-      }
+        "x": 49,
+        "y": 507,
+        "w": 67,
+        "h": 106
+      },
+      "art": "_FILIA-nest-port.png",
+      "role": "turret",
+      "pivot": {
+        "x": 82.0,
+        "y": 573.0
+      },
+      "reach": 66.01,
+      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py"
     },
     {
       "type": "gun",
@@ -75,16 +83,24 @@
       "y": 573.0,
       "r": 9.0,
       "side": 1,
-      "bearing": 2.25,
+      "bearing": -0.0086,
       "arc": 0.95,
       "barrels": 1,
       "traverse": 5.0,
       "vis": {
-        "x": 280,
-        "y": 547,
-        "w": 44,
-        "h": 52
-      }
+        "x": 269,
+        "y": 507,
+        "w": 67,
+        "h": 106
+      },
+      "art": "_FILIA-nest-starboard.png",
+      "role": "turret",
+      "pivot": {
+        "x": 302.0,
+        "y": 573.0
+      },
+      "reach": 66.06,
+      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py"
     },
     {
       "type": "rcs",

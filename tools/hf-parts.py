@@ -73,12 +73,21 @@ CELL = 16  # the shipyard's module size, which the section map is painted in
 
 # ── pictures ─────────────────────────────────────────────────────────────────
 
-def read_png(path):
+def read_png(path, source=False):
     """(w, h, rgba) for an 8-bit RGBA PNG, or an error that says what to do.
 
-    Only RGBA8, deliberately. A palette or greyscale PNG would need the pipeline
-    to invent an alpha channel, and an invented alpha is exactly the kind of
-    guess this file exists to remove.
+    Only RGBA8 by default, deliberately. A palette or greyscale PNG would need the
+    pipeline to invent an alpha channel, and an invented alpha is exactly the kind
+    of guess this file exists to remove.
+
+    `source=True` is for a *working* sheet rather than a hull drawing: an author's
+    weapons or parts drawn on one canvas before they are placed. Such a sheet is
+    often plain RGB with the transparency drawn in as a checkerboard, and filling
+    alpha with 255 there invents nothing — it says "every pixel is paint", and the
+    caller keys the background out by connectivity, which is the only honest way
+    to remove a drawn checkerboard. Every hull drawing still goes through the
+    strict path, because a hull with no alpha is a hull whose silhouette is a
+    guess.
     """
     try:
         with open(path, "rb") as f:
@@ -102,14 +111,15 @@ def read_png(path):
             break
     if w is None:
         raise SystemExit("hf-parts: %s has no IHDR" % path)
-    if depth != 8 or colour != 6:
+    if depth != 8 or colour not in (6, 2 if source else 6):
         raise SystemExit("hf-parts: %s is %d-bit colour type %s; export it as 8-bit RGBA "
                          "(GIMP: Image > Flatten is not needed, but Image > Mode > RGB and "
                          "no indexed palette are)" % (path, depth, colour))
+    bpp = 4 if colour == 6 else 3
     if interlace:
         raise SystemExit("hf-parts: %s is interlaced; re-export without Adam7" % path)
     raw = zlib.decompress(bytes(idat))
-    stride = w * 4
+    stride = w * bpp
     out = bytearray(w * h * 4)
     prev = bytearray(stride)
     p = 0
@@ -118,27 +128,44 @@ def read_png(path):
         p += 1
         line = bytearray(raw[p:p + stride])
         p += stride
+        # `bpp` and not the literal 4: the reconstruction of every filter refers
+        # to the pixel to the left, and an RGB row is three bytes a pixel. With 4
+        # written in, a plain RGB sheet decodes to noise — measured, the centre of
+        # the turret came back as (15,16,16) in one place and (180,250,88) in
+        # another.
         if filt == 1:
-            for i in range(4, stride):
-                line[i] = (line[i] + line[i - 4]) & 0xFF
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 0xFF
         elif filt == 2:
             for i in range(stride):
                 line[i] = (line[i] + prev[i]) & 0xFF
         elif filt == 3:
             for i in range(stride):
-                a = line[i - 4] if i >= 4 else 0
+                a = line[i - bpp] if i >= bpp else 0
                 line[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xFF
         elif filt == 4:
             for i in range(stride):
-                a = line[i - 4] if i >= 4 else 0
+                a = line[i - bpp] if i >= bpp else 0
                 b = prev[i]
-                c = prev[i - 4] if i >= 4 else 0
+                c = prev[i - bpp] if i >= bpp else 0
                 pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
                 pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
                 line[i] = (line[i] + pr) & 0xFF
         elif filt != 0:
             raise SystemExit("hf-parts: %s has filter %d on row %d" % (path, filt, y))
-        out[y * stride:(y + 1) * stride] = line
+        if bpp == 3:
+            # Written into the buffer by index, not through a slice: `out[a:b]` on
+            # a bytearray is a copy, so assigning to it leaves `out` untouched and
+            # every pixel reads back as (0,0,0) — a sheet where the whole canvas
+            # looks like background.
+            base = y * w * 4
+            for x in range(w):
+                out[base + x * 4] = line[x * 3]
+                out[base + x * 4 + 1] = line[x * 3 + 1]
+                out[base + x * 4 + 2] = line[x * 3 + 2]
+                out[base + x * 4 + 3] = 255
+        else:
+            out[y * stride:(y + 1) * stride] = line
         prev = line
     return w, h, out
 
@@ -643,19 +670,24 @@ def warmth_of(rgba, w, h, mask):
     The one classification cue that is a property of the *drawing* rather than
     of the layout: an exhaust is painted warm — orange, yellow, rust — and no
     other part of a ship is. Measured as the share of the part's opaque pixels
-    whose red leads blue by a wide margin, which is how the prefill tool has
-    found engines on twelve hand-drawn hulls already.
+    that `warm_mask` calls flame, which is how the prefill tool has found engines
+    on twelve hand-drawn hulls already.
+
+    And it goes through `warm_mask` rather than repeating the test, because it
+    *did* repeat it and the two drifted: `warm_mask` was tightened to stop beige
+    armour counting as flame and this copy was not, so Filia's turret — which has
+    brass rings on its barrels — came out 32% warm and the classifier called her
+    gun an engine. Two copies of one rule is one copy too many.
     """
+    warm = warm_mask(rgba, w)
     hot = n = 0
     for y in range(h):
         row = y * w
         for x in range(w):
             if not mask[row + x]:
                 continue
-            i = (row + x) * 4
             n += 1
-            r, g, b = rgba[i], rgba[i + 1], rgba[i + 2]
-            if r > b + 40 and r > 70 and r >= g:
+            if warm(x, y):
                 hot += 1
     return hot / float(n) if n else 0.0
 
@@ -665,10 +697,18 @@ def warm_mask(rgba, w):
 
     The one cue in a drawing that says which end of a part is the front: a muzzle
     is hot and a barbette is grey.
+
+    Red must lead *green* by a wide margin as well as blue, and that second
+    comparison is the whole of the difference: flame is orange (255,150,40 — red
+    ahead of green by 105) while beige armour is (200,180,150), which leads blue
+    by 50 and green by only 20. Tested on blue alone, Filia's tan housing counted
+    as flame, its mean landed 11 texels *below* her pivot, and the axis was
+    flipped — her barrels pointed aft by 180 degrees.
     """
     def warm(x, y):
         i = (y * w + x) * 4
-        return rgba[i] > rgba[i + 2] + 40 and rgba[i] > 70 and rgba[i] >= rgba[i + 1]
+        return (rgba[i] > rgba[i + 2] + 40 and rgba[i] > rgba[i + 1] + 40
+                and rgba[i] > 70)
     return warm if rgba is not None else None
 
 

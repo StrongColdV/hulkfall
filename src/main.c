@@ -4690,14 +4690,26 @@ static void test_yard_player(hf_gfx *g) {
       if (d->mount_art[i] && d->mount_surf[i]) patched++;
     }
     check(patched == 3, "yard player: each mount's own art is cut out of the drawing");
-    check(d->mount_art_w[0] == 175 && d->mount_art_h[0] == 265,
-          "yard player: and the turret's patch is the whole barbette");
-    // The pivot is where the drawing says the turret turns: 360 is 155 texels into
-    // a patch whose box starts at 205, and 155 is what the author's own placement
-    // says. The measured centre of her largest disc is (192, 376) — 16 lower —
-    // and that is a fact about where her material is, not about where she turns.
-    check(d->mount_pivot_x[0] == 192 - 105 && d->mount_pivot_y[0] == 360 - 205,
+    // The patch is the turret alone, cut from the author's own drawing of it:
+    // 173x247. It used to be 175x265 of a *layer* that carried the barbette's
+    // side rails as well, and those turned with the gun — measured, the patch
+    // covered 10747 texels of deck at some angles. All three of her guns now come
+    // from one sheet of three drawings, placed by tools/filia-mounts.py, and this
+    // number is what says the turret's patch is the gun and nothing else.
+    check(d->mount_art_w[0] == 173 && d->mount_art_h[0] == 247,
+          "yard player: the turret's patch is the gun alone");
+    // Her two stern nests have their own art now, and the two are the same size
+    // because they are the same drawing mirrored.
+    check(d->mount_art_w[1] == 67 && d->mount_art_h[1] == 106 &&
+          d->mount_art_w[2] == 67 && d->mount_art_h[2] == 106,
+          "yard player: and the two nests have their own, drawn the same size");
+    // The pivot is where the drawing says each one turns: the mount's own
+    // position minus the patch's corner. 360 is 148 texels into a patch whose box
+    // starts at 212; 573 is 66 into one that starts at 507.
+    check(d->mount_pivot_x[0] == 192 - 106 && d->mount_pivot_y[0] == 360 - 212,
           "yard player: turning about the mount itself, not about the corner of the patch");
+    check(d->mount_pivot_x[1] == 82 - 49 && d->mount_pivot_y[1] == 573 - 507,
+          "yard player: and a nest turns about its own mount too");
   }
   // Two ways of getting a mount's art out of a drawing, and both are measured
   // here because both are in use on this hull.
@@ -4737,7 +4749,11 @@ static void test_yard_player(hf_gfx *g) {
           if (a > 127) beside++;
         }
       }
-      // The two machine-gun nests, at the rectangles their JSON declares.
+      // The two machine-gun nests, at the rectangles their JSON declares. They
+      // used to be cut out of the hull along these and the deck under them
+      // invented from the plating next door; now they are the author's own
+      // drawings like the turret, so the hull is left exactly as it is drawn here
+      // too — and that is a *stronger* statement than the one this used to make.
       const int nests[2][4] = {{60, 547, 44, 52}, {280, 547, 44, 52}};
       for (int n = 0; n < 2; n++) {
         for (int y = nests[n][1]; y < nests[n][1] + nests[n][3]; y += 3) {
@@ -4755,8 +4771,14 @@ static void test_yard_player(hf_gfx *g) {
     SDL_DestroySurface(fresh);
     check(compared > 60 && same == compared,
           "yard player: the hull under a layered mount is left exactly as drawn");
-    check(nest_compared > 40 && nest_same * 4 < nest_compared,
-          "yard player: and a mount with only a rectangle is still cut out of it");
+    check(nest_compared > 40 && nest_same == nest_compared,
+          "yard player: and her nests leave the deck under them untouched");
+    // A gap, written down: the rectangle path — a mount with a `vis` and no `art`
+    // — is now exercised by no committed hull. Every other drawing in the
+    // registry has its guns baked into the picture and declares neither, and
+    // Filia's three all name their own art. The code still runs for a hull drawn
+    // before the sheets came apart, and it is measured by nothing here.
+    // TODO: a synthetic vis-only hull, cut and compared the way the nests used to be.
     check(beside > 100, "yard player: the plating beside it untouched");
   }
   check(hf_player_ship_at(HF_PLAYER_SHIPS_N)->hull == NULL, "yard player: the reserve hull names no drawing");
