@@ -29,10 +29,10 @@
     {
       "type": "gun",
       "x": 192.0,
-      "y": 360.0,
+      "y": 376.0,
       "r": 16.0,
       "side": 0,
-      "bearing": 0.0,
+      "bearing": 0.012,
       "arc": 2.6,
       "barrels": 2,
       "sep": 26.0,
@@ -42,7 +42,15 @@
         "y": 205,
         "w": 175,
         "h": 265
-      }
+      },
+      "art": "_FILIA-turret.png",
+      "pivot": {
+        "x": 192.0,
+        "y": 376.0
+      },
+      "reach": 172.03,
+      "role": "turret",
+      "why": "a mount: 18102 px of disc under its pivot, 46%x32% of the hull"
     },
     {
       "type": "gun",

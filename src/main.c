@@ -4692,7 +4692,10 @@ static void test_yard_player(hf_gfx *g) {
     check(patched == 3, "yard player: each mount's own art is cut out of the drawing");
     check(d->mount_art_w[0] == 175 && d->mount_art_h[0] == 265,
           "yard player: and the turret's patch is the whole barbette");
-    check(d->mount_pivot_x[0] == 192 - 105 && d->mount_pivot_y[0] == 360 - 205,
+    // The pivot is where the drawing says the turret turns, and it is read out
+    // of the sidecar's own `pivot` — which the offline pipeline measured as the
+    // centre of the largest disc inside her turret — rather than typed here.
+    check(d->mount_pivot_x[0] == 192 - 105 && d->mount_pivot_y[0] == 376 - 205,
           "yard player: turning about the mount itself, not about the corner of the patch");
   }
   // Two ways of getting a mount's art out of a drawing, and both are measured
