@@ -618,6 +618,14 @@ static bool dump_surface(const uint8_t *rgba, int w, int h, const char *path) {
 //
 // Uses hf_ship_damage — the same call the game makes — so what is measured is
 // the damage model and not a test drawing on a sprite.
+// What `seed_scars` wounded, so the dump can hand the comparison the *clean*
+// artwork of the hull it is comparing against.
+//
+// The snapshot's `HF_SSI_DESIGN` is the enemy's own `design_idx`, and it is not
+// the same number: for the hulls seed_scars reaches it comes out negative, the
+// clean sprite is looked up at an index that does not exist, and the dump writes
+// a `baked` and a `mask` with no `clean` beside them — which the comparison then
+// skips in silence, because a dump it cannot use looks exactly like no dump.
 static int seed_scars(hf_bridge *br) {
   int hit = 0;
   // Wear a hull down so the dump has a wounded one to compare.
@@ -720,21 +728,52 @@ static int dump_wounded(hf_bridge *br, const float *f32, const int32_t *i32, con
     }
     printf("  dump          handles: %d with a mask, %d without\n", ok_mask, no_mask);
   }
-  for (int s = 0; s < n_ships && dumped < 4; s++) {
-    const int handle = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE];
-    const int design = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_DESIGN];
+  // The hulls that carry a wound, and the *wound* is what this writes.
+  //
+  // The condition used to be "this ship has fewer living modules than its design
+  // was built with", which is a different thing: a module in this game dies
+  // rather than wearing down, so the ships that lost modules are exactly the ones
+  // whose remaining modules are at full health, and the ships with scars have
+  // lost nothing. Measured on the fixture: `1 of 1 hulls carry a wound` — the
+  // trace below counts them — and `0 wounded hull(s) written`. The comparison
+  // then had no inputs at all, and `verify.sh` reported the row as a failure
+  // whose message was the word "no dumps", because the check had been passing by
+  // finding nothing to look at.
+  //
+  // The mask's sign is what the shader acts on (`meta[3]`, negative for a hull
+  // that has been hit), so it is what says whether there is a wound to compare.
+  int wounded[8];
+  int n_wounded = 0;
+  for (int s = 0; s < n_ships; s++) {
     int32_t meta[4];
+    const int handle = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE];
     if (!hf_bridge_sprite_mask(br, handle, meta, NULL)) continue;
-    // A ship has lost something when it has fewer living modules than its design
-    // was built with. Not the hull fraction — that is the health of the *living*
-    // modules, so a ship that has had half its plating shot away reports one.
+    const int design = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_DESIGN];
     const int n_alive = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_MODS_ALIVE];
     const int n_mods = (design >= 0 && design < br->battle.n_designs) ? br->battle.designs[design].n_mods : -1;
     if (getenv("HF_DUMP_TRACE")) {
       printf("  dump          ship %d design %d: %d of %d modules living, mask %d\n", s, design, n_alive, n_mods,
              (int)meta[3]);
     }
-    if (n_mods <= 0 || n_alive >= n_mods) continue;
+    if (meta[3] >= 0) continue;
+    if (n_wounded < (int)(sizeof wounded / sizeof wounded[0])) wounded[n_wounded] = s;
+    n_wounded++;
+  }
+  for (int w = 0; w < n_wounded && dumped < 4; w++) {
+    const int s = wounded[w];
+    const int handle = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_SPRITE];
+    // The design the *snapshot* names, in the numbering `hf_bridge_design_sprite`
+    // uses: an index into `battle.designs`, `n_designs` for the player's own
+    // design, and -1 for the player. That last one is not "no design" — it is
+    // what pulled the clean sprite out of the dump: this hull's ship record has
+    // no enemy behind it, so `design_idx` was written as -1, the lookup found
+    // nothing, and the dump wrote a `baked` and a `mask` with no `clean` beside
+    // them. The comparison skips such a dump in silence, because a dump it cannot
+    // use is indistinguishable from no dump — which is exactly how a row that
+    // opens with "1 of 1 hulls carry a wound" ends with "0 wounded hull(s)
+    // written", and how it stayed that way.
+    int design = i32[s * HF_SHIP_INT_STRIDE + HF_SSI_DESIGN];
+    if (design < 0) design = br->battle.n_designs;  // the player's own design
     if (dump_damage(br, dir, s, handle, design)) dumped++;
   }
   return dumped;
@@ -764,6 +803,10 @@ static bool dump_damage(hf_bridge *br, const char *dir, int index, int handle, i
   if (hf_bridge_sprite_mask(br, handle, meta, mask)) {
     mw = meta[0];
     mh = meta[1];
+  }
+  if (getenv("HF_DUMP_TRACE")) {
+    printf("  dump          write %d: design %d clean %dx%d mask %dx%d baked %dx%d\n", index, design, dw, dh, mw,
+           mh, w, h);
   }
 
   char path[1024];
