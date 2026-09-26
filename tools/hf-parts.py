@@ -538,6 +538,20 @@ def pivot_from_states(states, w, h, start):
 
 # ── bearing, reach, warmth ───────────────────────────────────────────────────
 
+def spread_from(mask, w, h, cx, cy):
+    """How far the part's farthest pixel is from (cx, cy), at all."""
+    best = 0.0
+    for y in range(h):
+        row = y * w
+        for x in range(w):
+            if not mask[row + x]:
+                continue
+            d = (x - cx) ** 2 + (y - cy) ** 2
+            if d > best:
+                best = d
+    return math.sqrt(best)
+
+
 def bearing_axis(mask, w, h, cx, cy, warm=None):
     """The direction the barrels lie along, as an angle off the nose.
 
@@ -587,9 +601,17 @@ def bearing_axis(mask, w, h, cx, cy, warm=None):
                 hx += xs[i]
                 hy += ys[i]
                 hn += 1
+        # Only if the flame is *decisively* forward of the pivot. A muzzle drawn
+        # end-on sits in the middle of its own part and its mean lands on the
+        # pivot: measured on Filia, the hot mean is 1.8 px from the pivot while
+        # the barrels run 170 px, and flipping the axis on that residual pointed
+        # her whole turret backwards. "The muzzle is behind the pivot" is a
+        # statement about a drawing where the muzzle is somewhere at all, so the
+        # test is against the part's own size and not against zero.
         if hn:
             hot = ((hx / hn) - cx) * ex + ((hy / hn) - cy) * ey
-            if hot < 0.0:
+            reach_hot = max(1.0, spread_from(mask, w, h, cx, cy))
+            if hot < -0.05 * reach_hot:
                 ex, ey = -ex, -ey
     return math.atan2(ex, -ey), math.hypot(sxx, syy)
 
