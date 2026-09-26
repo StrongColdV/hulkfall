@@ -69,3 +69,14 @@ assets/hulls/*_trace.png
 assets/hulls/_*
 .build-win/
 dist/
+
+# ── the shipyard's own workspace ─────────────────────────────────────────────
+#
+# `yard/` is where a drawing gets worked on: slices, native-resolution cutouts,
+# browser exports, editor projects. Every file in it is either derived from a
+# drawing in `assets/ships/` or written by a tool that names its output there,
+# and the two keep it in sync in seconds. The four files in `yard/filia-work/`
+# are the one exception and stay tracked: they are the worked example the
+# handover points at.
+yard/*
+!yard/filia-work/
