@@ -294,11 +294,18 @@ func _draw_cards() -> void:
 # card does not change while it is on screen.
 func _name_for(i: int) -> String:
 	var key := "%d:%d:%d" % [card_buf[1], i, card_buf[5 + i * 9 + 1]]
-	if not shown_names.has(key):
-		shown_names[key] = battle.sim.card_name(i)
-		if shown_names.size() > 64:
-			shown_names.clear()
-	return shown_names[key]
+	if shown_names.has(key):
+		return shown_names[key]
+	var name := battle.sim.card_name(i)
+	# Cleared *before* the new entry goes in, and that order is the whole of it.
+	# Clearing after wiped the entry that had just been stored, so the next line
+	# read a key that was no longer there and threw — measured, two
+	# `SCRIPT ERROR: Invalid access to property or key '3:0:10'` in one session,
+	# from the card screen once it had asked for sixty-five different names.
+	if shown_names.size() >= 64:
+		shown_names.clear()
+	shown_names[key] = name
+	return name
 
 # A "window does not have the keyboard" hint was here for one commit, and it is
 # gone because it lied. HF_DBG_KEYS showed keys arriving with
