@@ -604,8 +604,17 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     // The banked levels are spent immediately, from the run's own stream, so a
     // head start is still deterministic.
     b->level += b->bonus.headstart_levels;
-    hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
-    b->choosing = true;
+    // And the offer only when there are cards in this run. Without that test the
+    // card screen opened at the start of *every* run for anyone who had put
+    // salvage into the head-start track — measured, `HF_CARDS=0` set by the
+    // launcher and a card screen on screen anyway, because the flag was honoured
+    // by the level-up path and not by this one. The levels are still taken and
+    // still counted; only the offer is dropped, which is what the switch says it
+    // does.
+    if (b->progression) {
+      hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
+      b->choosing = true;
+    }
   }
 
   b->zoom = 1.35f;
