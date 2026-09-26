@@ -80,3 +80,8 @@ dist/
 # handover points at.
 yard/*
 !yard/filia-work/
+
+# Godot's per-asset import stubs for screenshots taken by hand. The PNGs are
+# committed as evidence; the `.import` beside each one names a `.godot/` cache
+# entry, which is not.
+godot/shots/*.import
