@@ -157,6 +157,31 @@ else
   bad "shaders" "$(grep -m1 FAILED "$TMP/shaders.log" | sed 's/^ *//') — see $TMP/shaders.log"
 fi
 
+# ── the drawing pipeline reads its own formats ──────────────────────────────
+#
+# Two rows, and they are the ones that make the art path trustworthy rather than
+# merely present. `check-psd.py` writes a PSD from the published layout and reads
+# it back — layers, masks, RLE, 8 and 16 bit, RGB/GREY/CMYK, non-ASCII names —
+# and it writes that file *without* the reader, so agreement between them means
+# something. `check-parts.py` then takes layered documents and flat pairs apart
+# and checks the answer against the pixels it built them from.
+#
+# Both are pure Python and take about a minute together. They are here rather
+# than in a separate script because the pipeline is what turns a drawing into a
+# ship, and a ship whose parts are off by two pixels is a turret that rotates
+# around a point beside itself — which is invisible in a screenshot and obvious
+# in the game.
+if python3 "$ROOT/tools/check-psd.py" >"$TMP/psd.log" 2>&1; then
+  ok "psd" "$(grep -o '[0-9]* checks, 0 failed' "$TMP/psd.log" | tail -1)"
+else
+  bad "psd" "$(grep -m1 '^  - ' "$TMP/psd.log" | sed 's/^ *- *//') — see $TMP/psd.log"
+fi
+if python3 "$ROOT/tools/check-parts.py" >"$TMP/parts.log" 2>&1; then
+  ok "parts" "$(grep -o '[0-9]* checks, 0 failed' "$TMP/parts.log" | tail -1)"
+else
+  bad "parts" "$(grep -m1 '^  - ' "$TMP/parts.log" | sed 's/^ *- *//') — see $TMP/parts.log"
+fi
+
 # ── every GDScript parses ────────────────────────────────────────────────────
 #
 # A parse error in one file does not stop the game the way it sounds like it
