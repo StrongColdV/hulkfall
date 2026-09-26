@@ -271,9 +271,10 @@ func gather_lights() -> int:
 	var ships_at := _ships_at()
 	for s in n_ships:
 		var b := ships_at + s * HulkfallBattle.SH_SHIP
-		var vx := f[b + HulkfallBattle.SH_VX]
-		var vy := f[b + HulkfallBattle.SH_VY]
-		var push := clampf(sqrt(vx * vx + vy * vy) / 240.0, 0.16, 1.0)
+		# The engine's own output, not the hull's speed: the light a drive throws
+		# is the drive's, and a ship coasting with its throttle closed throws
+		# none. See the plume pass below for why that distinction matters.
+		var push := clampf(maxf(f[b + HulkfallBattle.SH_DRIVE], 0.0), 0.16, 1.0)
 		if push <= 0.2:
 			continue
 		var rot := deg_to_rad(f[b + HulkfallBattle.SH_ROT])
@@ -325,10 +326,17 @@ func _draw_behind() -> void:
 	# is the ring drawn on top of it, which said "something round happened here"
 	# over the fireball that was already saying it properly.
 
-	# Engine plumes: one per hull, behind it, scaled by how hard it is pushing.
-	# The snapshot carries no per-module engine positions, so the plume hangs off
-	# the stern and grows with speed. From above, a ship under thrust with a
-	# bright tail reads correctly even where the nozzle is not exactly right.
+	# Engine plumes: one per hull, behind it, scaled by how hard its engines are
+	# working. The snapshot carries no per-module nozzle positions for a hull
+	# without a mount list, so the plume hangs off the stern; what it is scaled by
+	# is `drive`, the engine's own output, and not the hull's speed.
+	#
+	# That distinction is the whole of "the ship must be heavy". Drawn from speed,
+	# the flame was identical for a hull under full power and one that had cut its
+	# throttle an hour ago and was still coasting, and it appeared only *after* the
+	# ship had already moved — a torch that follows the ship rather than one that
+	# pushes it. Drawn from the engine's output, the flame comes up as the drive
+	# winds up, before the hull has moved anywhere, and a coasting ship is dark.
 	var n_ships := int(f[HulkfallBattle.H_N_SHIPS])
 	var ships_at := _ships_at()
 	# The player's own drive is drawn from her mount list, further down, when the
@@ -336,6 +344,10 @@ func _draw_behind() -> void:
 	# generator does not.
 	player_fix = 0
 	if plumes and battle.sim != null:
+		# Twenty-four records: the most engines and thrusters a drawn hull can
+		# carry, plus a gun for every mount — the same sum the C side's own cap is
+		# written as. A buffer one record short of it loses the *guns*, because
+		# they are the records that come last.
 		if fix_buf.size() < HulkfallBattle.FIX_STRIDE * 24:
 			fix_buf.resize(HulkfallBattle.FIX_STRIDE * 24)
 		player_fix = battle.sim.player_fixtures(fix_buf)
@@ -347,14 +359,19 @@ func _draw_behind() -> void:
 		# flame has to know where the hull it belongs to actually ends. This loop
 		# did not need a handle until then.
 		var handle := i[battle.i_ships + s * HulkfallBattle.SI_STRIDE + HulkfallBattle.SI_SPRITE]
-		var vx := f[b + HulkfallBattle.SH_VX]
-		var vy := f[b + HulkfallBattle.SH_VY]
-		var speed := sqrt(vx * vx + vy * vy)
 		var rot := deg_to_rad(f[b + HulkfallBattle.SH_ROT])
 		var length := f[b + HulkfallBattle.SH_LENGTH]
 		var pos := Vector2(f[b + HulkfallBattle.SH_X], f[b + HulkfallBattle.SH_Y]) + \
 				Vector2(0.0, length * 0.46).rotated(rot)
-		var push := clampf(speed / 240.0, 0.16, 1.0)
+		# The engine's output, not the hull's speed. Floored a little rather than
+		# at zero: a hull with its throttle closed and no drive at all still shows
+		# a faint wash, which is the heat in the nozzles, and it is also what keeps
+		# a formation of coasting ships from reading as dead.
+		var drive := f[b + HulkfallBattle.SH_DRIVE]
+		var push := clampf(absf(drive), 0.0, 1.0)
+		if drive < 0.0:
+			push = 0.0 # backing down is the retros, drawn as puffs, not as a plume
+		var push_v := clampf(push, 0.16, 1.0)
 		# Where the hull's own artwork ends, in world units: the half-width across
 		# and the distance aft to the last opaque row. Not `length`: the sprite is
 		# baked with a margin, so `length * 0.5` is outside the picture and
@@ -369,7 +386,7 @@ func _draw_behind() -> void:
 		# fraction was measured against the hull rather than guessed — a flame
 		# that is a third of the ship's width reads as fire, and one the size of
 		# the ship reads as an explosion.
-		var size := maxf(half_w * 0.55, length * 0.055) * (0.75 + 0.85 * push)
+		var size := maxf(half_w * 0.55, length * 0.055) * (0.75 + 0.85 * push_v)
 		# Centred past the stern so that most of the flame is in open space: an
 		# exhaust that only overlaps the hull it comes out of is a glow on the
 		# plating, which is what the old one was.
@@ -402,15 +419,20 @@ func _draw_behind() -> void:
 		# picture depend on how many frames came before, which is the end of a
 		# screenshot being evidence.
 		#
-		# So the tell is the lateral component of the hull's own velocity. A ship
-		# sliding to starboard has its port thrusters lit, because that is the
-		# side pushing against the slide, and the plume points the way the
+		# So the tell is which thrusters are firing. A ship being pushed to
+		# starboard has its port thrusters lit, because that is where the exhaust
+		# goes, and the plume points the way the
 		# exhaust goes — out of the side it is on. Two of them, fore and aft,
 		# because one puff on the centreline reads as a glitch and two read as a
 		# hull being steered.
-		var fwd := Vector2(sin(rot), -cos(rot))
 		var rightv := Vector2(cos(rot), sin(rot))
-		var side := clampf(Vector2(vx, vy).dot(rightv) / 130.0, -1.0, 1.0)
+		# The thrusters' own effort, not the hull's sideways velocity. Read from
+		# the velocity, the puffs were the *result* of a slide and appeared after
+		# it, and a hull that had been shoved sideways by a blast threw flame out
+		# of its flank for as long as the shove lasted. Read from the helm, they
+		# are the thrusters working: they come on as the nozzles wind up, and a
+		# ship coasting or drifting shows none. See HF_SSH_STEER.
+		var side := clampf(f[b + HulkfallBattle.SH_STEER], -1.0, 1.0)
 		# How many of them are still there. The plumes are drawn from the hull's
 		# own sideways velocity, so without this a ship whose manoeuvring
 		# thrusters have all been shot off still throws flame out of its flanks
@@ -458,11 +480,15 @@ func _draw_behind() -> void:
 		# either side of the stern grate, eight thrusters inside the hull, and a
 		# flash at each gun. See _draw_player_drive.
 		var pb := ships_at
+		# Two numbers, and neither of them is the hull's speed: the engines'
+		# output for the nozzles and the thrusters' for the puffs. A hull sliding
+		# sideways with its engines cold is a hull throwing puffs and no flame,
+		# which is what it looks like from outside.
 		_draw_player_drive(
 				Vector2(f[pb + HulkfallBattle.SH_X], f[pb + HulkfallBattle.SH_Y]),
 				deg_to_rad(f[pb + HulkfallBattle.SH_ROT]),
-				clampf(sqrt(f[pb + HulkfallBattle.SH_VX] * f[pb + HulkfallBattle.SH_VX] +
-						f[pb + HulkfallBattle.SH_VY] * f[pb + HulkfallBattle.SH_VY]) / 240.0, 0.16, 1.0),
+				clampf(f[pb + HulkfallBattle.SH_DRIVE], -1.0, 1.0),
+				f[pb + HulkfallBattle.SH_STEER],
 				f[pb + HulkfallBattle.SH_LENGTH])
 
 # ── wreckage ─────────────────────────────────────────────────────────────────
@@ -514,6 +540,10 @@ func _draw_debris() -> void:
 func _draw_ships() -> void:
 	var f: PackedFloat32Array = battle.floats
 	var i: PackedInt32Array = battle.ints
+
+	# The player's own mounts, before anything else in this layer: a patch belongs
+	# over the hull it was cut out of and under the smoke that drifts across it.
+	_draw_mounts()
 
 	# A ring around an elite, a red double ring around a boss. The C renderer
 	# has drawn these since it existed and this one never did, which is the
@@ -1118,8 +1148,11 @@ func _draw_guns() -> void:
 	# The buffer has to exist before the bridge can fill it: the extension writes
 	# into the array's own storage, and an array of length zero is a null pointer
 	# that comes back as "no guns" rather than as an error.
-	if gun_buf.size() < HulkfallBattle.GN_STRIDE * 6:
-		gun_buf.resize(HulkfallBattle.GN_STRIDE * 6)
+	# Eight, because eight is the most mounts a hull can declare and the buffer
+	# has to hold all of them: the C side fills records until the cap is reached,
+	# so a short buffer drops the last mount without saying anything.
+	if gun_buf.size() < HulkfallBattle.GN_STRIDE * 8:
+		gun_buf.resize(HulkfallBattle.GN_STRIDE * 8)
 	var n := battle.sim.player_guns(gun_buf)
 	if n <= 0:
 		return
@@ -1169,6 +1202,83 @@ func _fan(at: Vector2, from: float, to: float, radius: float, col: Color) -> voi
 	draw_polygon(pts, cols)
 
 
+# ── the player's mounts, drawn where they were cut from her drawing ──────────
+#
+# This lives in the ship layer and not in the drive pass below it, and that is not
+# a detail of layout: the drive pass is the layer *under* the hulls, so a patch
+# drawn there is a patch nobody can see. The hull underneath it has had that same
+# rectangle cut out of it and filled with deck, which means the patch is hidden
+# twice over — the first version of this drew them there, and the turret was
+# simply absent from every frame while the plumes beside it drew perfectly. That
+# is what a patch that is never drawn looks like from a screenshot: not a turret
+# in the wrong place, but no turret at all.
+func _draw_mounts() -> void:
+	if not plumes or battle.sim == null:
+		return
+	# The player is the first ship in the snapshot — she is written before every
+	# enemy — and her record is where a patch's pixels get their scale. She has to
+	# be *checked* for rather than assumed, though: once she is destroyed she is
+	# not in the list at all, ship zero is an enemy, and the mounts would be drawn
+	# on top of it. That frame exists — a pirate flying Filia's turret — and the
+	# flag is what makes it impossible.
+	if int(battle.floats[HulkfallBattle.H_N_SHIPS]) < 1:
+		return
+	if (battle.ints[battle.i_ships + HulkfallBattle.SI_FLAGS] & HulkfallBattle.SHIPF_PLAYER) == 0:
+		return
+	var psi := HulkfallBattle.SH_HEADER + HulkfallBattle.SH_CAMERA + HulkfallBattle.SH_STATS
+	var pos := Vector2(battle.floats[psi + HulkfallBattle.SH_X], battle.floats[psi + HulkfallBattle.SH_Y])
+	var rot := deg_to_rad(battle.floats[psi + HulkfallBattle.SH_ROT])
+	var length := battle.floats[psi + HulkfallBattle.SH_LENGTH]
+	# Sprite pixels to world units, which is the scale the hull is drawn at: a
+	# patch cut out of the same drawing is drawn at the same scale, and the numbers
+	# inside it — the pivot, the reach — are in its pixels.
+	var wpp := battle.floats[psi + HulkfallBattle.SH_WORLD_PER_PX]
+	if fix_buf.size() < HulkfallBattle.FIX_STRIDE * 24:
+		fix_buf.resize(HulkfallBattle.FIX_STRIDE * 24)
+	var n := battle.sim.player_fixtures(fix_buf)
+	for g in n:
+		var rec := g * HulkfallBattle.FIX_STRIDE
+		if fix_buf[rec + 0] != 2:
+			continue
+		# No handle is a mount that was not cut out of the drawing, or one that has
+		# been shot off: the module under it died and the handle went with it, which
+		# is how a wrecked mount leaves the ship instead of staying drawn on it.
+		var handle := fix_buf[rec + 7]
+		if handle <= 0:
+			continue
+		battle.touch_sprite(handle, wpp)
+		var patch: Texture2D = battle.textures.get(handle)
+		if patch == null:
+			continue
+		# How far the barrels have come round from the way they were drawn. Not the
+		# laid bearing itself: a mount's art is painted laid on its own bearing, so
+		# a stern nest's patch is drawn facing aft-outward and turning it by the
+		# bearing alone would swing it through the middle of the ship.
+		var art := float(fix_buf[rec + 10]) * 0.001
+		var pivot := Vector2(float(fix_buf[rec + 8]), float(fix_buf[rec + 9]))
+		var at := pos + Vector2(float(fix_buf[rec + 4]) * 0.001, float(fix_buf[rec + 5]) * 0.001).rotated(rot)
+		# The run-out, along the barrels' own axis, so a mount laid across the ship
+		# kicks backwards across it rather than up the screen.
+		var recoil := float(fix_buf[rec + 2]) * 0.001
+		var kick := Vector2(0.0, 1.0).rotated(art) * (recoil * length * 0.04)
+		# The scale goes in the *rect* and not in the transform, and that is not
+		# a style choice: a patch is drawn at a twelfth of its pixels (a hull of a
+		# hundred units is eight hundred pixels long), and Godot draws nothing at
+		# all for a `draw_texture` whose transform carries that scale — measured,
+		# the same texture at 0.12 through the transform is invisible while 0.35
+		# and 1.0 are fine, and the same 0.12 through a scaled rect is there. The
+		# turret was missing from the game for two days over it.
+		# The scale goes in the *rect* and not in the transform, and that is not
+		# a style choice: a patch is drawn at a twelfth of its pixels (a hull of a
+		# hundred units is eight hundred pixels long), and Godot draws nothing at
+		# all for a `draw_texture` whose transform carries that scale — measured,
+		# the same texture at 0.12 through the transform is invisible while 0.35
+		# and 1.0 are fine. The turret was missing from the game for two days over
+		# it.
+		draw_set_transform(at + kick.rotated(rot), rot + art, Vector2.ONE)
+		draw_texture_rect(patch, Rect2(-pivot * wpp, patch.get_size() * wpp), false)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
 # ── the player's own drive, at the places the drawing puts it ────────────────
 #
 # The plume used to hang off the stern of the sprite and the manoeuvring puffs
@@ -1179,53 +1289,75 @@ func _fan(at: Vector2, from: float, to: float, radius: float, col: Color) -> voi
 # appeared in empty space behind her. The player reported all three.
 #
 # Everything here comes from the hull's own JSON: engines, manoeuvring thrusters
-# and gun mounts, in world units in the hull's frame.
-func _draw_player_drive(pos: Vector2, rot: float, push: float, length: float) -> void:
+# and gun mounts, in world units in the hull's frame. Only the first two are
+# drawn here — a mount's *art* belongs over the hull and is drawn by
+# `_draw_mounts`, in the layer above it, for the reason given there.
+func _draw_player_drive(pos: Vector2, rot: float, drive: float, steer: float, length: float) -> void:
 	var n := battle.sim.player_fixtures(fix_buf)
 	for g in n:
 		var rec := g * HulkfallBattle.FIX_STRIDE
 		var kind := fix_buf[rec + 0]
-		var aim := float(fix_buf[rec + 1]) * 0.001
-		var recoil := float(fix_buf[rec + 2]) * 0.001
-		var flash := float(fix_buf[rec + 3]) * 0.001
-		var at := pos + Vector2(float(fix_buf[rec + 4]) * 0.001, float(fix_buf[rec + 5]) * 0.001).rotated(rot)
+		# Guns are not drawn here: what is left of a gun in this pass is nothing at
+		# all, because its flash comes from the simulation's own flash section and
+		# its art from the layer above. See _draw_mounts.
+		if kind != 0 and kind != 1:
+			continue
+		# In the hull's own frame as well as in the world: which thruster is
+		# firing depends on whether it is forward of the pivot or aft of it, and
+		# that only reads off the mount's own coordinates.
+		var local := Vector2(float(fix_buf[rec + 4]) * 0.001, float(fix_buf[rec + 5]) * 0.001)
+		var at := pos + local.rotated(rot)
 		var r := float(fix_buf[rec + 6]) * 0.001
 		if kind == 0:
 			# An engine: three layers, narrow across and long aft, sized from the
 			# nozzle the drawing shows rather than from the hull's width.
-			var size := maxf(r * 1.15, length * 0.035) * (0.7 + 0.9 * push)
-			var ex := rot + PI # aft, in world
-			draw_set_transform(at, ex, Vector2(1.05, 1.0 + 1.4 * push))
-			draw_texture_rect(soft, Rect2(-size * 2.1, -size * 2.1, size * 4.2, size * 4.2), false,
-					Color(1.0, 0.42, 0.13, 0.09 + 0.11 * push))
-			draw_set_transform(at, ex, Vector2(0.62, 0.75 + 0.9 * push))
-			draw_texture_rect(soft, Rect2(-size, -size, size * 2.0, size * 2.0), false,
-					Color(1.0, 0.58, 0.20, 0.30 + 0.38 * push))
-			draw_set_transform(at, ex, Vector2(0.40, 0.6 + 0.8 * push))
-			draw_texture_rect(soft, Rect2(-size * 0.5, -size * 0.5, size, size), false,
-					Color(1.0, 0.95, 0.82, 0.44 + 0.40 * push))
+			# The main drive only, and only when it is pushing forward: a hull
+			# backing down on its retros throws puffs at the bow and no flame at
+			# the stern, which is the difference between astern and reverse.
+			var thrust := maxf(drive, 0.0)
+			if thrust > 0.01:
+				# The flame's *length* is the engine's output, and it is measured in
+				# hull lengths because that is how the reference measures it: a
+				# plume a tenth of the ship at a whisper and four tenths at full
+				# power. It used to be a fixed size with the alpha carrying the
+				# thrust, which is a flame that brightens without getting longer —
+				# and the whole of "the engine pushes the ship" is that the flame
+				# grows when the engine works.
+				#
+				# It leaves the nozzle rather than straddling it: with `ex` pointing
+				# aft, local -Y is aft, so the rects run from the nozzle backwards
+				# and nothing is drawn inside the hull.
+				var plume := length * (0.12 + 0.30 * thrust)
+				var wide := maxf(r * 1.05, length * 0.03)
+				var ex := rot + PI # aft, in world
+				draw_set_transform(at, ex, Vector2(1.0, 1.0))
+				draw_texture_rect(soft, Rect2(-wide * 1.7, -plume * 1.05, wide * 3.4, plume * 1.05), false,
+						Color(1.0, 0.42, 0.13, 0.10 + 0.12 * thrust))
+				draw_texture_rect(soft, Rect2(-wide * 0.80, -plume * 0.80, wide * 1.6, plume * 0.80), false,
+						Color(1.0, 0.58, 0.20, 0.28 + 0.34 * thrust))
+				draw_texture_rect(soft, Rect2(-wide * 0.38, -plume * 0.55, wide * 0.76, plume * 0.55), false,
+						Color(1.0, 0.95, 0.82, 0.40 + 0.40 * thrust))
 		elif kind == 1:
 			# A manoeuvring thruster, drawing out of the hull's own flank: the
 			# exhaust leaves along the radius the mount sits on, so a thruster on
 			# the port bow pushes the bow to starboard, which is what the
 			# simulation does with it.
+			# Which thruster fires, and how hard, comes from the helm's own
+			# transverse effort: a hull coming round to starboard fires the
+			# nozzles forward of the pivot to port and those aft of it to
+			# starboard, and they light up as the thrusters wind up. Backing down
+			# is the same nozzles pushing the other way, so the drive's negative
+			# half lights the ones forward of the pivot.
 			var outward := atan2(at.y - pos.y, at.x - pos.x)
-			var lean := clampf(absf(push - 0.25) * 1.6, 0.0, 1.0)
+			var bow_side := local.y < 0.0
+			var effort := steer if bow_side else -steer
+			if drive < 0.0:
+				effort = (drive * -1.0) if bow_side else 0.0
+			var lean := clampf(absf(effort), 0.0, 1.0)
+			if lean <= 0.02:
+				continue
 			var psize := maxf(r * 0.9, length * 0.012) * (0.7 + 0.7 * lean)
 			draw_set_transform(at, outward, Vector2(0.7, 0.45 + 0.75 * lean))
 			draw_texture_rect(soft, Rect2(-psize, -psize, psize * 2.0, psize * 2.0), false,
 					Color(1.0, 0.72, 0.42, 0.16 + 0.30 * lean))
-		else:
-			# A gun: the flash and the barrel's run-out, in the hull's frame. The
-			# barrels themselves are drawn by the mount layer, which turns.
-			if flash > 0.02:
-				var muzzle := at + Vector2(cos(rot + aim), sin(rot + aim)) * (length * 0.10)
-				draw_set_transform(muzzle, rot + aim, Vector2(1.0, 1.0))
-				draw_texture_rect(soft, Rect2(-r * 2.4, -r * 2.4, r * 4.8, r * 4.8), false,
-						Color(1.0, 0.86, 0.52, 0.30 * flash))
-			if recoil > 0.02:
-				var back := at - Vector2(cos(rot + aim), sin(rot + aim)) * (recoil * length * 0.02)
-				draw_set_transform(back, rot + aim, Vector2(0.5, 0.5))
-				draw_texture_rect(soft, Rect2(-r, -r, r * 2.0, r * 2.0), false,
-						Color(1.0, 0.75, 0.35, 0.10 * recoil))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

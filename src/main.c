@@ -4575,20 +4575,31 @@ static void test_helm(hf_gfx *g) {
 
   // Ahead. She starts with her bow up the screen, so she must gain speed along
   // -y and not along +x: the axes are the ship's, not the world's.
+  //
+  // The magnitude is small and that is the ship, not the check: half a second is
+  // a fifth of the way to her top speed now that the drive winds up rather than
+  // answering instantly (measured, see the bridge harness: 143 u/s reached over
+  // three seconds, half of it at 1.8). What is being asserted here is the
+  // *direction* of the thrust — along her own keel — and that it moves her at
+  // all.
   b.in_x = 0.0f;
   b.in_y = -1.0f;
   b.in_turn = 0.0f;
   for (int i = 0; i < 30; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
   const float fwd = sqrtf(b.player.vx * b.player.vx + b.player.vy * b.player.vy);
-  check(fwd > 20.0f && b.player.vy < -20.0f && fabsf(b.player.vx) < 6.0f,
+  check(fwd > 3.0f && b.player.vy < -3.0f && fabsf(b.player.vx) < 1.0f,
         "helm: W drives her along her own keel, not along the world's axis");
 
-  // Astern: the forward manoeuvring thrusters, and slow.
+  // Astern: the forward manoeuvring thrusters, and slow. The comparison is
+  // against the same half second of ahead, which is why it is a ratio: astern is
+  // a third of the power and it starts from a drive that is still wound up the
+  // other way, so what it must be is *slower*, not slower than a number written
+  // down when the ship answered instantly.
   b.player.vx = b.player.vy = 0.0f;
   b.in_y = 1.0f;
   for (int i = 0; i < 30; i++) hf_battle_tick(&b, g->ren, HF_TICK_DT);
   const float rev = sqrtf(b.player.vx * b.player.vx + b.player.vy * b.player.vy);
-  check(rev > 1.0f && rev < fwd * 0.7f, "helm: and S is a slow astern, not a reverse gear");
+  check(rev > 0.4f && rev < fwd, "helm: and S is a slow astern, not a reverse gear");
 
   // The pointer is a gun aim, not a course: with the crosshair out to starboard
   // and no key touched, the hull holds its heading while the barrels come round
@@ -4628,9 +4639,9 @@ static void test_yard_player(hf_gfx *g) {
   // hull must not still have the old turret painted on it, or a turning turret
   // would leave a second one behind.
   //
-  // Switched on for this test only, while the drawing half is being built: with
-  // the patch cut and nothing drawing it yet, the ship would have no turret.
-  setenv("HF_MOUNT_ART", "1", 1);
+  // The patches are cut by default now that the client draws them. What the
+  // switch is still for is taking the *other* half of a frame — the same ship
+  // with its mounts baked into the hull — so this test leaves it alone.
   // Filia is in the roster now, so this checks the whole seam rather than half
   // of it: the roster names a drawing, the drawing loads, and the run flies
   // *that* drawing. The failure it is written against is the quiet one — a hull
@@ -4684,38 +4695,69 @@ static void test_yard_player(hf_gfx *g) {
     check(d->mount_pivot_x[0] == 192 - 105 && d->mount_pivot_y[0] == 360 - 205,
           "yard player: turning about the mount itself, not about the corner of the patch");
   }
-  // And it is out of the hull: the rectangle is empty in the drawing the run is
-  // flying, while the flank beside it is not.
+  // Two ways of getting a mount's art out of a drawing, and both are measured
+  // here because both are in use on this hull.
+  //
+  // The turret is the author's own layer: `FILIA.png` is drawn with the barbette
+  // empty and `_FILIA-turret.png` holds the turret by itself, so the hull must be
+  // left *exactly* as it was drawn — a single pixel moved inside that rectangle
+  // would mean the loader was cutting a mount out of a picture that no longer has
+  // one. The nests have no layer, only their `vis` rectangle, so they are still
+  // cut and the deck under them is filled from the plating next door; that path
+  // has to keep working for every hull drawn before the sheets came apart.
   if (idx >= 0) {
-    const SDL_Surface *surf = b.art.items[idx].sprite;
-    const SDL_PixelFormatDetails *fmt = surf ? SDL_GetPixelFormatDetails(surf->format) : NULL;
-    int inside = 0, beside = 0;
-    if (surf && fmt) {
+    // The drawing has to be read back off disk for this: the cut happens in
+    // place, on the surface the registry is holding, so the original is not in
+    // memory any more by the time the result can be measured against it.
+    SDL_Surface *fresh = NULL;
+    if (!hf_png_load("assets/ships/player/FILIA.png", &fresh)) fresh = NULL;
+    // Not const: SDL's pixel reader takes the surface it reads.
+    SDL_Surface *surf = b.art.items[idx].sprite;
+    int same = 0, compared = 0;
+    int nest_same = 0, nest_compared = 0;
+    int beside = 0;
+    if (surf && fresh && surf->w == fresh->w && surf->h == fresh->h) {
       for (int y = 205; y < 470; y += 7) {
         for (int x = 105; x < 280; x += 7) {
-          uint8_t r = 0, g2 = 0, b2 = 0, a = 0;
-          const uint32_t px = *(const uint32_t *)((const uint8_t *)surf->pixels + (size_t)y * surf->pitch +
-                                                 (size_t)x * 4);
-          SDL_GetRGBA(px, fmt, NULL, &r, &g2, &b2, &a);
-          if (a > 127) inside++;
+          uint8_t r = 0, g2 = 0, b2 = 0, a = 0, dr = 0, dg = 0, db = 0, da = 0;
+          if (!SDL_ReadSurfacePixel(surf, x, y, &r, &g2, &b2, &a)) continue;
+          if (!SDL_ReadSurfacePixel(fresh, x, y, &dr, &dg, &db, &da)) continue;
+          if (a > 127) {
+            compared++;
+            if (r == dr && g2 == dg && b2 == db) same++;
+          }
         }
-        if (y < 470) {
-          for (int x = 0; x < 105; x += 7) {
-            uint8_t r = 0, g2 = 0, b2 = 0, a = 0;
-            const uint32_t px = *(const uint32_t *)((const uint8_t *)surf->pixels + (size_t)y * surf->pitch +
-                                                   (size_t)x * 4);
-            SDL_GetRGBA(px, fmt, NULL, &r, &g2, &b2, &a);
-            if (a > 127) beside++;
+        for (int x = 0; x < 105; x += 7) {
+          uint8_t r = 0, g2 = 0, b2 = 0, a = 0;
+          if (!SDL_ReadSurfacePixel(surf, x, y, &r, &g2, &b2, &a)) continue;
+          if (a > 127) beside++;
+        }
+      }
+      // The two machine-gun nests, at the rectangles their JSON declares.
+      const int nests[2][4] = {{60, 547, 44, 52}, {280, 547, 44, 52}};
+      for (int n = 0; n < 2; n++) {
+        for (int y = nests[n][1]; y < nests[n][1] + nests[n][3]; y += 3) {
+          for (int x = nests[n][0]; x < nests[n][0] + nests[n][2]; x += 3) {
+            uint8_t r = 0, g2 = 0, b2 = 0, a = 0, dr = 0, dg = 0, db = 0, da = 0;
+            if (!SDL_ReadSurfacePixel(surf, x, y, &r, &g2, &b2, &a)) continue;
+            if (!SDL_ReadSurfacePixel(fresh, x, y, &dr, &dg, &db, &da)) continue;
+            if (da < 128) continue;
+            nest_compared++;
+            if (r == dr && g2 == dg && b2 == db) nest_same++;
           }
         }
       }
     }
-    check(inside == 0 && beside > 100, "yard player: and the patch is gone from the hull it was cut from");
+    SDL_DestroySurface(fresh);
+    check(compared > 60 && same == compared,
+          "yard player: the hull under a layered mount is left exactly as drawn");
+    check(nest_compared > 40 && nest_same * 4 < nest_compared,
+          "yard player: and a mount with only a rectangle is still cut out of it");
+    check(beside > 100, "yard player: the plating beside it untouched");
   }
   check(hf_player_ship_at(HF_PLAYER_SHIPS_N)->hull == NULL, "yard player: the reserve hull names no drawing");
   check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0,
         "yard player: and the other drawings are still in the registry");
-  unsetenv("HF_MOUNT_ART");
   // Her guns' own slices of the picture, which is what will let a turret turn:
   // three mounts, three patches, each one big enough to hold the thing it is.
   if (idx >= 0) {
@@ -7269,8 +7311,28 @@ static void test_strike_craft(hf_gfx *g) {
   }
 }
 
+// A selftest worth running is a selftest that can be run on its own.
+//
+// The whole suite takes over ten minutes and the waves cases can hang, so the
+// loop while working on one feature is "run everything, wait, hope" — and what
+// that produces in practice is a feature verified by *nothing*, because the
+// ten minutes never get spent. `HF_SELFTEST_ONLY=yard` runs the tests whose
+// names contain "yard" and nothing else. It is a filter and not a skip list:
+// every test still runs in the full suite, and the exit code still counts only
+// the failures the run actually reached.
+static bool selftest_selected(const char *name) {
+  const char *only = getenv("HF_SELFTEST_ONLY");
+  if (!only || !*only) return true;
+  return strstr(name, only) != NULL;
+}
+
+#define RUN_TEST(fn) do { if (selftest_selected(#fn)) fn(); } while (0)
+#define RUN_TEST_G(fn) do { if (selftest_selected(#fn)) fn(&g); } while (0)
+
 static int run_selftest(void) {
-  printf("hulkfall selftest\n");
+  const char *only = getenv("HF_SELFTEST_ONLY");
+  if (only && *only) printf("hulkfall selftest (only %s)\n", only);
+  else printf("hulkfall selftest\n");
 
   hf_gfx g;
   if (!hf_gfx_init(&g, "hulkfall-selftest", 640, 400, true)) {
@@ -7278,83 +7340,83 @@ static int run_selftest(void) {
     return 1;
   }
 
-  test_args();
-  test_enemy_roles();
-  test_level_rosters(&g);
-  test_level_carriers(&g);
-  test_rng();
-  test_world_determinism();
-  test_destruction(&g);
-  test_detachment(&g);
-  test_visible_damage(&g);
-  test_damage_reaches_artwork(&g);
-  test_structure_census(&g);
-  test_ballistics(&g);
-  test_magazine_and_spine(&g);
-  test_breakup(&g);
-  test_sandbox_determinism(&g);
-  test_guns_die_with_sections(&g);
-  test_weapons(&g);
-  test_projectile_reaches_target(&g);
-  test_pierce(&g);
-  test_beam_stops(&g);
-  test_install(&g);
-  test_modal_screens(&g);
-  test_decline(&g);
-  test_kill_and_wreckage(&g);
-  test_battle_determinism(&g);
-  test_flak_aa(&g);
-  test_craft_durability(&g);
-  test_torn_sections(&g);
-  test_hull_resolution(&g);
-  test_wave_plan();
-  test_boss(&g);
-  test_elites(&g);
-  test_loot_and_levels(&g);
-  test_cards(&g);
-  test_passives(&g);
-  test_special_weapons(&g);
-  test_meta_save();
-  test_meta_progress();
-  test_run_outcomes(&g);
-  test_abandon_run(&g);
-  test_wreck_speed(&g);
-  test_section_split(&g);
-  test_damage_follows_the_skin(&g);
-  test_hull_paint(&g);
-  test_fire(&g);
-  test_kinetic_family(&g);
-  test_weapon_mods(&g);
-  test_mod_cards(&g);
-  test_bridge_decides(&g);
-  test_yard_hull(&g);
-  test_yard_seed(&g);
-  test_yard_player(&g);
-  test_drawn_breakup(&g);
-  test_broadside_arc();
-  test_helm(&g);
-  test_trigger(&g);
-  test_orbits_circle(&g);
-  test_system_degradation(&g);
-  test_local_armor(&g);
-  test_sound();
-  test_ship_growth(&g);
-  test_rarity_and_luck();
-  test_chest_merge();
-  test_evolution();
-  test_chest_screen(&g);
-  test_material(&g);
-  test_shields(&g);
-  test_blaster_burn(&g);
-  test_shockwaves(&g);
-  test_strike_craft(&g);
-  test_archetypes(&g);
-  test_spread_patterns(&g);
-  test_named_hulls(&g);
-  test_sound_assets();
-  test_font(&g);
-  test_frame_output(&g);
-  test_spike(&g);
+  RUN_TEST(test_args);
+  RUN_TEST(test_enemy_roles);
+  RUN_TEST_G(test_level_rosters);
+  RUN_TEST_G(test_level_carriers);
+  RUN_TEST(test_rng);
+  RUN_TEST(test_world_determinism);
+  RUN_TEST_G(test_destruction);
+  RUN_TEST_G(test_detachment);
+  RUN_TEST_G(test_visible_damage);
+  RUN_TEST_G(test_damage_reaches_artwork);
+  RUN_TEST_G(test_structure_census);
+  RUN_TEST_G(test_ballistics);
+  RUN_TEST_G(test_magazine_and_spine);
+  RUN_TEST_G(test_breakup);
+  RUN_TEST_G(test_sandbox_determinism);
+  RUN_TEST_G(test_guns_die_with_sections);
+  RUN_TEST_G(test_weapons);
+  RUN_TEST_G(test_projectile_reaches_target);
+  RUN_TEST_G(test_pierce);
+  RUN_TEST_G(test_beam_stops);
+  RUN_TEST_G(test_install);
+  RUN_TEST_G(test_modal_screens);
+  RUN_TEST_G(test_decline);
+  RUN_TEST_G(test_kill_and_wreckage);
+  RUN_TEST_G(test_battle_determinism);
+  RUN_TEST_G(test_flak_aa);
+  RUN_TEST_G(test_craft_durability);
+  RUN_TEST_G(test_torn_sections);
+  RUN_TEST_G(test_hull_resolution);
+  RUN_TEST(test_wave_plan);
+  RUN_TEST_G(test_boss);
+  RUN_TEST_G(test_elites);
+  RUN_TEST_G(test_loot_and_levels);
+  RUN_TEST_G(test_cards);
+  RUN_TEST_G(test_passives);
+  RUN_TEST_G(test_special_weapons);
+  RUN_TEST(test_meta_save);
+  RUN_TEST(test_meta_progress);
+  RUN_TEST_G(test_run_outcomes);
+  RUN_TEST_G(test_abandon_run);
+  RUN_TEST_G(test_wreck_speed);
+  RUN_TEST_G(test_section_split);
+  RUN_TEST_G(test_damage_follows_the_skin);
+  RUN_TEST_G(test_hull_paint);
+  RUN_TEST_G(test_fire);
+  RUN_TEST_G(test_kinetic_family);
+  RUN_TEST_G(test_weapon_mods);
+  RUN_TEST_G(test_mod_cards);
+  RUN_TEST_G(test_bridge_decides);
+  RUN_TEST_G(test_yard_hull);
+  RUN_TEST_G(test_yard_seed);
+  RUN_TEST_G(test_yard_player);
+  RUN_TEST_G(test_drawn_breakup);
+  RUN_TEST(test_broadside_arc);
+  RUN_TEST_G(test_helm);
+  RUN_TEST_G(test_trigger);
+  RUN_TEST_G(test_orbits_circle);
+  RUN_TEST_G(test_system_degradation);
+  RUN_TEST_G(test_local_armor);
+  RUN_TEST(test_sound);
+  RUN_TEST_G(test_ship_growth);
+  RUN_TEST(test_rarity_and_luck);
+  RUN_TEST(test_chest_merge);
+  RUN_TEST(test_evolution);
+  RUN_TEST_G(test_chest_screen);
+  RUN_TEST_G(test_material);
+  RUN_TEST_G(test_shields);
+  RUN_TEST_G(test_blaster_burn);
+  RUN_TEST_G(test_shockwaves);
+  RUN_TEST_G(test_strike_craft);
+  RUN_TEST_G(test_archetypes);
+  RUN_TEST_G(test_spread_patterns);
+  RUN_TEST_G(test_named_hulls);
+  RUN_TEST(test_sound_assets);
+  RUN_TEST_G(test_font);
+  RUN_TEST_G(test_frame_output);
+  RUN_TEST_G(test_spike);
 
   // Determinism is the property everything else leans on, so it is re-checked
   // through the render path: two identical runs must agree byte for byte.

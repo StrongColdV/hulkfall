@@ -322,14 +322,30 @@ static void read_mounts(const char *text, hf_hull_art *a) {
   if (!p || *p != '[') return;
   for (p++; *p && *p != ']'; p++) {
     if (*p != '{') continue;
-    const char *end = strchr(p, '}');
-    if (!end) break;
+    // The end of the object is the brace that *closes* it, and finding it by
+    // brace depth is the whole of this fix. `strchr(p, '}')` finds the first
+    // closing brace in the text, which is the end of the object only while the
+    // object has no nested ones — and a mount now carries `"vis": {...}`. Every
+    // field after the nested object was therefore invisible: `art` comes after
+    // `vis` in the file, so a mount that named its own layer parsed as a mount
+    // that does not, the loader took the old cut-out-of-the-drawing path on a
+    // hull that no longer has the turret in it, and the symptom was a turret
+    // turning *and* a second one left painted on the deck.
+    const char *end = p;
+    {
+      int depth = 0;
+      for (const char *q = p; *q; q++) {
+        if (*q == '{') depth++;
+        else if (*q == '}' && --depth == 0) { end = q; break; }
+      }
+      if (depth != 0) break;
+    }
     // Big enough for the whole object, and that is not a detail: an object
     // longer than this window is *skipped entirely* rather than truncated, so a
     // mount that grew one field too many silently stopped existing. Measured:
     // adding the art patch to three gun mounts took the file from three guns to
     // none, and the only symptom was a ship with no turrets on it.
-    char obj[512];
+    char obj[1024];
     const size_t n = (size_t)(end - p) + 1;
     if (n < sizeof obj) {
       memcpy(obj, p, n);
@@ -390,6 +406,12 @@ static void read_mounts(const char *text, hf_hull_art *a) {
             a->guns[a->n_guns].vis_w = (int)vw;
             a->guns[a->n_guns].vis_h = (int)vh;
           }
+          // The author's own layer for this mount, if the sheet came apart into
+          // one: the rotating part on its own canvas, registered to the hull's
+          // coordinates. Preferred over `vis` — the difference is between reading
+          // the mount out of the drawing and being handed it.
+          a->guns[a->n_guns].art[0] = 0;
+          json_string(obj, "art", a->guns[a->n_guns].art, sizeof a->guns[a->n_guns].art);
           a->n_guns++;
         } else if (!strcmp(type, "rcs") && a->n_rcs < 8) {
           a->rcs[a->n_rcs].x = x;
@@ -507,6 +529,9 @@ int hf_hull_art_add(hf_hull_art_set *set, const char *dir) {
     }
 
     hf_hull_art *a = &set->items[set->n];
+    // The directory the hull came from, so that a mount's `art` can name a file
+    // beside it rather than a path from wherever the game happens to be running.
+    snprintf(a->dir, sizeof a->dir, "%s", dir);
     // The mounts the author placed by hand, before anything is loaded, because
     // they are the input the anatomy pass reads and there is no second chance at
     // them once the ship is in the air.
@@ -805,6 +830,149 @@ bool hf_hull_kind_colour(uint8_t kind, uint8_t *r, uint8_t *g, uint8_t *b) {
     return true;
   }
   return false;
+}
+
+// Which pixels of a mount's rectangle are the mount, and which are the hull it
+// stands on.
+//
+// This is the difference between a turret that turns and a rectangle of the hull
+// that turns with it. The first version of the cut took the whole rectangle the
+// author marked as the mount's art and copied it — deck, neighbours, the lot —
+// so when the turret came round, so did a slab of plating: duplicated vents,
+// half a cabin sliced off at the rectangle's edge, a hard seam where the patch
+// ended. The report was "с текстурами башни есть какая-то катастрофа", and it
+// was exactly that.
+//
+// What separates a mount from the deck under it is the mount's own outline: the
+// drawing puts a dark contour around every object it draws, and that contour is
+// a wall for a fill that starts at the edges of the author's rectangle and only
+// walks across bright pixels. Everything the fill cannot reach is inside some
+// contour; the component that contains the mount's own pivot is the mount, and
+// the rest — a vent box outlined on the deck, a stripe that happens to close on
+// itself — is left where it is.
+//
+// The threshold is luminance and not alpha, and that was the first version's
+// mistake: the contour is not a hole in the picture, it is dark paint on top of
+// it, so a fill walking every opaque pixel walks straight through the outline
+// and swallows the mount. Measured on Filia's barbette: 46375 pixels in the
+// rectangle, all opaque, and the first fill "found" none of them.
+//
+// `out` is the caller's buffer of w*h bytes: 1 for a pixel of the mount, 0 for
+// deck. Returns the number of pixels that came out as the mount.
+static int mount_pixels(const SDL_Surface *surf, const SDL_PixelFormatDetails *fmt, const SDL_Rect *r, int pivot_x,
+                        int pivot_y, uint8_t *out) {
+  const int w = r->w, h = r->h;
+  if (w <= 0 || h <= 0) return 0;
+  enum { WALL_LUMA = 118 };
+  memset(out, 0, (size_t)w * (size_t)h);
+  // 1 = walked over (deck), 2 = wall, 0 = not reached yet.
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      uint8_t cr, cg, cb, ca;
+      colour_at(surf, fmt, r->x + x, r->y + y, &cr, &cg, &cb, &ca);
+      const int luma = (cr * 30 + cg * 59 + cb * 11) / 100;
+      if (ca < 32 || luma < WALL_LUMA) out[y * w + x] = 2;
+    }
+  }
+  static int queue[512 * 512];
+  int tail = 0;
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      const bool border = (x == 0 || y == 0 || x == w - 1 || y == h - 1);
+      if (!border || out[y * w + x] != 0) continue;
+      out[y * w + x] = 1;
+      if (tail < (int)(sizeof queue / sizeof queue[0])) queue[tail++] = y * w + x;
+    }
+  }
+  while (tail > 0) {
+    const int at = queue[--tail];
+    const int x = at % w, y = at / w;
+    static const int DX[4] = {1, -1, 0, 0}, DY[4] = {0, 0, 1, -1};
+    for (int k = 0; k < 4; k++) {
+      const int nx = x + DX[k], ny = y + DY[k];
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      if (out[ny * w + nx] != 0) continue;
+      out[ny * w + nx] = 1;
+      if (tail < (int)(sizeof queue / sizeof queue[0])) queue[tail++] = ny * w + nx;
+    }
+  }
+  // The component of what is left that the mount is: the one the pivot is in.
+  // The pivot is where the mount turns, so it is inside the mount's own contour
+  // by definition — and this is what keeps a vent box outlined on the deck from
+  // sailing off with the turret.
+  if (pivot_x < 0) pivot_x = 0;
+  if (pivot_y < 0) pivot_y = 0;
+  if (pivot_x >= w) pivot_x = w - 1;
+  if (pivot_y >= h) pivot_y = h - 1;
+  int seed = -1;
+  // Nearest pixel to the pivot that is inside something: the pivot itself is
+  // often on the mount's dark centre, which is a wall.
+  for (int radius = 0; radius < w + h && seed < 0; radius++) {
+    for (int dy = -radius; dy <= radius && seed < 0; dy++) {
+      for (int dx = -radius; dx <= radius && seed < 0; dx++) {
+        if (abs(dx) != radius && abs(dy) != radius) continue;
+        const int x = pivot_x + dx, y = pivot_y + dy;
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        if (out[y * w + x] == 0) seed = y * w + x;
+      }
+    }
+  }
+  uint8_t *keep = malloc((size_t)w * (size_t)h);
+  if (!keep) return 0;
+  memset(keep, 0, (size_t)w * (size_t)h);
+  int count = 0;
+  if (seed >= 0) {
+    tail = 0;
+    queue[tail++] = seed;
+    keep[seed] = 1;
+    // Every pixel the fill did not walk over belongs to something the drawing
+    // enclosed: the mount's dark body, its shadows, the bright pocket under its
+    // barbette. That whole region is one component — the walls are part of it
+    // and not barriers between its parts — and the mount is the component the
+    // pivot is in. A vent box outlined on the deck is enclosed too, and it is a
+    // component of its own, which is why this is a component and not "everything
+    // the fill missed".
+    while (tail > 0) {
+      const int at = queue[--tail];
+      const int x = at % w, y = at / w;
+      count++;
+      static const int DX[4] = {1, -1, 0, 0}, DY[4] = {0, 0, 1, -1};
+      for (int k = 0; k < 4; k++) {
+        const int nx = x + DX[k], ny = y + DY[k];
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        if (keep[ny * w + nx]) continue;
+        if (out[ny * w + nx] == 1) continue; // deck, walked over by the fill
+        keep[ny * w + nx] = 1;
+        if (tail < (int)(sizeof queue / sizeof queue[0])) queue[tail++] = ny * w + nx;
+      }
+    }
+  }
+  memcpy(out, keep, (size_t)w * (size_t)h);
+  free(keep);
+  if (getenv("HF_MOUNT_TRACE")) {
+    // A picture of the decision, because this is a segmentation and a
+    // segmentation is judged by looking at it: blue is deck the fill walked
+    // over, red is a wall, green is enclosed and kept, black is enclosed and
+    // dropped for not being where the mount is.
+    static uint8_t vis[512 * 512 * 4];
+    for (int i = 0; i < w * h; i++) {
+      const uint8_t v = out[i];
+      // Kept mount pixels white, deck blue: the decision, not the fill.
+      vis[i * 4 + 0] = v ? 240 : 30;
+      vis[i * 4 + 1] = v ? 240 : 60;
+      vis[i * 4 + 2] = v ? 240 : 200;
+      vis[i * 4 + 3] = 255;
+    }
+    char path[256];
+    snprintf(path, sizeof path, ".verify/mount-fill-%d.png", pivot_x);
+    SDL_Surface *out_surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, vis, w * 4);
+    if (out_surf) {
+      hf_png_save_rgba(path, out_surf);
+      SDL_DestroySurface(out_surf);
+    }
+  }
+
+  return count;
 }
 
 static void assign_anatomy(hf_ship_design *out, const hf_hull_art *a) {
@@ -1162,21 +1330,114 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   // on it — and it is also what makes a shot-off mount disappear from the ship
   // instead of staying drawn on it.
   //
-  // Behind a switch for now, while the drawing half is being built: with the
-  // patch cut and nothing drawing it, the ship would simply have no turret.
-  // `HF_MOUNT_ART=1` turns it on, the test turns it on, and the default flips
-  // the moment the client draws the patches.
+  // On by default, and it was behind a switch only while the drawing half was
+  // being built: with the patch cut and nothing drawing it, the ship would simply
+  // have no turret at all. `HF_MOUNT_ART=0` turns it off, which is how the two
+  // halves of a frame are taken.
   {
-    const bool cut = getenv("HF_MOUNT_ART") && getenv("HF_MOUNT_ART")[0] == '1';
+    const bool cut = !getenv("HF_MOUNT_ART") || getenv("HF_MOUNT_ART")[0] != '0';
     for (int i = 0; i < HF_HARDPOINT_MAX; i++) {
       out->mount_surf[i] = NULL;
       out->mount_art[i] = NULL;
       out->mount_pivot_x[i] = out->mount_pivot_y[i] = 0;
       out->mount_art_w[i] = out->mount_art_h[i] = 0;
+      out->mount_reach[i] = 0;
     }
     if (cut) {
-      for (int i = 0; i < a->n_guns && i < HF_HARDPOINT_MAX; i++) {
+      // The drawing as it arrived. Every patch is copied out of this and every
+      // repair is cloned from it, so no mount is ever cut out of a hole another
+      // mount's repair has already filled.
+      SDL_Surface *orig = SDL_DuplicateSurface(a->sprite);
+      const SDL_PixelFormatDetails *ofmt = orig ? SDL_GetPixelFormatDetails(orig->format) : NULL;
+      SDL_Rect taken[HF_HARDPOINT_MAX];
+      // What each mount took out of the hull, as a silhouette: one byte per pixel
+      // of that mount's rectangle. Static rather than on the stack because eight
+      // of them at the largest rectangle the format allows is two megabytes, and
+      // this runs while a level is being built.
+      static uint8_t holes[HF_HARDPOINT_MAX][512 * 512];
+      int n_taken = 0;
+      for (int i = 0; orig && ofmt && i < a->n_guns && i < HF_HARDPOINT_MAX; i++) {
+        // The author's own layer for this mount, when the sheet came apart into
+        // one. This is the whole of what the two-sheet pipeline buys: the hull
+        // drawing has the barbette empty and the deck under it painted, so there
+        // is no rectangle to cut, no silhouette to segment out of the artwork and
+        // no hole to fill with a copy of the plating next door. The patch is the
+        // file, and the hull is not touched at all.
+        if (a->guns[i].art[0]) {
+          char path[512];
+          snprintf(path, sizeof path, "%s/%s", a->dir, a->guns[i].art);
+          SDL_Surface *layer = NULL;
+          if (hf_png_load(path, &layer) && layer) {
+            int hp = -1;
+            for (int k = 0; k < out->n_hardpoints; k++) {
+              const hf_module *m = &out->mods[out->hardpoints[k].mod];
+              const int mpx = (int)((float)m->px + (float)m->pw * 0.5f);
+              const int mpy = (int)((float)m->py + (float)m->ph * 0.5f);
+              if (abs(mpx - (int)a->guns[i].x) <= (int)a->grid.cell &&
+                  abs(mpy - (int)a->guns[i].y) <= (int)a->grid.cell) {
+                hp = k;
+                break;
+              }
+            }
+            // The layer is a canvas of its own, so the patch is its opaque
+            // rectangle and the pivot is measured from that rectangle's corner.
+            SDL_Rect ob = {layer->w, layer->h, -1, -1};
+            const SDL_PixelFormatDetails *lfmt = SDL_GetPixelFormatDetails(layer->format);
+            for (int y = 0; lfmt && y < layer->h; y++) {
+              for (int x = 0; x < layer->w; x++) {
+                uint8_t cr, cg, cb, ca;
+                colour_at(layer, lfmt, x, y, &cr, &cg, &cb, &ca);
+                if (ca < 32) continue;
+                if (x < ob.x) ob.x = x;
+                if (y < ob.y) ob.y = y;
+                if (x > ob.w) ob.w = x;
+                if (y > ob.h) ob.h = y;
+              }
+            }
+            if (hp >= 0 && ob.w >= ob.x && ob.h >= ob.y) {
+              SDL_Rect from = {ob.x, ob.y, ob.w - ob.x + 1, ob.h - ob.y + 1};
+              SDL_Surface *patch = SDL_CreateSurface(from.w, from.h, SDL_PIXELFORMAT_RGBA32);
+              if (patch && SDL_BlitSurface(layer, &from, patch, NULL)) {
+                out->mount_surf[hp] = patch;
+                out->mount_art[hp] = hf_sprite_from_surface(ren, patch);
+                out->mount_pivot_x[hp] = (int16_t)(a->guns[i].x - (float)from.x);
+                out->mount_pivot_y[hp] = (int16_t)(a->guns[i].y - (float)from.y);
+                out->mount_art_w[hp] = (int16_t)from.w;
+                out->mount_art_h[hp] = (int16_t)from.h;
+                const float bearing = out->hardpoints[hp].bearing;
+                const float dx = sinf(bearing), dy = -cosf(bearing);
+                float reach = 0.0f;
+                for (int py = 0; py < patch->h; py++) {
+                  for (int px = 0; px < patch->w; px++) {
+                    uint8_t cr, cg, cb, ca;
+                    colour_at(patch, SDL_GetPixelFormatDetails(patch->format), px, py, &cr, &cg, &cb, &ca);
+                    if (ca < 96) continue;
+                    const float proj = ((float)px - (float)out->mount_pivot_x[hp]) * dx +
+                                       ((float)py - (float)out->mount_pivot_y[hp]) * dy;
+                    if (proj > reach) reach = proj;
+                  }
+                }
+                out->mount_reach[hp] = (int16_t)reach;
+              } else if (patch) {
+                SDL_DestroySurface(patch);
+              }
+            }
+            SDL_DestroySurface(layer);
+          } else {
+            fprintf(stderr, "hull_art: mount %d names %s, which will not read\n", i, a->guns[i].art);
+          }
+          continue;
+        }
         if (a->guns[i].vis_w <= 0 || a->guns[i].vis_h <= 0) continue;
+        // A mount that names the author's own layer never reaches here, because
+        // that branch `continue`s above. The guard stays anyway, and it is not
+        // decoration: this block *cuts pixels out of the hull*, and the whole
+        // point of the two-sheet pipeline is that the author's drawing is not
+        // touched — `FILIA.png` is already the turretless hull, and cutting her
+        // `vis` rectangle out of it a second time takes a rectangle of deck with
+        // it. A mount that carries both an `art` file and a `vis` rectangle is
+        // therefore read as the file, and the rectangle is not cut.
+        if (a->guns[i].art[0]) continue;
         // The patch belongs to the mount that stands there, and a hull whose
         // mounts were dropped (no field of fire declared) has nothing to cut for.
         int hp_index = -1;
@@ -1194,21 +1455,202 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
                                                SDL_PIXELFORMAT_RGBA32);
         if (!patch) continue;
         SDL_Rect src = {a->guns[i].vis_x, a->guns[i].vis_y, a->guns[i].vis_w, a->guns[i].vis_h};
-        if (!SDL_BlitSurface(a->sprite, &src, patch, NULL)) {
+        if (!SDL_BlitSurface(orig, &src, patch, NULL)) {
           SDL_DestroySurface(patch);
           continue;
         }
-        // And out of the hull: filled with transparent, which for RGBA32 is a
-        // mapped zero rather than a memset of black.
-        const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(a->sprite->format);
-        SDL_FillSurfaceRect(a->sprite, &src, fmt ? SDL_MapRGBA(fmt, NULL, 0, 0, 0, 0) : 0);
+        // Which of those pixels are the mount. Everything else in the rectangle
+        // is the deck it stands on and must stay where it is: see mount_pixels.
+        static uint8_t mine[512 * 512];
+        if ((size_t)a->guns[i].vis_w * (size_t)a->guns[i].vis_h > sizeof mine) {
+          SDL_DestroySurface(patch);
+          continue;
+        }
+        const int pivot_px = (int)a->guns[i].x - src.x;
+        const int pivot_py = (int)a->guns[i].y - src.y;
+        const int n_mine = mount_pixels(orig, ofmt, &src, pivot_px, pivot_py, mine);
+        if (getenv("HF_MOUNT_TRACE")) {
+          int opaque = 0;
+          for (int py = 0; py < src.h; py++) {
+            for (int px = 0; px < src.w; px++) {
+              uint8_t cr, cg, cb, ca;
+              colour_at(orig, ofmt, src.x + px, src.y + py, &cr, &cg, &cb, &ca);
+              if (ca >= 32) opaque++;
+            }
+          }
+          printf("hull_art: mount %d rect %d,%d %dx%d: %d opaque, %d enclosed\n", i, src.x, src.y, src.w, src.h,
+                 opaque, n_mine);
+        }
+        if (n_mine <= 0) {
+          // Nothing enclosed by an outline: the author's rectangle is the mount
+          // and there is no deck to tell apart (a hull drawn before any of this,
+          // or a mount marked with a rectangle around the whole thing).
+          SDL_DestroySurface(patch);
+          continue;
+        }
+        for (int py = 0; py < src.h; py++) {
+          for (int px = 0; px < src.w; px++) {
+            if (mine[py * src.w + px]) {
+              // Out of the hull, and it stays in the patch.
+              SDL_WriteSurfacePixel(a->sprite, src.x + px, src.y + py, 0, 0, 0, 0);
+              continue;
+            }
+            // Deck: out of the patch, and left alone in the hull.
+            SDL_WriteSurfacePixel(patch, px, py, 0, 0, 0, 0);
+          }
+        }
+        memcpy(holes[n_taken], mine, (size_t)src.w * (size_t)src.h);
         out->mount_surf[hp_index] = patch;
         out->mount_art[hp_index] = hf_sprite_from_surface(ren, patch);
         out->mount_pivot_x[hp_index] = (int16_t)(a->guns[i].x - (float)a->guns[i].vis_x);
         out->mount_pivot_y[hp_index] = (int16_t)(a->guns[i].y - (float)a->guns[i].vis_y);
         out->mount_art_w[hp_index] = (int16_t)a->guns[i].vis_w;
         out->mount_art_h[hp_index] = (int16_t)a->guns[i].vis_h;
+        // Development only, and it is the other half of the two-sheet pipeline:
+        // `HF_DUMP_MOUNT_ART=<dir>` writes the mount out as the author's own
+        // layer — on a canvas the size of the hull, at the coordinates the hull
+        // uses — so that a hull drawn as one picture can be separated once,
+        // offline, and loaded as layers ever after. See tools/filia-layers.py.
+        {
+          const char *dump = getenv("HF_DUMP_MOUNT_ART");
+          if (dump && *dump) {
+            SDL_Surface *canvas = SDL_CreateSurface(a->sprite->w, a->sprite->h, SDL_PIXELFORMAT_RGBA32);
+            if (canvas) {
+              SDL_Rect at = {src.x, src.y, patch->w, patch->h};
+              SDL_BlitSurface(patch, NULL, canvas, &at);
+              char path[512];
+              snprintf(path, sizeof path, "%s/mount-%d.png", dump, hp_index);
+              hf_png_save_rgba(path, canvas);
+              fprintf(stderr, "hull_art: wrote %s (%dx%d at %d,%d)\n", path, patch->w, patch->h, src.x, src.y);
+              SDL_DestroySurface(canvas);
+            }
+          }
+        }
+        // And how far the barrels stick out of the pivot, along the bearing the
+        // mount was drawn on: the longest opaque pixel of the patch in that
+        // direction. This is the muzzle, and it is a measurement of the drawing
+        // because the drawing is the only thing that knows where the barrels end
+        // — a nest's art faces aft-outward, so its barrels are not at the top of
+        // its patch and the flash would otherwise leave the wrong corner.
+        {
+          const float bearing = out->hardpoints[hp_index].bearing;
+          const float dx = sinf(bearing), dy = -cosf(bearing);
+          float reach = 0.0f;
+          for (int py = 0; py < patch->h; py++) {
+            for (int px = 0; px < patch->w; px++) {
+              uint8_t cr, cg, cb, ca;
+              colour_at(patch, SDL_GetPixelFormatDetails(patch->format), px, py, &cr, &cg, &cb, &ca);
+              if (ca < 96) continue;
+              const float proj = ((float)px - (float)out->mount_pivot_x[hp_index]) * dx +
+                                 ((float)py - (float)out->mount_pivot_y[hp_index]) * dy;
+              if (proj > reach) reach = proj;
+            }
+          }
+          out->mount_reach[hp_index] = (int16_t)reach;
+        }
+        taken[n_taken++] = src;
       }
+
+      // And put the deck back where the mount was.
+      //
+      // This is the half that is easy to forget and impossible not to see: the
+      // hull now has a mount-shaped hole in it, and the moment the mount turns
+      // — which is the whole point of cutting it out — empty space opens in the
+      // middle of the ship. What has to be under a turret is the deck it stands
+      // on, and the drawing does not contain a turretless version of itself to
+      // take it from.
+      //
+      // The hole is the mount's own silhouette and not the author's rectangle,
+      // which is why the repair is a silhouette-shaped patch rather than a slab:
+      // the deck inside that rectangle never left, so there is nothing to put
+      // back there, and no straight edge to see.
+      //
+      // So it is cloned, not invented: the same rectangle, shifted along the
+      // hull by its own height, which on a drawn hull is more of the same
+      // plating. The shift is below the hole by preference and above it when
+      // another mount's hole is in the way, and the clone is bounded by three
+      // rules that together keep it honest:
+      //
+      //   - it is read from the untouched original, never from a repair;
+      //   - where the shifted source is transparent the pixel is left alone,
+      //     which is what keeps the repair inside the ship's silhouette;
+      //   - where the shifted source is transparent but a module owns the
+      //     pixel, the deck is still there — the source band ran out of hull
+      //     before the hole did — and it is filled with the colour sampled just
+      //     outside the hole. Without this the clone leaves a transparent notch
+      //     along the hull's edge, which is the same bug at a smaller size.
+      for (int t = 0; t < n_taken; t++) {
+        const SDL_Rect r = taken[t];
+        int dy = r.h;
+        for (int sign = 0; sign < 2; sign++) {
+          const int cand = (sign == 0) ? r.h : -r.h;
+          bool clash = false;
+          for (int u = 0; u < n_taken && !clash; u++) {
+            if (u == t) continue;
+            const SDL_Rect o = taken[u];
+            if (r.x < o.x + o.w && o.x < r.x + r.w && r.y + cand < o.y + o.h && o.y < r.y + cand + r.h) clash = true;
+          }
+          if (!clash) dy = cand;
+          if (!clash) break;
+        }
+        if (r.y + dy < 0 || r.y + dy + r.h > orig->h) dy = (dy > 0) ? -r.h : r.h;
+        // Mirrored about the edge it is read from, and laid down a little darker
+        // than the plating it was read off. Neither is decoration. A straight
+        // copy puts the same vents and the same hatch a second time directly
+        // beside themselves, which reads as a printing error rather than as a
+        // ship; a mirrored copy of the same plating reads as structure, and the
+        // shade is what makes the rectangle look like deck *under* a mount
+        // instead of a panel somebody pasted on top of one.
+        const int mirror = (dy > 0) ? (2 * (r.y + r.h) - 1) : (2 * r.y + 1);
+        // The deck's colour, from the pixels immediately around the hole. Sampled
+        // as an average rather than used per pixel because what it stands in for
+        // is the one thing the drawing cannot show.
+        long long sr = 0, sg = 0, sb = 0, sn = 0;
+        for (int y = r.y - 2; y < r.y + r.h + 2; y++) {
+          for (int x = r.x - 2; x < r.x + r.w + 2; x++) {
+            if (x < 0 || y < 0 || x >= orig->w || y >= orig->h) continue;
+            const bool inside = (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+            if (inside) continue;
+            uint8_t cr, cg, cb, ca;
+            colour_at(orig, ofmt, x, y, &cr, &cg, &cb, &ca);
+            if (ca < 96) continue;
+            sr += cr;
+            sg += cg;
+            sb += cb;
+            sn++;
+          }
+        }
+        const uint8_t deck_r = sn ? (uint8_t)(sr / sn) : 96;
+        const uint8_t deck_g = sn ? (uint8_t)(sg / sn) : 96;
+        const uint8_t deck_b = sn ? (uint8_t)(sb / sn) : 104;
+        for (int y = r.y; y < r.y + r.h; y++) {
+          for (int x = r.x; x < r.x + r.w; x++) {
+            if (x < 0 || y < 0 || x >= a->sprite->w || y >= a->sprite->h) continue;
+            // Only the pixels the mount's own silhouette took: the deck inside
+            // the author's rectangle is still there and is not repainted.
+            if (!holes[t][(y - r.y) * r.w + (x - r.x)]) continue;
+            int sy = mirror - y;
+            if (sy < 0 || sy >= orig->h) sy = y + dy;
+            if (sy >= 0 && sy < orig->h) {
+              uint8_t cr, cg, cb, ca;
+              colour_at(orig, ofmt, x, sy, &cr, &cg, &cb, &ca);
+              if (ca >= 96) {
+                SDL_WriteSurfacePixel(a->sprite, x, y, (uint8_t)(cr * 86 / 100), (uint8_t)(cg * 86 / 100),
+                                      (uint8_t)(cb * 86 / 100), ca);
+                continue;
+              }
+            }
+            // Nothing to clone and the hull is still here: it is deck.
+            bool ours = false;
+            for (int k = 0; k < out->n_mods && !ours; k++) {
+              const hf_module *m = &out->mods[k];
+              if (x >= m->px && x < m->px + m->pw && y >= m->py && y < m->py + m->ph) ours = true;
+            }
+            if (ours) SDL_WriteSurfacePixel(a->sprite, x, y, deck_r, deck_g, deck_b, 255);
+          }
+        }
+      }
+      if (orig) SDL_DestroySurface(orig);
     }
   }
 
