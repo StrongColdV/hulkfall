@@ -4420,9 +4420,18 @@ static void test_yard_player(hf_gfx *g) {
           d->mount_art_w[2] == 67 && d->mount_art_h[2] == 106,
           "yard player: and the two nests have their own, drawn the same size");
     // The pivot is where the drawing says each one turns: the mount's own
-    // position minus the patch's corner. 360 is 148 texels into a patch whose box
+    // position minus the patch's corner. 376 is 164 texels into a patch whose box
     // starts at 212; 573 is 66 into one that starts at 507.
-    check(d->mount_pivot_x[0] == 192 - 106 && d->mount_pivot_y[0] == 360 - 212,
+    //
+    // The turret's number is 376 and not the 360 it stood at for a week, and the
+    // difference is not cosmetic: the pivot is the turret's axis, so a value 16
+    // texels above the ring's centre makes the ring *orbit* — the turret slid off
+    // its barbette whenever it came round, which is what "the turret stands
+    // crooked" was. The axis is the centre of the largest disc that fits inside
+    // the ring, and both the patch and the hole it sits in put it at sheet
+    // (192, 376); `tools/check-parts.py` measures that from the art and compares
+    // it against the sidecar, so the two files cannot drift apart again.
+    check(d->mount_pivot_x[0] == 192 - 106 && d->mount_pivot_y[0] == 376 - 212,
           "yard player: turning about the mount itself, not about the corner of the patch");
     check(d->mount_pivot_x[1] == 82 - 49 && d->mount_pivot_y[1] == 573 - 507,
           "yard player: and a nest turns about its own mount too");

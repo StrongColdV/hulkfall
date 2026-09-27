@@ -848,6 +848,56 @@ def case_real_art(tmp, c, verbose):
                 % (mine, len(candidates), best))
 
 
+def case_shipped_axis(c, verbose):
+    """Where each of her guns turns, in the sidecar, against where the art says.
+
+    This is the check that was missing, and its absence cost a week of a crooked
+    turret. The loader does not read the `pivot` field: it takes a mount's axis
+    to be the mount's own position minus the corner of the patch it cut out of
+    the art (`hull_art.c`, both the `vis` and the `art` path). So the number that
+    decides where a gun turns is the mount's **x and y**, and the only thing that
+    knows where the axis really is is the drawing.
+
+    For a turret the axis is the centre of the ring it stands in — the centre of
+    the largest disc that fits inside the gun's own silhouette, which is what
+    `refine_pivot` finds and what the pipeline uses. Nothing compared that
+    measurement against the shipped sidecar, so the two were free to disagree,
+    and they did: by sixteen texels on the turret, which is enough to make the
+    ring orbit rather than turn and to slide the turret off its barbette whenever
+    it came round.
+
+    A nest is measured the same way, and its answer is two texels from the
+    mount — the drawing is not perfectly symmetric about its own barrel line, and
+    a tolerance of three texels is the honest width of that, not slack invented
+    here. What it catches is a number that is *wrong*, which is a different order
+    of size.
+    """
+    ship_json = os.path.join(ROOT, "assets", "ships", "player", "FILIA.json")
+    if not os.path.exists(ship_json):
+        print("  note: no FILIA.json — the shipped-axis case is skipped")
+        return
+    with open(ship_json, encoding="utf-8") as fh:
+        sidecar = json.load(fh)
+    guns = [m for m in sidecar["mounts"] if m.get("type") == "gun" and m.get("art")]
+    c.eq(len(guns), 3, "axis: her sidecar names three guns with art of their own")
+    for m in guns:
+        path = os.path.join(ROOT, "assets", "ships", "player", m["art"])
+        if not os.path.exists(path):
+            c.check(False, "axis: %s is on disk" % m["art"])
+            continue
+        w, h, px = parts.read_png(path)
+        mask = bytes(1 if px[q * 4 + 3] >= 32 else 0 for q in range(w * h))
+        ax, ay = parts.refine_pivot(mask, w, h)
+        # `refine_pivot` answers in the canvas the art is on, which is the same
+        # frame the sidecar's mount coordinates are in — one canvas, one ruler.
+        dx, dy = abs(ax - m["x"]), abs(ay - m["y"])
+        c.check(dx <= 3.0 and dy <= 3.0,
+                "axis: %s turns where its own ring is centred (%+.1f, %+.1f texels from the mount)"
+                % (m["art"], ax - m["x"], ay - m["y"]))
+        if verbose:
+            print("       %s: ось арта (%.1f, %.1f), крепление (%.0f, %.0f)" % (m["art"], ax, ay, m["x"], m["y"]))
+
+
 def _bounds(mask, w, h):
     x0, y0, x1, y1 = w, h, -1, -1
     for y in range(h):
@@ -875,6 +925,7 @@ def run(verbose):
         case_two_poses(tmp, c, verbose)
         case_refusals(tmp, c, verbose)
         case_real_art(tmp, c, verbose)
+        case_shipped_axis(c, verbose)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("check-parts: %d checks, %d failed" % (c.passed, len(c.failed)))
