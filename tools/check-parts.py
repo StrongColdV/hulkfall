@@ -955,21 +955,39 @@ def case_shipped_palette(c, verbose):
             c.check(False, "palette: %s is on the hull's own canvas" % m["art"])
             continue
         if want is not None:
-            # Внутри своего прямоугольника, а не по всему холсту: маска — это
-            # объединение трёх силуэтов, и сравнение патча с ней на всей канве
-            # давало расхождение, равное площади двух других орудий (32625 = 37710
-            # − 5085). Проверка, которая падает на верном арте, — это проверка,
-            # которую выключат.
+            # Форма сравнивается с **пофайловым** одобренным силуэтом
+            # (`yard/FILIA-*-raw.png`) в объявленном масштабе: гнёзда намеренно
+            # уменьшены до 0.90 по просьбе владельца, и требовать от них прежнего
+            # силуэта значило бы требовать отмены этой правки. Коэффициент лежит в
+            # боковом файле (`art_scale`): без него нельзя отличить «уменьшено
+            # намеренно» от «вырезано криво», а это первый же вопрос.
+            #
+            # Сравниваются прямоугольник и площадь, а не пиксели: воспроизводить
+            # здесь билинейный ресемплер инструмента — значит держать вторую копию
+            # одной операции, и она разъедется первой.
+            k = float(m.get("art_scale", 1.0))
+            raw = os.path.join(ROOT, "yard", m["art"].replace("_FILIA-", "FILIA-").replace(".png", "-raw.png"))
             v = m["vis"]
-            differ = 0
-            for y in range(v["y"], v["y"] + v["h"]):
-                for x in range(v["x"], v["x"] + v["w"]):
-                    q = y * w + x
-                    if (patch[q * 4 + 3] >= 32) != (want[q * 4 + 3] >= 32):
-                        differ += 1
-            c.check(differ == 0,
-                    "palette: %s is cut to the approved silhouette (%d px differ in its own rect)"
-                    % (m["art"], differ))
+            ok = os.path.exists(raw)
+            note = ""
+            if ok:
+                _, _, rp = parts.read_png(raw)
+                rx = [q % w for q in range(w * h) if rp[q * 4 + 3] >= 32]
+                ry = [q // w for q in range(w * h) if rp[q * 4 + 3] >= 32]
+                area0 = len(rx)
+                want_w = max(1, int(round((max(rx) - min(rx) + 1) * k)))
+                want_h = max(1, int(round((max(ry) - min(ry) + 1) * k)))
+                want_area = area0 * k * k
+                mine = sum(1 for q in range(w * h) if patch[q * 4 + 3] >= 32)
+                ok = (abs(v["w"] - want_w) <= 3 and abs(v["h"] - want_h) <= 3
+                      and abs(mine - want_area) <= 0.06 * want_area + 40)
+                note = " (%dx%d против %dx%d, площадь %d против %.0f)" % (v["w"], v["h"], want_w, want_h, mine, want_area)
+            c.check(ok, "palette: %s is the approved cut at the declared scale %.2f%s" % (m["art"], k, note))
+
+        # Насколько арт ещё расходится с корпусом по цвету — и это измеряется, а не
+        # требуется нулём: орудия нарисованы отдельным листом, и подгонка
+        # (tools/filia-tune.py) сводит их тёмный массив к рисунку корпуса, но
+        # совпадения пиксель в пиксель тут не будет и быть не может.
         both = 0
         total = 0.0
         for q in range(w * h):
@@ -981,9 +999,9 @@ def case_shipped_palette(c, verbose):
         worst = max(worst, mean)
         if verbose:
             print("       %s: %.1f средняя разница канала с корпусом, %d пикселей" % (m["art"], mean, both))
-    # Замер на день правки: 85 у башни, 88 и 89 у гнёзд. Допуск 12 — это запас на
-    # то, что арт может быть пересобран из того же листа, но не на «взяли другой
-    # рисунок»: другая картина даёт разницу втрое больше.
+
+    # Порог — замер после подгонки: было 85, 88 и 89, стало меньше. Проверка ловит
+    # не оттенок, а подмену источника: другая картина даёт разницу втрое больше.
     c.check(worst > 0.0 and worst <= 100.0,
             "palette: the patch is no further from the hull's colours than measured (worst mean %.1f of 255)"
             % worst)

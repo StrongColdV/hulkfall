@@ -50,7 +50,8 @@
       },
       "reach": 164.04,
       "role": "turret",
-      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py"
+      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py",
+      "art_scale": 1.0
     },
     {
       "type": "gun",
@@ -63,10 +64,10 @@
       "barrels": 1,
       "traverse": 5.0,
       "vis": {
-        "x": 49,
-        "y": 507,
-        "w": 67,
-        "h": 106
+        "x": 52,
+        "y": 513,
+        "w": 61,
+        "h": 96
       },
       "art": "_FILIA-nest-port.png",
       "role": "turret",
@@ -74,8 +75,9 @@
         "x": 82.0,
         "y": 573.0
       },
-      "reach": 66.01,
-      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py"
+      "reach": 60.01,
+      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py",
+      "art_scale": 0.9
     },
     {
       "type": "gun",
@@ -88,10 +90,10 @@
       "barrels": 1,
       "traverse": 5.0,
       "vis": {
-        "x": 269,
-        "y": 507,
-        "w": 67,
-        "h": 106
+        "x": 272,
+        "y": 513,
+        "w": 61,
+        "h": 96
       },
       "art": "_FILIA-nest-starboard.png",
       "role": "turret",
@@ -99,8 +101,9 @@
         "x": 302.0,
         "y": 573.0
       },
-      "reach": 66.06,
-      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py"
+      "reach": 60.05,
+      "why": "a mount: her own drawing, extracted by tools/filia-mounts.py",
+      "art_scale": 0.9
     },
     {
       "type": "rcs",
