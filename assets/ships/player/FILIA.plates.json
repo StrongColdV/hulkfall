@@ -1,0 +1,67 @@
+{
+  "format": "hulkfall-plates/1",
+  "source": "yard/FILIA-sheet.png, panel 2 (ARMOR LAYOUT, colour coded armor thickness)",
+  "zones": [
+    {
+      "name": "nose",
+      "thickness": [
+        9,
+        12
+      ],
+      "rgb": [
+        222,
+        74,
+        74
+      ]
+    },
+    {
+      "name": "citadel",
+      "thickness": [
+        7,
+        9
+      ],
+      "rgb": [
+        232,
+        148,
+        62
+      ]
+    },
+    {
+      "name": "side",
+      "thickness": [
+        5,
+        7
+      ],
+      "rgb": [
+        86,
+        150,
+        214
+      ]
+    },
+    {
+      "name": "engineering",
+      "thickness": [
+        4,
+        6
+      ],
+      "rgb": [
+        110,
+        190,
+        96
+      ]
+    },
+    {
+      "name": "deck",
+      "thickness": [
+        3,
+        4
+      ],
+      "rgb": [
+        150,
+        152,
+        158
+      ]
+    }
+  ],
+  "map": "FILIA-plates.png"
+}
