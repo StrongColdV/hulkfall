@@ -754,6 +754,19 @@ func _draw_fx(f: PackedFloat32Array, i: PackedInt32Array) -> void:
 						Color(col.r, col.g, col.b, life * 0.85))
 				draw_texture_rect(core, Rect2(pos.x - r * 0.6, pos.y - r * 0.6, r * 1.2, r * 1.2), false,
 						Color(1.0, 0.88, 0.66, cool))
+			HulkfallBattle.FX_FIRE:
+				# A tongue of fire standing in a plate that was torn off: the same
+				# two discs the C renderer draws, on the same flicker. The phase is
+				# a hash of the particle's position and its age, so both renderers
+				# shake together and neither of them owns a random number.
+				var fph := pos.x * 0.35 + pos.y * 0.7 + (1.0 - life) * 8.0
+				var fwob := 0.84 + 0.16 * sin(fph)
+				var fr := size * fwob * (0.45 + 0.55 * life)
+				draw_texture_rect(soft, Rect2(pos.x - fr, pos.y - fr, fr * 2.0, fr * 2.0), false,
+						Color(col.r, col.g, col.b, life))
+				var fc := fr * 0.52
+				draw_texture_rect(core, Rect2(pos.x - fc, pos.y - fc, fc * 2.0, fc * 2.0), false,
+						Color(1.0, 0.84, 0.55, life * 0.95))
 			HulkfallBattle.FX_FLASH:
 				# What kind of death this is, read off the particle rather than
 				# sent for it.

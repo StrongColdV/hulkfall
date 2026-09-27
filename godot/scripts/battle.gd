@@ -235,6 +235,7 @@ const FX_FLASH := L.HF_FX_FLASH
 const FX_FLARE := L.HF_FX_FLARE
 const FX_BLOOD := L.HF_FX_BLOOD
 const FX_ICHOR := L.HF_FX_ICHOR
+const FX_FIRE := L.HF_FX_FIRE
 const SD_X := L.HF_SD_X
 const SD_Y := L.HF_SD_Y
 const SD_ROT := L.HF_SD_ROT

@@ -139,6 +139,7 @@ void hf_ship_heal(hf_ship *s) {
   memset(s->dmg_marks, 0, sizeof s->dmg_marks);
   memset(s->dmg_vis, 0, sizeof s->dmg_vis);
   s->burn_emit = 0.0f;
+  s->fire_emit = 0.0f;
   s->burn_from = -1;
   s->fuse = 0.0f;
   s->breaking = HF_CATA_NONE;
@@ -2082,6 +2083,75 @@ hf_hit_result hf_ship_damage(hf_ship *s, SDL_Renderer *ren, float wx, float wy, 
 
 // ── what a damaged hull does on its own ──────────────────────────────────────
 
+// Один язык огня: короткая жизнь, рост и два вложенных сгустка в рендере.
+//
+// Жизнь в треть секунды и рождение с частотой, а не по одной частице на плиту:
+// огонь, который стоит на месте одной неподвижной кляксой, читается как дыра
+// другого цвета, поэтому мерцание даёт не частица, а их череда вразнобой.
+static void spawn_fire(hf_fx_pool *fx, hf_rng *rng, float x, float y, float cell,
+                       float heat) {
+  if (!fx) return;
+  hf_fx *e = &fx->items[fx->cursor];
+  fx->cursor = (fx->cursor + 1) % HF_FX_MAX;
+  memset(e, 0, sizeof *e);
+  const float spread = cell * 0.22f;
+  e->x = x + hf_rng_spread(rng, spread);
+  e->y = y + hf_rng_spread(rng, spread);
+  e->vx = hf_rng_spread(rng, 3.0f);
+  e->vy = hf_rng_spread(rng, 3.0f);
+  e->life_max = e->life = hf_rng_range(rng, 0.28f, 0.62f);
+  e->size = cell * (0.42f + 0.45f * heat);
+  e->growth = cell * 0.30f;
+  e->drag = 1.4f;
+  e->kind = HF_FX_FIRE;
+  e->color = hf_rgba(255, (int)(120.0f + 70.0f * heat), 40, 215);
+}
+
+// Огонь в отколотых плитах.
+//
+// Искры и дуги у сорванной обшивки были и раньше (см. emit_burn ниже), а самого
+// огня в дыре не было: дыра оставалась чёрной, и пожар читался только по дыму с
+// искрами. Здесь в каждой горящей плите стоит язык огня, и он же ставится в
+// мёртвую плиту, которая граничит с горящей, — именно там обшивка сорвана и
+// именно туда смотрит игрок.
+//
+// Частица, а не вшитая в спрайт текстура: обшивка пересобирается только на
+// попадание, и вшитый огонь стоял бы неподвижно до следующего попадания.
+//
+// Ни одного броска по числам боя здесь нет: сколько огня, решает интенсивность
+// пожара, а ГПСЧ только разбрасывает уже рождённые частицы.
+static void emit_fire(hf_ship *s, hf_fx_pool *fx, hf_rng *rng, float dt) {
+  if (s->n_fires == 0 || !fx) return;
+  const hf_ship_design *d = s->design;
+  float rate = 0.0f;
+  for (int i = 0; i < d->n_mods; i++) {
+    if (s->fire[i] == 0) continue;
+    rate += 1.6f + 4.4f * ((float)s->fire[i] / 255.0f);
+  }
+  s->fire_emit += dt * rate;
+  if (s->fire_emit > 8.0f) s->fire_emit = 8.0f; // a hitch must not empty the pool
+  const float cr = cosf(s->rot), sr = sinf(s->rot);
+  while (s->fire_emit >= 1.0f) {
+    s->fire_emit -= 1.0f;
+    // Любая горящая плита, без веса по интенсивности: она уже видна в размере
+    // языка, а взвешенный выбор стоил бы второго прохода по модулям.
+    int pick = hf_rng_int(rng, 0, s->n_fires - 1);
+    int idx = -1;
+    for (int i = 0; i < d->n_mods; i++) {
+      if (s->fire[i] == 0) continue;
+      if (pick-- == 0) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) break;
+    const hf_module *m = &d->mods[idx];
+    const float x = s->x + m->wx * cr - m->wy * sr;
+    const float y = s->y + m->wx * sr + m->wy * cr;
+    spawn_fire(fx, rng, x, y, d->cell, (float)s->fire[idx] / 255.0f);
+  }
+}
+
 // Smoke and embers off a hull that is on fire, at a rate rather than per
 // frame, so a burning wreck costs particles the way it costs hit points.
 static void emit_burn(hf_ship *s, hf_fx_pool *fx, hf_rng *rng, float dt, float rate_mul) {
@@ -2150,6 +2220,8 @@ static void emit_burn(hf_ship *s, hf_fx_pool *fx, hf_rng *rng, float dt, float r
         const float len = sqrtf(dirx * dirx + diry * diry) + 1e-3f;
         hf_fx_sparks(fx, rng, ax, ay, dirx / len, diry / len, 2 + (int)(4.0f * s->burn), 130.0f,
                      hf_rgba(196, 226, 255, 235));
+        // И сам огонь в этой дыре: сорванная плита не просто искрит, она горит.
+        spawn_fire(fx, rng, ax, ay, s->design->cell, 0.35f + 0.5f * s->burn);
         break;
       }
     }
@@ -2294,6 +2366,7 @@ hf_hit_result hf_ship_tick(hf_ship *s, SDL_Renderer *ren, hf_fx_pool *fx, hf_rng
     // The fire emits at a rate that follows how much of the hull is alight,
     // rather than a fixed plume: a hull with three modules burning is a
     // different picture from one with a single scorched plate.
+    emit_fire(s, fx, rng, dt);
     emit_burn(s, fx, rng, dt, 1.0f + 1.6f * hf_ship_fire_fraction(s));
   }
 

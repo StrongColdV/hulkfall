@@ -4913,6 +4913,41 @@ static void test_fire(hf_gfx *g) {
   check(s.alive[plain], "fire: and the module it started in is still there afterwards");
   hf_ship_detach(&s);
 
+  // ── и в отколотой плите стоит огонь ────────────────────────────────────────
+  //
+  // Огонь нарисован частицей, а не вшит в спрайт: обшивка пересобирается только
+  // на попадание, и вшитый огонь стоял бы неподвижно до следующего. Значит
+  // «плита горит» обязано быть видно в пуле частиц — иначе это мёртвый код,
+  // который никто не хватится, пока игрок не спросит, почему дыра чёрная.
+  {
+    hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
+    hf_ship_ignite_for_test(&s, plain, 1.0f);
+    static hf_fx_pool pool;
+    memset(&pool, 0, sizeof pool);
+    int fires = 0, near = 0;
+    const float cr = cosf(s.rot), sr = sinf(s.rot);
+    const float mx = s.x + d.mods[plain].wx * cr - d.mods[plain].wy * sr;
+    const float my = s.y + d.mods[plain].wx * sr + d.mods[plain].wy * cr;
+    for (int i = 0; i < 90; i++) {
+      hf_rng tick_rng;
+      hf_rng_seed(&tick_rng, 9, 0x99);
+      hf_ship_tick(&s, g->ren, &pool, &tick_rng, 1.0f / 60.0f);
+    }
+    for (int i = 0; i < HF_FX_MAX; i++) {
+      const hf_fx *e = &pool.items[i];
+      if (e->life <= 0.0f || e->kind != HF_FX_FIRE) continue;
+      fires++;
+      // Язык стоит в самой плите, а не где-то на корпусе: он родился от её
+      // центра, и разброс рождения — четверть клетки.
+      const float dx = e->x - mx, dy = e->y - my;
+      if (sqrtf(dx * dx + dy * dy) <= d.cell * 0.5f) near++;
+    }
+    check(fires > 0, "fire: a burning plate stands a tongue of fire in the hole");
+    check(near == fires, "fire: and every tongue is in its own plate, not elsewhere on the hull");
+    check(s.n_fires > 0, "fire: while the hull is still burning");
+    hf_ship_detach(&s);
+  }
+
   // ── a burning magazine goes off, on a fuse ─────────────────────────────────
   hf_ship_attach(&s, &d, 0.0f, 0.0f, 0.0f);
   hf_ship_ignite_for_test(&s, mag, 1.0f);

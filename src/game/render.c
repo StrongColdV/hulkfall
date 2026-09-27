@@ -662,6 +662,20 @@ static void draw_fx(hf_gfx *g, const hf_fx_pool *p, const hf_view *v) {
         // used to call, which is why the helper is still here.
         flash_flare(ren, sx, sy, f->size * z, sqrtf(t));
         break;
+      case HF_FX_FIRE: {
+        // Язык огня в отколотой плите: тёмно-красное тело, оранжевое тело
+        // поменьше и жёлтое ядро, и все дрожат. Дрожь берётся из положения
+        // частицы в мире и её возраста, а не из ГПСЧ: рендер не решает, каким
+        // будет бой, и та же частица на том же кадре обязана выглядеть
+        // одинаково в обоих рендерах — второе такое же место в draw_layer.gd.
+        const float ph = f->x * 0.35f + f->y * 0.7f + (1.0f - t) * 8.0f;
+        const float wob = 0.84f + 0.16f * sinf(ph);
+        const float rr = f->size * z * wob * (0.45f + 0.55f * t);
+        const float aa = f->color.a * t;
+        hf_blob(ren, sx, sy, rr, hf_with_alpha(f->color, aa), hf_rgba(140, 20, 0, 0), 10);
+        hf_blob(ren, sx, sy, rr * 0.52f, hf_rgba(255, 214, 140, aa * 0.95f), hf_rgba(255, 96, 0, 0), 8);
+        break;
+      }
       case HF_FX_ICHOR:
         // The glowing kind: a wound on something that was still alive.
         hf_blob(ren, sx, sy, f->size * z * 1.3f, hf_with_alpha(f->color, f->color.a * a),

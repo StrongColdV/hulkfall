@@ -326,6 +326,7 @@ typedef struct {
   float flash;    // 1 on the tick of a hit, decaying — drives the white flash
   float burn;     // 0..1, how badly the hull is on fire
   float burn_emit; // smoke accumulator, so burning costs particles at a rate
+  float fire_emit; // and the same for the fire standing in the torn plates
   int burn_from;  // module the fire is worst at, or -1
   float fuse;     // seconds left before a hull that has lost its structure goes
   uint8_t breaking; // hf_catastrophe queued: what it will do when the fuse ends

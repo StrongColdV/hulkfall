@@ -30,6 +30,10 @@ typedef enum {
   HF_FX_FLASH,     // one bright puff, no motion — an explosion core
   HF_FX_BLOOD,     // heavy, dark, wet — what comes out of a living ship
   HF_FX_ICHOR,     // the glowing kind, for the parts that were still alive
+  // A tongue of fire standing in a plate that was torn off. Long-lived and
+  // re-lit rather than one puff: it is the fire itself rather than the flash of
+  // a hit, and it is what the hole is left with once the sparks have gone.
+  HF_FX_FIRE,
   HF_FX_FLARE,     // the lens star of an explosion: light the camera invented
   // Not a kind: the number of them. A harness that tallies particles by kind
   // needs the bound, and a literal 7 in the harness is a bound that stops being
