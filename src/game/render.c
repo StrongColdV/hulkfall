@@ -1016,7 +1016,6 @@ static void draw_shield_flashes(hf_gfx *g, const hf_battle *b, const hf_view *v)
 // four guns.
 static void draw_muzzle_flashes(hf_gfx *g, const hf_battle *b, const hf_view *v) {
   SDL_Renderer *ren = g->ren;
-  const hf_ship_design *d = &b->player_design;
 
   hf_blend(ren, SDL_BLENDMODE_ADD);
   for (int i = 0; i < b->n_weapons; i++) {
@@ -1031,19 +1030,24 @@ static void draw_muzzle_flashes(hf_gfx *g, const hf_battle *b, const hf_view *v)
     const float cal = 4.0f + def->radius * 1.5f + def->damage * 0.05f;
     const SDL_FColor hot = hf_rgb(def->rgb[0], def->rgb[1], def->rgb[2]);
 
-    // The hardpoints, so the flash is where the barrel is. Only the barrel
-    // that actually fired gets the full flash; the rest get a quarter of it,
-    // which is what keeps a two-gun hull reading as two guns rather than as
-    // one lamp with two bulbs.
-    int shown = 0;
-    for (int m = 0; m < d->n_mods && shown < 4; m++) {
-      if (d->mods[m].kind != HF_CELL_WEAPON) continue;
-      if (!b->player.alive[m]) continue;
-      const bool fired = ((int)w->muzzle == shown);
-      shown++;
+    // This gun's barrels, at the far end of them, so the flash is where the
+    // barrel is. Only the barrel that actually fired gets the full flash; the
+    // rest get a quarter of it, which is what keeps a two-gun hull reading as
+    // two guns rather than as one lamp with two bulbs.
+    //
+    // It used to walk the hull's weapon *modules* and guess which one fired by
+    // counting them — so the flash was drawn on the plate the gun stands on
+    // rather than at the muzzle, and on a hull whose guns are modules amidships
+    // it was drawn in the middle of the ship. See hf_weapon_muzzles.
+    float mx[HF_MOD_MAX], my[HF_MOD_MAX];
+    const int n_barrels = hf_weapon_muzzles(&b->player, w, mx, my, HF_MOD_MAX);
+    if (n_barrels <= 0) continue;
+    const int lit = (int)(w->muzzle % (uint8_t)n_barrels);
+    for (int k = 0; k < n_barrels; k++) {
+      const bool fired = (k == lit);
 
       float ox, oy;
-      rot_pt(d->mods[m].wx, d->mods[m].wy, b->player.rot * 57.29578f, &ox, &oy);
+      rot_pt(mx[k], my[k], b->player.rot * 57.29578f, &ox, &oy);
       float sx, sy;
       view_project(v, b->player.x + ox, b->player.y + oy, &sx, &sy);
 

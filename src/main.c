@@ -4436,16 +4436,26 @@ static void test_yard_player(hf_gfx *g) {
     check(d->mount_pivot_x[1] == 82 - 49 && d->mount_pivot_y[1] == 573 - 507,
           "yard player: and a nest turns about its own mount too");
   }
-  // Two ways of getting a mount's art out of a drawing, and both are measured
-  // here because both are in use on this hull.
+  // Two ways of getting a mount's art out of a drawing, and what each owes the
+  // hull it came out of.
   //
-  // The turret is the author's own layer: `FILIA.png` is drawn with the barbette
-  // empty and `_FILIA-turret.png` holds the turret by itself, so the hull must be
-  // left *exactly* as it was drawn — a single pixel moved inside that rectangle
-  // would mean the loader was cutting a mount out of a picture that no longer has
-  // one. The nests have no layer, only their `vis` rectangle, so they are still
-  // cut and the deck under them is filled from the plating next door; that path
-  // has to keep working for every hull drawn before the sheets came apart.
+  // The turret is the author's own layer, and the drawing it was cut from is her
+  // *finished* ship — guns on it. So the loader has to take the mount out of the
+  // hull, exactly as it does for a mount that declares only a rectangle, and the
+  // repair then fills the hole with deck. That was not happening on the layered
+  // path: the code argued the two-sheet pipeline hands over a hull with its
+  // barbettes already empty, nothing checked it, and this file is not that file.
+  // The ship therefore carried two of every gun — a still one baked into the hull
+  // and a turning one drawn over it.
+  //
+  // Measured before the fix: the turret's patch and the hull's own turret overlap
+  // in 27504 pixels and agree in five of them, which is what one gun drawn twice
+  // at slightly different sizes looks like. Two statements replace the one that
+  // used to be made here, and the second is the one that keeps the erase honest:
+  //
+  //   - inside a mount's own silhouette, the drawn mount is gone;
+  //   - inside the same box but *outside* that silhouette, every pixel is exactly
+  //     as drawn — it was the mount that was taken, not a rectangle of deck.
   if (idx >= 0) {
     // The drawing has to be read back off disk for this: the cut happens in
     // place, on the surface the registry is holding, so the original is not in
@@ -4454,57 +4464,92 @@ static void test_yard_player(hf_gfx *g) {
     if (!hf_png_load("assets/ships/player/FILIA.png", &fresh)) fresh = NULL;
     // Not const: SDL's pixel reader takes the surface it reads.
     SDL_Surface *surf = b.art.items[idx].sprite;
-    int same = 0, compared = 0;
-    int nest_same = 0, nest_compared = 0;
-    int beside = 0;
-    if (surf && fresh && surf->w == fresh->w && surf->h == fresh->h) {
-      for (int y = 205; y < 470; y += 7) {
-        for (int x = 105; x < 280; x += 7) {
-          uint8_t r = 0, g2 = 0, b2 = 0, a = 0, dr = 0, dg = 0, db = 0, da = 0;
-          if (!SDL_ReadSurfacePixel(surf, x, y, &r, &g2, &b2, &a)) continue;
-          if (!SDL_ReadSurfacePixel(fresh, x, y, &dr, &dg, &db, &da)) continue;
-          if (a > 127) {
-            compared++;
-            if (r == dr && g2 == dg && b2 == db) same++;
-          }
+    const hf_ship_design *d = b.player.design;
+    int mounts = 0, mount_px = 0, mount_left = 0, deck_px = 0, deck_moved = 0;
+    if (d && surf && fresh && surf->w == fresh->w && surf->h == fresh->h) {
+      for (int hp = 0; hp < d->n_hardpoints && hp < HF_HARDPOINT_MAX; hp++) {
+        SDL_Surface *patch = d->mount_surf[hp];
+        if (!patch) continue;
+        // Which declaration in the JSON this patch came from, so that the corner
+        // of its box can be derived rather than written down: the loader makes
+        // the pivot the mount's position minus that corner, so the corner is the
+        // position minus the pivot. A written-down corner goes stale the next
+        // time the drawing is re-exported; this one cannot.
+        //
+        // By index, and not by patch size: the two nests are the same size, and
+        // the first version of this check matched on size alone, took the last
+        // match, and then measured the *starboard* nest's box against the *port*
+        // nest's patch — reporting 32 pixels of the port patch's own drawing as
+        // deck that had moved. The declarations arrive in the order of the
+        // hardpoints they stand on.
+        if (hp >= b.art.items[idx].n_guns) continue;
+        const int gi = hp;
+        if ((int)b.art.items[idx].guns[gi].vis_w != patch->w ||
+            (int)b.art.items[idx].guns[gi].vis_h != patch->h) {
+          continue;
         }
-        for (int x = 0; x < 105; x += 7) {
-          uint8_t r = 0, g2 = 0, b2 = 0, a = 0;
-          if (!SDL_ReadSurfacePixel(surf, x, y, &r, &g2, &b2, &a)) continue;
-          if (a > 127) beside++;
-        }
-      }
-      // The two machine-gun nests, at the rectangles their JSON declares. They
-      // used to be cut out of the hull along these and the deck under them
-      // invented from the plating next door; now they are the author's own
-      // drawings like the turret, so the hull is left exactly as it is drawn here
-      // too — and that is a *stronger* statement than the one this used to make.
-      const int nests[2][4] = {{60, 547, 44, 52}, {280, 547, 44, 52}};
-      for (int n = 0; n < 2; n++) {
-        for (int y = nests[n][1]; y < nests[n][1] + nests[n][3]; y += 3) {
-          for (int x = nests[n][0]; x < nests[n][0] + nests[n][2]; x += 3) {
-            uint8_t r = 0, g2 = 0, b2 = 0, a = 0, dr = 0, dg = 0, db = 0, da = 0;
-            if (!SDL_ReadSurfacePixel(surf, x, y, &r, &g2, &b2, &a)) continue;
+        const int box_x = (int)b.art.items[idx].guns[gi].x - d->mount_pivot_x[hp];
+        const int box_y = (int)b.art.items[idx].guns[gi].y - d->mount_pivot_y[hp];
+        for (int py = 0; py < patch->h; py++) {
+          for (int px = 0; px < patch->w; px++) {
+            uint8_t pr = 0, pg = 0, pb = 0, pa = 0;
+            if (!SDL_ReadSurfacePixel(patch, px, py, &pr, &pg, &pb, &pa)) continue;
+            const int x = box_x + px, y = box_y + py;
+            uint8_t r = 0, g2 = 0, b2 = 0, al = 0, dr = 0, dg = 0, db = 0, da = 0;
+            if (!SDL_ReadSurfacePixel(surf, x, y, &r, &g2, &b2, &al)) continue;
             if (!SDL_ReadSurfacePixel(fresh, x, y, &dr, &dg, &db, &da)) continue;
-            if (da < 128) continue;
-            nest_compared++;
-            if (r == dr && g2 == dg && b2 == db) nest_same++;
+            if (pa >= 32) {
+              mount_px++;
+              if (al > 127 && r == dr && g2 == dg && b2 == db) mount_left++;
+            } else if (da > 127) {
+              deck_px++;
+              if (!(al > 127 && r == dr && g2 == dg && b2 == db)) deck_moved++;
+            }
           }
         }
+        mounts++;
       }
     }
     SDL_DestroySurface(fresh);
-    check(compared > 60 && same == compared,
-          "yard player: the hull under a layered mount is left exactly as drawn");
-    check(nest_compared > 40 && nest_same == nest_compared,
-          "yard player: and her nests leave the deck under them untouched");
-    // A gap, written down: the rectangle path — a mount with a `vis` and no `art`
-    // — is now exercised by no committed hull. Every other drawing in the
-    // registry has its guns baked into the picture and declares neither, and
-    // Filia's three all name their own art. The code still runs for a hull drawn
-    // before the sheets came apart, and it is measured by nothing here.
-    // TODO: a synthetic vis-only hull, cut and compared the way the nests used to be.
-    check(beside > 100, "yard player: the plating beside it untouched");
+    check(mounts == 3, "yard player: all three mounts have a patch to take out of the hull");
+    check(mount_px > 30000 && mount_left * 50 < mount_px,
+          "yard player: the drawn guns are taken out of the hull under their patches");
+    printf("      (mounts %d: %d patch px, %d left drawn; deck %d px, %d moved)\n",
+           mounts, mount_px, mount_left, deck_px, deck_moved);
+    check(deck_px > 3000 && deck_moved == 0,
+          "yard player: and the deck inside their boxes is left exactly as drawn");
+
+    // And where her rounds and her flashes leave from: the far end of the
+    // barrels, not the plate the turret stands on.
+    //
+    // Two independent numbers meet here. The reach is measured off the *drawing*
+    // — the longest opaque pixel of the patch along the bearing it was painted on
+    // — and it is 19.7 world units for her turret. The muzzle is computed by the
+    // simulation from the aim. Neither is derived from the other, so a muzzle
+    // that came out at the module's centre (which is what both renderers drew for
+    // a week: the flash appeared amidships, and rounds were born there) is 19.7
+    // units apart from where the drawing says the barrel ends.
+    //
+    // The tolerance is a cell: the mount's declared position and the centre of
+    // the module it stands on are matched to within one, so they can differ by
+    // that much legitimately. Twin separation adds a couple of units across the
+    // barrel, and is included in the distance rather than subtracted out.
+    if (d && b.n_weapons > 0 && b.weapons[0].hardpoint >= 0) {
+      const hf_weapon *w = &b.weapons[0];
+      float mzx[HF_MOD_MAX], mzy[HF_MOD_MAX];
+      const int nm = hf_weapon_muzzles(&b.player, w, mzx, mzy, HF_MOD_MAX);
+      check(nm > 0, "yard player: her turret has a muzzle to fire from");
+      if (nm > 0) {
+        const hf_module *mod = &d->mods[d->hardpoints[w->hardpoint].mod];
+        const float dx = mzx[0] - mod->wx, dy = mzy[0] - mod->wy;
+        const float dist = sqrtf(dx * dx + dy * dy);
+        const float want = (float)d->mount_reach[w->hardpoint] * d->world_per_px;
+        printf("      (turret muzzle %.1f units from its plate; the drawing's barrel reaches %.1f)\n", (double)dist,
+               (double)want);
+        check(want > 10.0f && fabsf(dist - want) < 2.0f,
+              "yard player: and it is at the end of the barrels, not on the plate");
+      }
+    }
   }
   check(hf_player_ship_at(HF_PLAYER_SHIPS_N)->hull == NULL, "yard player: the reserve hull names no drawing");
   check(hf_hull_art_find(&b.art, "K-03_BROADSIDE") >= 0,

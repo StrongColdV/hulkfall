@@ -540,6 +540,15 @@ bool hf_weapon_on_target(const hf_weapon *w) {
 
 // Where this gun's barrels are, in the hull's own frame.
 //
+// The far end of the barrel, not the plate the gun stands on: `mount_reach` is
+// measured off the mount's own drawing — the longest opaque pixel of the patch
+// along the bearing it was painted on — so a turret whose barrels stick twenty
+// units out of its barbette throws its rounds from twenty units out, and the
+// muzzle flash is there to be seen. Without it the round was born at the module
+// and the flash was drawn in the middle of the ship, which is what "the shooting
+// effects are wrong" looked like: measured on Filia, her turret's barrels reach
+// 19.7 units past a plate that sits amidships.
+//
 // One mount means one place, unless it is a twin — and then it is two places,
 // `sep` apart across the barrel's line, which is what makes a pair of barrels
 // read as a pair: the barrels alternate, so the round leaves one and the next
@@ -564,10 +573,17 @@ static int muzzle_offsets(const hf_ship *owner, const hf_weapon *w, float *xs, f
     const float ba = w->aim - owner->rot;
     const float ax = cosf(ba), ay = sinf(ba);
     const float px = -ay, py = ax; // across the barrel
+    // How far the barrels stick out of the mount. A mount drawn with its own
+    // art knows this to the pixel; one that is a rectangle on a hull that was
+    // drawn with its guns painted on does not, and gets the weapon's own calibre
+    // as a stand-in rather than nothing at all.
+    float reach = 0.0f;
+    if (w->hardpoint < d->n_hardpoints) reach = (float)d->mount_reach[w->hardpoint] * d->world_per_px;
+    if (reach <= 0.0f) reach = HF_WEAPONS[w->id].radius * 1.5f;
     for (int i = 0; i < barrels; i++) {
       const float side = (barrels == 1) ? 0.0f : (i == 0 ? -0.5f : 0.5f);
-      const float ox = px * (side * hp->sep);
-      const float oy = py * (side * hp->sep);
+      const float ox = ax * reach + px * (side * hp->sep);
+      const float oy = ay * reach + py * (side * hp->sep);
       // Back into the hull's frame: everything downstream rotates these by the
       // hull's own angle, and the mount's position is already in it.
       xs[i] = m->wx + (ox * cr + oy * sr);
@@ -593,26 +609,7 @@ static int muzzle_offsets(const hf_ship *owner, const hf_weapon *w, float *xs, f
   return n;
 }
 
-static int collect_muzzles(const hf_ship *owner, float *xs, float *ys, int cap) {
-  const hf_ship_design *d = owner->design;
-  int n = 0;
-  for (int i = 0; i < d->n_mods && n < cap; i++) {
-    if (d->mods[i].kind != HF_CELL_WEAPON) continue;
-    if (!owner->alive[i]) continue;
-    xs[n] = d->mods[i].wx;
-    ys[n] = d->mods[i].wy;
-    n++;
-  }
-  if (n == 0) {
-    xs[0] = 0.0f;
-    ys[0] = -d->length * 0.5f;
-    n = 1;
-  }
-  return n;
-}
 
-// Finds the ship's hardpoints in local space, so rounds leave the barrels the
-// artwork actually draws. Falls back to the nose when a hull has lost them all.
 // Where to aim so the round and the target arrive together.
 //
 // Three fixed-point iterations are plenty: the flight time is short, and each
@@ -902,13 +899,25 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
 }
 
 void hf_weapon_muzzle(const hf_weapon *w, const hf_ship *owner, float *ox, float *oy) {
-  (void)w;
   float mx[HF_MOD_MAX], my[HF_MOD_MAX];
-  const int n = collect_muzzles(owner, mx, my, HF_MOD_MAX);
+  // *This* weapon's muzzle, which it was not: the function threw `w` away and
+  // answered with the first muzzle of the whole hull. Every beam trace, every
+  // point-defence burst and every chain arc was therefore drawn from the same
+  // place on the ship — the hull's first gun — whatever gun had actually fired.
+  const int n = muzzle_offsets(owner, w, mx, my, HF_MOD_MAX);
+  if (n <= 0) {
+    *ox = owner->x;
+    *oy = owner->y;
+    return;
+  }
+  const int k = (int)(w->muzzle % (uint8_t)n);
   const float cr = cosf(owner->rot), sr = sinf(owner->rot);
-  *ox = owner->x + (mx[0] * cr - my[0] * sr);
-  *oy = owner->y + (mx[0] * sr + my[0] * cr);
-  (void)n;
+  *ox = owner->x + (mx[k] * cr - my[k] * sr);
+  *oy = owner->y + (mx[k] * sr + my[k] * cr);
+}
+
+int hf_weapon_muzzles(const hf_ship *owner, const hf_weapon *w, float *xs, float *ys, int cap) {
+  return muzzle_offsets(owner, w, xs, ys, cap);
 }
 
 // ── rarity ───────────────────────────────────────────────────────────────────

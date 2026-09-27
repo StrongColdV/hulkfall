@@ -598,7 +598,6 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
   int n_flashes = 0;
   {
     const hf_battle *b = &br->battle;
-    const hf_ship_design *d = &b->player_design;
     const float rot = b->player.rot;
 
     for (int i = 0; i < b->n_weapons && n_flashes < HF_SNAP_MAX_FLASH; i++) {
@@ -611,21 +610,28 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
       // like it is carrying something enormous.
       const float cal = 4.0f + def->radius * 1.5f + def->damage * 0.05f;
 
-      // The hardpoints, so the flash is where the barrel is. Only the barrel
-      // that actually fired gets the full flash; the rest get a quarter of it,
-      // which is what keeps a two-gun hull reading as two guns rather than as
-      // one lamp with two bulbs.
-      int shown = 0;
-      for (int m = 0; m < d->n_mods && shown < 4 && n_flashes < HF_SNAP_MAX_FLASH; m++) {
-        if (d->mods[m].kind != HF_CELL_WEAPON) continue;
-        if (!b->player.alive[m]) continue;
-        const bool fired = ((int)wp->muzzle == shown);
-        shown++;
+      // This gun's barrels, at the far end of them, so the flash is where the
+      // barrel is and not on the plate the gun stands on. Only the barrel that
+      // actually fired gets the full flash; the rest get a quarter of it, which
+      // is what keeps a two-gun hull reading as two guns rather than as one lamp
+      // with two bulbs.
+      //
+      // This used to walk the hull's weapon *modules* and guess which one fired
+      // by counting them, which on a hull whose guns are modules amidships drew
+      // the flash in the middle of the ship — the same mistake the C renderer
+      // made, in the same words, because this section was copied from it. Both
+      // now ask the simulation where its barrels are: see hf_weapon_muzzles.
+      float mx[HF_MOD_MAX], my[HF_MOD_MAX];
+      const int n_barrels = hf_weapon_muzzles(&b->player, wp, mx, my, HF_MOD_MAX);
+      if (n_barrels <= 0) continue;
+      const int lit = (int)(wp->muzzle % (uint8_t)n_barrels);
+      for (int k = 0; k < n_barrels && n_flashes < HF_SNAP_MAX_FLASH; k++) {
+        const bool fired = (k == lit);
 
-        // The module's offset, rotated into the world. cos/sin of the hull's
+        // The barrel's offset, rotated into the world. cos/sin of the hull's
         // angle, rather than degrees and back: rot is radians everywhere else.
         const float c = cosf(rot), sn = sinf(rot);
-        const float lx = d->mods[m].wx, ly = d->mods[m].wy;
+        const float lx = mx[k], ly = my[k];
         const float ox = lx * c - ly * sn;
         const float oy = lx * sn + ly * c;
 

@@ -1355,14 +1355,28 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
       // of them at the largest rectangle the format allows is two megabytes, and
       // this runs while a level is being built.
       static uint8_t holes[HF_HARDPOINT_MAX][512 * 512];
+      // The silhouette of the patch being taken out, one byte per pixel of its
+      // rectangle. Shared by both ways of getting a patch — cut out of the hull
+      // or read from the author's own layer — because both have to erase the
+      // same shape out of the hull and both are repaired the same way after.
+      static uint8_t mine[512 * 512];
       int n_taken = 0;
       for (int i = 0; orig && ofmt && i < a->n_guns && i < HF_HARDPOINT_MAX; i++) {
         // The author's own layer for this mount, when the sheet came apart into
-        // one. This is the whole of what the two-sheet pipeline buys: the hull
-        // drawing has the barbette empty and the deck under it painted, so there
-        // is no rectangle to cut, no silhouette to segment out of the artwork and
-        // no hole to fill with a copy of the plating next door. The patch is the
-        // file, and the hull is not touched at all.
+        // one. There is no rectangle to cut and no silhouette to segment out of
+        // the artwork: the patch is the file, and its own alpha says which pixels
+        // are the mount.
+        //
+        // The hull underneath is still erased, with the same repair as below.
+        // This used to be skipped on the argument that the two-sheet pipeline
+        // hands over a hull with its barbettes already empty — and `FILIA.png`,
+        // the artist's finished drawing, is not that file. Nothing said so, and
+        // the ship carried a second copy of every gun: a still one baked into the
+        // hull and a turning one drawn on top of it. Measured on her turret, the
+        // patch and the hull's own turret overlap in 27504 pixels and agree in
+        // five of them, which is exactly what one gun drawn twice at slightly
+        // different sizes looks like. Doing the erase here means the file that
+        // gets shipped cannot be the wrong export.
         if (a->guns[i].art[0]) {
           char path[512];
           snprintf(path, sizeof path, "%s/%s", a->dir, a->guns[i].art);
@@ -1418,6 +1432,27 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
                   }
                 }
                 out->mount_reach[hp] = (int16_t)reach;
+                // Out of the hull, and left in the patch. The repair pass below
+                // then puts deck where the mount was, so a mount that is shot
+                // off leaves a deck and not a hole through the ship.
+                bool any = false;
+                const SDL_PixelFormatDetails *pfmt = SDL_GetPixelFormatDetails(patch->format);
+                for (int py = 0; py < from.h; py++) {
+                  for (int px = 0; px < from.w; px++) {
+                    uint8_t cr, cg, cb, ca;
+                    colour_at(patch, pfmt, px, py, &cr, &cg, &cb, &ca);
+                    const bool is_mount = ca >= 32;
+                    mine[py * from.w + px] = is_mount ? 1 : 0;
+                    if (!is_mount) continue;
+                    any = true;
+                    SDL_WriteSurfacePixel(a->sprite, from.x + px, from.y + py, 0, 0, 0, 0);
+                  }
+                }
+                if (any && n_taken < HF_HARDPOINT_MAX) {
+                  taken[n_taken] = from;
+                  memcpy(holes[n_taken], mine, (size_t)from.w * (size_t)from.h);
+                  n_taken++;
+                }
               } else if (patch) {
                 SDL_DestroySurface(patch);
               }
@@ -1461,7 +1496,6 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
         }
         // Which of those pixels are the mount. Everything else in the rectangle
         // is the deck it stands on and must stay where it is: see mount_pixels.
-        static uint8_t mine[512 * 512];
         if ((size_t)a->guns[i].vis_w * (size_t)a->guns[i].vis_h > sizeof mine) {
           SDL_DestroySurface(patch);
           continue;

@@ -490,4 +490,10 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
 // battle layer to start a beam or a chain at the gun that fired it.
 void hf_weapon_muzzle(const hf_weapon *w, const hf_ship *owner, float *ox, float *oy);
 
+// Every barrel of one gun, in the hull's own frame and relative to its centre:
+// one entry per barrel, `sep` apart for a twin and `reach` out along the aim.
+// The renderers draw a muzzle flash at each of these, which is the only way a
+// flash can be where the barrel is rather than where the plate is.
+int hf_weapon_muzzles(const hf_ship *owner, const hf_weapon *w, float *xs, float *ys, int cap);
+
 #endif // HF_WEAPONS_H
