@@ -1254,7 +1254,11 @@ func _draw_mounts() -> void:
 		# laid bearing itself: a mount's art is painted laid on its own bearing, so
 		# a stern nest's patch is drawn facing aft-outward and turning it by the
 		# bearing alone would swing it through the middle of the ship.
-		var art := float(fix_buf[rec + 10]) * 0.001
+		# Индексы здесь идут подряд и читаются по числам, поэтому сдвиг одного поля
+		# в мосте обязан сопровождаться сдвигом всех, что за ним. Именно на этом
+		# башня «перестала крутиться»: угол читался с индекса, где теперь лежит
+		# полоса стволов (84), то есть постоянные 0.084 радиана вместо наведения.
+		var art := float(fix_buf[rec + 11]) * 0.001
 		var pivot := Vector2(float(fix_buf[rec + 8]), float(fix_buf[rec + 9]))
 		# The barrels have run back out of their mount, and the *barrels* move with
 		# them — not the mount. A gun recoils inside its turret: the body, the
@@ -1268,11 +1272,6 @@ func _draw_mounts() -> void:
 		var run := float(fix_buf[rec + 2]) * 0.001
 		var barrels := int(fix_buf[rec + 10])
 		var at := pos + Vector2(float(fix_buf[rec + 4]) * 0.001, float(fix_buf[rec + 5]) * 0.001).rotated(rot)
-		# The run-out is gone with the recoil: the patch used to be drawn shifted
-		# back along the barrels by whatever the gun's recoil was, which is what made
-		# a turret that had just fired look like it was sliding off its mount. The
-		# round stopped leaving from behind the barrel at the same time — see
-		# muzzle_offsets in weapons.c.
 		# The scale goes in the *rect* and not in the transform, and that is not
 		# a style choice: a patch is drawn at a twelfth of its pixels (a hull of a
 		# hundred units is eight hundred pixels long), and Godot draws nothing at
