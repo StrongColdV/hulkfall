@@ -1256,10 +1256,17 @@ func _draw_mounts() -> void:
 		# bearing alone would swing it through the middle of the ship.
 		var art := float(fix_buf[rec + 10]) * 0.001
 		var pivot := Vector2(float(fix_buf[rec + 8]), float(fix_buf[rec + 9]))
-		# The barrels have run back out of their mount, and the drawing moves with
-		# them: same distance, from the same simulation, so the muzzle the round
-		# left from and the muzzle drawn on the screen are the same place.
+		# The barrels have run back out of their mount, and the *barrels* move with
+		# them — not the mount. A gun recoils inside its turret: the body, the
+		# barbette and the pocket stay where they are, and only the tube slides.
+		# Drawing the whole patch back made the turret itself jump, which is what
+		# "the recoil is on all the turrets" was.
+		#
+		# `barrel_px` is signed: +N means the patch's top N rows are barrels, −N the
+		# bottom N, 0 a mount whose barrels cannot be told from its body. The loader
+		# measures it off the drawing (barrel_rows in hull_art.c).
 		var run := float(fix_buf[rec + 2]) * 0.001
+		var barrels := int(fix_buf[rec + 10])
 		var at := pos + Vector2(float(fix_buf[rec + 4]) * 0.001, float(fix_buf[rec + 5]) * 0.001).rotated(rot)
 		# The run-out is gone with the recoil: the patch used to be drawn shifted
 		# back along the barrels by whatever the gun's recoil was, which is what made
@@ -1273,8 +1280,30 @@ func _draw_mounts() -> void:
 		# the same texture at 0.12 through the transform is invisible while 0.35
 		# and 1.0 are fine, and the same 0.12 through a scaled rect is there. The
 		# turret was missing from the game for two days over it.
-		draw_set_transform(at + Vector2(0.0, 1.0).rotated(art).rotated(rot) * run, rot + art, Vector2.ONE)
-		draw_texture_rect(patch, Rect2(-pivot * wpp, patch.get_size() * wpp), false)
+		var px := patch.get_size()
+		var full := Rect2(-pivot * wpp, px * wpp)
+		var kick := Vector2(0.0, 1.0).rotated(art).rotated(rot) * run
+		var barrel_n: int = clampi(abs(barrels), 0, int(px.y) - 1)
+		if barrels > 0 and run > 0.0:
+			# The body, then the barrels over it, shifted back along their own axis.
+			draw_set_transform(at, rot + art, Vector2.ONE)
+			draw_texture_rect_region(patch, Rect2(full.position + Vector2(0.0, float(barrel_n)) * wpp,
+					Vector2(px.x, px.y - float(barrel_n)) * wpp),
+					Rect2(Vector2(0.0, float(barrel_n)), Vector2(px.x, px.y - float(barrel_n))))
+			draw_set_transform(at + kick, rot + art, Vector2.ONE)
+			draw_texture_rect_region(patch, Rect2(full.position, Vector2(px.x, float(barrel_n)) * wpp),
+					Rect2(Vector2.ZERO, Vector2(px.x, float(barrel_n))))
+		elif barrels < 0 and run > 0.0:
+			draw_set_transform(at, rot + art, Vector2.ONE)
+			draw_texture_rect_region(patch, Rect2(full.position, Vector2(px.x, px.y - float(barrel_n)) * wpp),
+					Rect2(Vector2.ZERO, Vector2(px.x, px.y - float(barrel_n))))
+			draw_set_transform(at + kick, rot + art, Vector2.ONE)
+			draw_texture_rect_region(patch, Rect2(full.position + Vector2(0.0, px.y - float(barrel_n)) * wpp,
+					Vector2(px.x, float(barrel_n)) * wpp),
+					Rect2(Vector2(0.0, px.y - float(barrel_n)), Vector2(px.x, float(barrel_n))))
+		else:
+			draw_set_transform(at, rot + art, Vector2.ONE)
+			draw_texture_rect(patch, full, false)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 # ── the player's own drive, at the places the drawing puts it ────────────────

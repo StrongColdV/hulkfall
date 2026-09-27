@@ -1366,7 +1366,7 @@ int main(int argc, char **argv) {
       with_art++;
       if (getenv("HF_MOUNT_TRACE")) {
         printf("  mounts        gun %d: handle %d pivot %.0f,%.0f reach %.1f art %.2f rad run %.2f\n", guns,
-               (int)rec[7], (double)rec[8], (double)rec[9], (double)rec[6] * 0.001, (double)rec[10] * 0.001,
+               (int)rec[7], (double)rec[8], (double)rec[9], (double)rec[6] * 0.001, (double)rec[11] * 0.001,
                (double)rec[2] * 0.001);
       }
       if (!hf_bridge_sprite_meta(&br, rec[7], meta)) continue;

@@ -631,7 +631,7 @@ int hf_bridge_player_guns(hf_bridge *br, int32_t *out, int cap);
 // the way to the screen.
 //
 // { kind, aim_mrad, run_milli, flash_milli, wx_milli, wy_milli, r_milli,
-//   art_handle, pivot_x_px, pivot_y_px, art_mrad }
+//   art_handle, pivot_x_px, pivot_y_px, barrel_px, art_mrad }
 //
 // `run_milli` is how far the barrels have run back out of their mount, in world
 // units ×1000 — the distance, not a fraction, so that the client moves the
@@ -651,7 +651,7 @@ int hf_bridge_player_guns(hf_bridge *br, int32_t *out, int cap);
 // which is every hull drawn before this existed, and for a mount that has been
 // shot off — the handle is the thing that disappears from the ship when the
 // module under the mount dies.
-#define HF_UI_FIX_STRIDE 11
+#define HF_UI_FIX_STRIDE 12
 // And the same buffer arithmetic as the mounts above, in records: a hull's
 // engines and thrusters come first and its guns after them, so a cap that is one
 // record short is a cap that silently removes the guns from the picture while

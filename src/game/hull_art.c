@@ -739,6 +739,70 @@ static int module_at_cell(const hf_ship_design *d, int gx, int gy) {
 // comes out over the module budget. A slot is a point in the drawing and a
 // module is a patch of the drawing, so the question "which patch is this point
 // on" needs nothing but the drawing.
+// Which rows of a mount's patch are its barrels, signed: +N the top N rows, −N the
+// bottom N, 0 for a mount whose barrels cannot be told from its body.
+//
+// The rule is the mount's own shape: the *body* is the largest disc that fits
+// inside it, and the barrels are what sticks out of that disc. It is the same
+// measurement the pivot comes from, which is why it fits every drawn mount —
+// a turret's twin barrels and a nest's single one both stick out of their base,
+// and neither the collar nor the pocket does.
+//
+// Found by a 3-4 chamfer over the patch, which is cheap and is done once per
+// mount when a hull is loaded.
+static int barrel_rows(SDL_Surface *patch, int pivot_x, int pivot_y, float bearing) {
+  const int w = patch->w, h = patch->h;
+  if (w <= 0 || h <= 0 || (size_t)w * (size_t)h > 512 * 512) return 0;
+  static uint8_t solid[512 * 512];
+  static int dist[512 * 512];
+  const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(patch->format);
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      uint8_t cr, cg, cb, ca;
+      colour_at(patch, fmt, x, y, &cr, &cg, &cb, &ca);
+      solid[y * w + x] = ca >= 32 ? 1 : 0;
+    }
+  }
+  const int INF = 1 << 24;
+  for (int q = 0; q < w * h; q++) dist[q] = solid[q] ? INF : 0;
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      const int q = y * w + x;
+      if (!solid[q]) continue;
+      int best = dist[q];
+      if (y > 0) best = (dist[q - w] + 10 < best) ? dist[q - w] + 10 : best;
+      if (x > 0) best = (dist[q - 1] + 10 < best) ? dist[q - 1] + 10 : best;
+      if (y > 0 && x > 0) best = (dist[q - w - 1] + 14 < best) ? dist[q - w - 1] + 14 : best;
+      if (y > 0 && x + 1 < w) best = (dist[q - w + 1] + 14 < best) ? dist[q - w + 1] + 14 : best;
+      dist[q] = best;
+    }
+  }
+  for (int y = h - 1; y >= 0; y--) {
+    for (int x = w - 1; x >= 0; x--) {
+      const int q = y * w + x;
+      if (!solid[q]) continue;
+      int best = dist[q];
+      if (y + 1 < h) best = (dist[q + w] + 10 < best) ? dist[q + w] + 10 : best;
+      if (x + 1 < w) best = (dist[q + 1] + 10 < best) ? dist[q + 1] + 10 : best;
+      if (y + 1 < h && x + 1 < w) best = (dist[q + w + 1] + 14 < best) ? dist[q + w + 1] + 14 : best;
+      if (y + 1 < h && x > 0) best = (dist[q + w - 1] + 14 < best) ? dist[q + w - 1] + 14 : best;
+      dist[q] = best;
+    }
+  }
+  int best_r = 0;
+  for (int q = 0; q < w * h; q++) {
+    if (solid[q] && dist[q] / 10 > best_r) best_r = dist[q] / 10;
+  }
+  if (best_r < 4) return 0;
+  // Barrels point the way the mount was painted; positive is nose-ward (−Y).
+  if (cosf(bearing) >= 0.0f) {
+    const int cut = pivot_y - best_r;
+    return (cut > 0 && cut < h) ? cut : 0;
+  }
+  const int cut = pivot_y + best_r;
+  return (cut > 0 && cut < h) ? -(h - cut) : 0;
+}
+
 static int module_at_slot(const hf_ship_design *d, const hf_hull_art *a, float px, float py) {
   int best = -1;
   float best_d2 = 1e18f;
@@ -1355,6 +1419,7 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
       out->mount_pivot_x[i] = out->mount_pivot_y[i] = 0;
       out->mount_art_w[i] = out->mount_art_h[i] = 0;
       out->mount_reach[i] = 0;
+      out->mount_barrel_px[i] = 0;
     }
     if (cut) {
       // The drawing as it arrived. Every patch is copied out of this and every
@@ -1431,6 +1496,8 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
                 out->mount_pivot_y[hp] = (int16_t)(a->guns[i].y - (float)from.y);
                 out->mount_art_w[hp] = (int16_t)from.w;
                 out->mount_art_h[hp] = (int16_t)from.h;
+                out->mount_barrel_px[hp] = (int16_t)barrel_rows(patch, out->mount_pivot_x[hp],
+                                                               out->mount_pivot_y[hp], a->guns[i].bearing);
                 const float bearing = out->hardpoints[hp].bearing;
                 const float dx = sinf(bearing), dy = -cosf(bearing);
                 float reach = 0.0f;
@@ -1553,6 +1620,8 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
         out->mount_pivot_y[hp_index] = (int16_t)(a->guns[i].y - (float)a->guns[i].vis_y);
         out->mount_art_w[hp_index] = (int16_t)a->guns[i].vis_w;
         out->mount_art_h[hp_index] = (int16_t)a->guns[i].vis_h;
+        out->mount_barrel_px[hp_index] = (int16_t)barrel_rows(patch, out->mount_pivot_x[hp_index],
+                                                             out->mount_pivot_y[hp_index], out->hardpoints[hp_index].bearing);
         // Development only, and it is the other half of the two-sheet pipeline:
         // `HF_DUMP_MOUNT_ART=<dir>` writes the mount out as the author's own
         // layer — on a canvas the size of the hull, at the coordinates the hull

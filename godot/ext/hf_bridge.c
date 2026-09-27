@@ -1353,7 +1353,11 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     float art = laid - hp->bearing;
     while (art > 3.14159265f) art -= 6.28318531f;
     while (art < -3.14159265f) art += 6.28318531f;
-    rec[10] = (int32_t)(art * 1000.0f);
+    // Which rows of the patch are barrels, signed (+top, −bottom): the turret and
+    // its barbette do not move when the gun fires, only the barrels do, and a
+    // renderer can only draw that if it is told where the barrel ends.
+    rec[10] = (int32_t)d->mount_barrel_px[w->hardpoint];
+    rec[11] = (int32_t)(art * 1000.0f);
     n++;
   }
   return n;

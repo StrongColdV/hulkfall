@@ -314,6 +314,13 @@ typedef struct {
   // client was handed the centre of the module instead. Measured on her turret:
   // declared (192, 376) in sprite pixels, module centre (152, 376).
   float mount_wx[HF_HARDPOINT_MAX], mount_wy[HF_HARDPOINT_MAX];
+  // Which rows of the mount's own patch are *barrels*, signed: positive means the
+  // top N rows, negative the bottom N. A gun's recoil is the barrel running back
+  // inside its mount — the turret body and its barbette do not move — and a
+  // renderer can only draw that if it knows where the barrel ends and the body
+  // begins. Measured off the drawing: the barrels are what sticks out of the
+  // largest disc that fits inside the mount (see barrel_rows in hull_art.c).
+  int16_t mount_barrel_px[HF_HARDPOINT_MAX];
 
   // Where the ship's engines and its manoeuvring thrusters actually are, in the
   // hull's own frame.
