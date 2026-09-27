@@ -542,9 +542,15 @@ bool hf_weapon_on_target(const hf_weapon *w) {
 //
 // One mount means one place, unless it is a twin — and then it is two places,
 // `sep` apart across the barrel's line, which is what makes a pair of barrels
-// read as a pair. The barrel that has just fired sits back on its recoil, and
-// that is the "travel" a naval gun has: the round leaves, the barrel runs out,
-// and the next round comes from the other one.
+// read as a pair: the barrels alternate, so the round leaves one and the next
+// leaves the other.
+//
+// The barrels used to run out on their recoil as well — the firing barrel sat
+// back nine units and the round left from there. It was taken out on request
+// ("the recoil is not needed"), and what it cost was a hidden mechanic rather
+// than a picture: the run-out moved the *muzzle*, so the round was born up to
+// nine units behind the barrel it came out of, and a mount laid across the ship
+// kicked backwards across it. Now the muzzle is the barrel, always.
 static int muzzle_offsets(const hf_ship *owner, const hf_weapon *w, float *xs, float *ys, int cap) {
   const hf_ship_design *d = owner->design;
   const float cr = cosf(owner->rot), sr = sinf(owner->rot);
@@ -558,11 +564,10 @@ static int muzzle_offsets(const hf_ship *owner, const hf_weapon *w, float *xs, f
     const float ba = w->aim - owner->rot;
     const float ax = cosf(ba), ay = sinf(ba);
     const float px = -ay, py = ax; // across the barrel
-    const float run = w->recoil * HF_BARREL_TRAVEL;
     for (int i = 0; i < barrels; i++) {
       const float side = (barrels == 1) ? 0.0f : (i == 0 ? -0.5f : 0.5f);
-      const float ox = ax * (-run) + px * (side * hp->sep);
-      const float oy = ay * (-run) + py * (side * hp->sep);
+      const float ox = px * (side * hp->sep);
+      const float oy = py * (side * hp->sep);
       // Back into the hull's frame: everything downstream rotates these by the
       // hull's own angle, and the mount's position is already in it.
       xs[i] = m->wx + (ox * cr + oy * sr);
@@ -791,7 +796,6 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
 
   w->cd = hf_weapon_cooldown(w);
   if (did_fire) *did_fire = true;
-  w->recoil = 1.0f;
   w->flash = 1.0f;
 
   // Weapons that are not a projectile: the battle layer resolves these against

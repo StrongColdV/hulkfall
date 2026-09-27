@@ -1362,29 +1362,29 @@ int main(int argc, char **argv) {
       const int32_t *rec = &fix[i * HF_UI_FIX_STRIDE];
       if (rec[0] != 2) continue;
       guns++;
-      if (rec[7] <= 0) continue;
+      if (rec[6] <= 0) continue;
       with_art++;
       if (getenv("HF_MOUNT_TRACE")) {
-        printf("  mounts        gun %d: handle %d pivot %.0f,%.0f reach %.1f art %.2f rad\n", guns, (int)rec[7],
-               (double)rec[8], (double)rec[9], (double)rec[6] * 0.001, (double)rec[10] * 0.001);
+        printf("  mounts        gun %d: handle %d pivot %.0f,%.0f reach %.1f art %.2f rad\n", guns, (int)rec[6],
+               (double)rec[7], (double)rec[8], (double)rec[5] * 0.001, (double)rec[9] * 0.001);
       }
-      if (!hf_bridge_sprite_meta(&br, rec[7], meta)) continue;
+      if (!hf_bridge_sprite_meta(&br, rec[6], meta)) continue;
       if (meta[0] <= 0 || meta[1] <= 0) continue;
       if ((size_t)meta[0] * (size_t)meta[1] * 4 > sizeof px) continue;
-      if (!hf_bridge_sprite_pixels(&br, rec[7], px)) continue;
+      if (!hf_bridge_sprite_pixels(&br, rec[6], px)) continue;
       int opaque = 0;
       for (int k = 0; k < meta[0] * meta[1]; k++) {
         if (px[k * 4 + 3] > 0) opaque++;
       }
       if (opaque == 0) continue;
-      if (rec[8] < 0 || rec[8] >= meta[0] || rec[9] < 0 || rec[9] >= meta[1]) continue;
-      if (rec[6] <= 0) continue;
+      if (rec[7] < 0 || rec[7] >= meta[0] || rec[8] < 0 || rec[8] >= meta[1]) continue;
+      if (rec[5] <= 0) continue;
       reached++;
       if (patch_w == 0) {
         patch_w = meta[0];
         patch_h = meta[1];
       }
-      const float r = (float)rec[6] * 0.001f;
+      const float r = (float)rec[5] * 0.001f;
       if (r > reach_best) reach_best = r;
     }
     printf("  mounts        %d guns, %d with their own art, %d of those readable to the last pixel; "

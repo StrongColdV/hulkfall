@@ -329,7 +329,6 @@ typedef struct {
   uint8_t level;
   float cd;      // seconds until it can fire again
   float aim;     // radians, where the barrels currently point
-  float recoil;  // 0..1, decays; drives the muzzle flash
   float flash;
   // How many volleys this gun has fired, which is the whole of the state the
   // walking patterns need. It is a counter rather than a clock because a
@@ -386,7 +385,6 @@ typedef struct {
 // How far a barrel runs out when it fires, in world units. It is what makes a
 // naval gun look like one: the round leaves, the barrel comes back, and the next
 // round comes from the other barrel — the "travel" of a twin mount.
-#define HF_BARREL_TRAVEL 9.0f
 
 // How fast this gun's barrels come round: the row's own figure, or the default
 // for its mount type.

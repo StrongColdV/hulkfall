@@ -1287,11 +1287,10 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     rec[0] = (int32_t)d->fixtures[i].kind;
     rec[1] = 0;
     rec[2] = 0;
-    rec[3] = 0;
-    rec[4] = (int32_t)(d->fixtures[i].wx * 1000.0f);
-    rec[5] = (int32_t)(d->fixtures[i].wy * 1000.0f);
-    rec[6] = (int32_t)(d->fixtures[i].radius * 1000.0f);
-    rec[7] = rec[8] = rec[9] = rec[10] = 0;
+    rec[3] = (int32_t)(d->fixtures[i].wx * 1000.0f);
+    rec[4] = (int32_t)(d->fixtures[i].wy * 1000.0f);
+    rec[5] = (int32_t)(d->fixtures[i].radius * 1000.0f);
+    rec[6] = rec[7] = rec[8] = rec[9] = 0;
     n++;
   }
   // The guns come last and carry what a mount is doing: which way its barrels
@@ -1307,16 +1306,15 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     int32_t *rec = out + n * HF_UI_FIX_STRIDE;
     rec[0] = 2; // a gun
     rec[1] = (int32_t)(laid * 1000.0f);
-    rec[2] = (int32_t)(w->recoil * 1000.0f);
-    rec[3] = (int32_t)(w->flash * 1000.0f);
-    rec[4] = (int32_t)(m->wx * 1000.0f);
-    rec[5] = (int32_t)(m->wy * 1000.0f);
+    rec[2] = (int32_t)(w->flash * 1000.0f);
+    rec[3] = (int32_t)(m->wx * 1000.0f);
+    rec[4] = (int32_t)(m->wy * 1000.0f);
     // The mount's own size, from the drawing: the turret's barbette is a
     // different object from a machine gun's nest and the client draws both. For
     // a gun it is how far the barrels reach from the pivot, which is where the
     // flash goes — the patch's pixels scaled into the world, and zero for a
     // mount with no art, which sends the flash back to a guess off the hull.
-    rec[6] = (int32_t)((float)d->mount_reach[w->hardpoint] * d->world_per_px * 1000.0f);
+    rec[5] = (int32_t)((float)d->mount_reach[w->hardpoint] * d->world_per_px * 1000.0f);
     // And the art that turns with it: the handle of the patch cut out of the
     // hull, and the pivot inside the patch. The handle is claimed in the frame
     // below, so a client that asks for its pixels this frame gets them; a hull
@@ -1325,9 +1323,9 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     // ship looked like before any of this existed.
     const hf_hardpoint *hp = &d->hardpoints[w->hardpoint];
     const bool standing = hp->mod >= 0 && hp->mod < d->n_mods && b->player.alive[hp->mod];
-    rec[7] = (d->mount_art[w->hardpoint] && standing) ? HF_SPRITE_PLAYER_BASE + 1 + (int32_t)w->hardpoint : 0;
-    rec[8] = (int32_t)d->mount_pivot_x[w->hardpoint];
-    rec[9] = (int32_t)d->mount_pivot_y[w->hardpoint];
+    rec[6] = (d->mount_art[w->hardpoint] && standing) ? HF_SPRITE_PLAYER_BASE + 1 + (int32_t)w->hardpoint : 0;
+    rec[7] = (int32_t)d->mount_pivot_x[w->hardpoint];
+    rec[8] = (int32_t)d->mount_pivot_y[w->hardpoint];
     // How far the mount has come round from the way it was drawn. The nest is
     // the case that makes this a separate number: it faces aft-outward, so its
     // art at rest is not at zero and a client that turned every patch by the
@@ -1335,7 +1333,7 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     float art = laid - hp->bearing;
     while (art > 3.14159265f) art -= 6.28318531f;
     while (art < -3.14159265f) art += 6.28318531f;
-    rec[10] = (int32_t)(art * 1000.0f);
+    rec[9] = (int32_t)(art * 1000.0f);
     n++;
   }
   return n;
