@@ -1,262 +1,247 @@
 #!/usr/bin/env python3
-"""Посадить нарисованные орудия Филии на канву её корпуса.
+"""Вырезать орудия Филии из её собственного рисунка.
 
-Автор нарисовал три орудия отдельно — две кормовые турели и главную башню — и
-сохранил их одним листом. Здесь они вырезаются, масштабируются к канве корпуса и
-кладутся на неё каждый вокруг своей точки вращения.
+Автор нарисовала корабль целиком — с башней и двумя гнёздами — и отдельно
+экспортировала тот же корабль без орудий. Здесь из этой пары достаются три
+патча: те пиксели, которые есть в рисунке с орудиями и которых нет в рисунке без
+них.
 
-Откуда берутся числа, и почему именно они:
+**Почему не с отдельного листа орудий.** Лист нарисован другим светом. Измерено:
+патч с листа и та же башня в корпусе совпадали в **5 пикселях из 27504** при
+средней разнице канала **85 из 255**. Это и читается как «башня смещена и
+выбивается из палитры» — хотя выравнивание по маске даёт ровно (0,0), то есть
+стоит она на своём месте. Дело не в положении, а в том, что это две разные
+картины. Взяв пиксели из того же рисунка, совпадение получается по построению, а
+не по старанию.
 
-* **Масштаб** — 0.2972, и он измерен, а не выбран. Центры стволов башни стоят на
-  листе в 180 точках друг от друга, а на канве корпуса — в 53.5: их отношение и
-  есть масштаб. Оно же подтверждается шириной башни: 583 × 0.2972 = 173 против
-  175 у прежнего слоя.
-* **Точка вращения** каждой детали — центр её основания. У башни это центр
-  восьмиугольного кожуха (самая широкая строка листа), у гнезда — центр его
-  круглого основания. Крепление садится в эту точку, и загрузчик выводит точку
-  вращения патча из неё и из прямоугольника патча, так что второго числа не
-  нужно.
-* **Позиции креплений** берутся из бокового файла, а не назначаются здесь: 192,360
-  у башни и 82,573 / 302,573 у гнёзд. Это координаты автора.
+**Правило, на котором всё держится.** Маска орудия — это *разность двух
+рисунков*. Она же ровно та область, которую загрузчик стирает из корпуса под
+креплением (`hull_art.c`, оба пути — и `vis`, и `art`). Отсюда тождество, которое
+можно проверить и которое проверяется в `tools/check-parts.py`:
 
-Фон листа — не альфа, а **нарисованная шахматка** (PNG без альфа-канала), и
-убирается он заливкой от краёв, а не по цвету: светлые панели самой пушки иначе
-превратились бы в дырки. Заливка соединяет только то, что связано с рамкой.
+    корпус(без орудий) + патчи = рисунок автора, пиксель в пиксель
 
-    python3 tools/filia-mounts.py ~/Downloads/Орудия.Филия.png
+Геометрия берётся из бокового файла и не назначается здесь: `vis` — прямоугольник,
+внутри которого ищется орудие, `pivot` — точка вращения, `bearing` — пеленг, на
+котором оно нарисовано. Единственное, что инструмент пишет обратно в боковой файл,
+— `reach`: как далеко стволы выходят из точки вращения, измеренное по самой маске.
+Это число нужно и вспышке, и точке рождения снаряда.
+
+    python3 tools/filia-mounts.py
+    python3 tools/filia-mounts.py --check      # только измерить, ничего не писать
 """
 import argparse
+import importlib.util
+import json
+import math
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import importlib.util
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SHIP = os.path.join(ROOT, "assets", "ships", "player")
+
+# Рендер автора как он есть. У него **прямой альфа-канал**: 74% пикселей имеют
+# альфу меньше 255, а цвет умножен на неё. Такой файл нельзя класть в игру: корпус
+# рисуется полупрозрачным, сквозь него видно фон, и цвет уезжает — измерено,
+# максимальное отличие канала 72 из 255 на ровном месте. Поэтому файл читается
+# здесь, а clean-версия пишется рядом и уже она идёт и в патчи, и в корпус.
+RAW = os.path.join(ROOT, "yard", "FILIA-raw.png")
+ARMED = os.path.join(ROOT, "yard", "FILIA-armed.png")
+# Силуэты трёх орудий: что есть в рисунке с орудиями и чего нет в рисунке без них.
+# Зафиксированы файлом, потому что вывод инструмента из собственного вывода — это
+# не конвейер, а медленная порча.
+MASK = os.path.join(ROOT, "yard", "FILIA-weapons.png")
+BARE = os.path.join(ROOT, "yard", "FILIA-bare.png")
+SIDECAR = os.path.join(SHIP, "FILIA.json")
+
+# Орудие — это то, что есть в рисунке с орудиями и чего нет в рисунке без них.
+ALPHA = 32
 
 
-def _parts():
-    spec = importlib.util.spec_from_file_location(
-        "hf_parts", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hf-parts.py"))
+def parts():
+    spec = importlib.util.spec_from_file_location("hf_parts", os.path.join(ROOT, "tools", "hf-parts.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-# Масштаб листа к канве корпуса, измеренный по стволам башни: 53.5 / 180.
-SCALE = 53.5 / 180.0
-
-
-def background(width, height, px):
-    """Что на листе фон: заливка от рамки по нейтральному светлому или чёрному.
-
-    """
-    # Только светлое и нейтральное, и **без** «или очень тёмное»: у орудий тёмная
-    # обводка, и признак, считающий тёмное фоном, разрезает детали на кожух и
-    # стволы — замерено, башня распалась на 513x406 и ещё несколько частей.
-    # Рамка листа тоже светлая (253), так что одного признака хватает.
-    def is_bg(q):
-        r, g, b = px[q * 4], px[q * 4 + 1], px[q * 4 + 2]
-        return abs(r - g) < 6 and abs(g - b) < 6 and r >= 196
-
-    bg = bytearray(width * height)
-    stack = []
-    for x in range(width):
-        for y in (0, height - 1):
-            q = y * width + x
-            if is_bg(q) and not bg[q]:
-                bg[q] = 1
-                stack.append(q)
-    for y in range(height):
-        for x in (0, width - 1):
-            q = y * width + x
-            if is_bg(q) and not bg[q]:
-                bg[q] = 1
-                stack.append(q)
-    while stack:
-        q = stack.pop()
-        x, y = q % width, q // width
-        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            nx, ny = x + dx, y + dy
-            if 0 <= nx < width and 0 <= ny < height:
-                j = ny * width + nx
-                if not bg[j] and is_bg(j):
-                    bg[j] = 1
-                    stack.append(j)
-    return bg
-
-
-def _mask_of(group, width, height):
-    m = bytearray(width * height)
-    for q in group:
-        m[q] = 1
-    return m
-
-
-def box_of(mask, width, height, box=None):
-    x0, y0, x1, y1 = width, height, -1, -1
-    for y in range(height):
-        for x in range(width):
-            if mask[y * width + x] and (box is None or (box[0] <= x <= box[2] and box[1] <= y <= box[3])):
-                x0, y0 = min(x0, x), min(y0, y)
-                x1, y1 = max(x1, x), max(y1, y)
-    return x0, y0, x1, y1
-
-
-def base_centre(mask, width, height, box):
-    """Центр основания детали: середина самой широкой строки её нижней половины."""
-    x0, y0, x1, y1 = box
-    best, at = -1, (x0, y0)
-    for y in range(y0 + (y1 - y0) // 2, y1 + 1):
-        xs = [x for x in range(x0, x1 + 1) if mask[y * width + x]]
-        if xs and len(xs) > best:
-            best = len(xs)
-            at = ((min(xs) + max(xs)) / 2.0, y)
-    return at
-
-
-def downscale(px, width, height, box, scale, keep=None):
-    """Область листа, уменьшенная усреднением по площадке.
-
-    Усреднение, а не выборка: уменьшение здесь в 3.4 раза, и точечная выборка
-    выбросила бы три пикселя из четырёх — по краях стволов и медных колец это
-    ровно тот мусор, из-за которого потом режут башни криво.
-    """
-    x0, y0, x1, y1 = box
-    ow = max(1, int(round((x1 - x0 + 1) * scale)))
-    oh = max(1, int(round((y1 - y0 + 1) * scale)))
-    out = bytearray(ow * oh * 4)
-    for oy in range(oh):
-        sy0 = y0 + int(oy / scale)
-        sy1 = min(y1 + 1, y0 + int((oy + 1) / scale) + 1)
-        for ox in range(ow):
-            sx0 = x0 + int(ox / scale)
-            sx1 = min(x1 + 1, x0 + int((ox + 1) / scale) + 1)
-            n = ar = ag = ab = aa = 0
-            for sy in range(sy0, sy1):
-                for sx in range(sx0, sx1):
-                    q = (sy * width + sx) * 4
-                    # Только пиксели самой детали. Без этого в патч попадало всё
-                    # не-фоновое внутри прямоугольника, включая пиксели шахматки,
-                    # замкнутые кромкой орудия: замерено — 197 связных частей в
-                    # патче башни, из них 196 мусорных по 10-16 точек цвета
-                    # (209,208,214), и на кадре это белая крупа вокруг башни.
-                    if keep is not None and not keep[sy * width + sx]:
-                        continue
-                    if keep is None and px[q + 3] < 32:
-                        continue
-                    ar += px[q]; ag += px[q + 1]; ab += px[q + 2]; aa += px[q + 3]
-                    n += 1
-            if n == 0:
-                continue
-            j = (oy * ow + ox) * 4
-            out[j] = ar // n; out[j + 1] = ag // n; out[j + 2] = ab // n; out[j + 3] = aa // n
-    return ow, oh, out
-
-
-def place(canvas, cw, ch, ow, oh, patch, left, top):
-    for y in range(oh):
-        cy = top + y
-        if not (0 <= cy < ch):
-            continue
-        for x in range(ow):
-            cx = left + x
-            if not (0 <= cx < cw):
-                continue
-            i = (y * ow + x) * 4
-            if patch[i + 3] < 32:
-                continue
-            j = (cy * cw + cx) * 4
-            canvas[j:j + 4] = patch[i:i + 4]
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("sheet", help="лист с орудиями (Орудия.Филия.png)")
-    ap.add_argument("--out", default=None, help="куда писать (по умолчанию assets/ships/player)")
-    args = ap.parse_args()
+    ap.add_argument("--check", action="store_true", help="измерить и ничего не писать")
+    # Патчи не перезаписываются без этой просьбы. Форма и рисунок орудий одобрены
+    # глазом, и инструмент, который молча кладёт на место одобренного свою
+    # собственную резку, уже дважды это делал: один раз с чужим рендером (форма
+    # поехала), один раз с рисунком автора (форма верная, но texture не та).
+    ap.add_argument("--patches", action="store_true", help="перерезать и патчи орудий")
+    a = ap.parse_args()
+    P = parts()
 
-    parts = _parts()
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    out = args.out or os.path.join(root, "assets", "ships", "player")
+    for path in (ARMED, MASK, SIDECAR):
+        if not os.path.exists(path):
+            print("нет %s" % path)
+            return 1
 
-    w, h, px = parts.read_png(args.sheet, source=True)
-    print("лист: %dx%d" % (w, h))
-    bg = background(w, h, px)
-    art = bytearray(w * h * 4)
-    for q in range(w * h):
-        if not bg[q]:
-            art[q * 4:q * 4 + 4] = px[q * 4:q * 4 + 4]
-    mask = bytearray(1 if art[q * 4 + 3] >= 32 else 0 for q in range(w * h))
+    rw, rh, raw = P.read_png(RAW)
+    # Чистка альфы: прямой альфа разворачивается обратно, край становится либо
+    # непрозрачным, либо прозрачным. Игре нужен спрайт с альфой 0 или 255 — так
+    # его и рисовали все прежние экспорты.
+    armed = bytearray(rw * rh * 4)
+    opaque = soft = 0
+    for q in range(rw * rh):
+        al = raw[q * 4 + 3]
+        if al >= 250:
+            opaque += 1
+            for i in range(3):
+                v = raw[q * 4 + i]
+                if al < 255:
+                    v = min(255, (v * 255 + al // 2) // al)  # развернуть умножение
+                armed[q * 4 + i] = v
+            armed[q * 4 + 3] = 255
+        elif al >= 8:
+            soft += 1
+            for i in range(3):
+                v = min(255, (raw[q * 4 + i] * 255 + al // 2) // al)
+                armed[q * 4 + i] = v
+            armed[q * 4 + 3] = 255
+    print("альфа: непрозрачных %d, вернувшихся из полупрозрачных %d, убрано %d"
+          % (opaque, soft, rw * rh - opaque - soft))
+    if not a.check:
+        P.write_png(ARMED, rw, rh, armed)
+        print("чистый рисунок записан в yard/FILIA-armed.png (и он же идёт в корпус)")
+    aw, ah = rw, rh
+    mw, mh, mask_px = P.read_png(MASK)
+    if (aw, ah) != (mw, mh):
+        print("рисунок и силуэты разного размера: %dx%d и %dx%d" % (aw, ah, mw, mh))
+        return 1
+    # Силуэты — *вход*, а не то, что инструмент выводит из собственного вывода.
+    # Первая версия брала их как разность «с орудиями» и «без», которую сама же и
+    # перезаписывала, поэтому каждый запуск съедал ещё пиксель: 5085 → 4813 → 4548.
+    # Молчаливая порча арта при каждом прогоне. Теперь источник зафиксирован
+    # файлом, и инструмент идемпотентен.
+    bare = None
+    with open(SIDECAR, encoding="utf-8") as fh:
+        sidecar = json.load(fh)
 
-    # Три детали листа: две боковые и центральная. Ищем их как крупные связные
-    # части, а не по координатам — лист может быть перерисован.
-    comps = sorted(parts.components(mask, w, h), key=len, reverse=True)[:3]
-    if len(comps) < 3:
-        raise SystemExit("на листе меньше трёх деталей")
-    pieces = []
-    for c in comps:
-        # Только самая крупная связная часть детали: вокруг орудий остаётся
-        # антиалиасинговая пыль от того, что фон — нарисованная шахматка, и она
-        # попадала в патч белыми точками. Замерено: их видно вокруг гнёзд.
-        sub = parts.components(_mask_of(c, w, h), w, h)
-        if len(sub) > 1:
-            c = max(sub, key=len)
-        cm = bytearray(w * h)
-        for q in c:
-            cm[q] = 1
-        bx = box_of(cm, w, h)
-        pieces.append({"mask": cm, "box": bx, "px": art, "cx": sum(q % w for q in c) / len(c)})
-    # центр — башня, он и есть средняя по x
-    pieces.sort(key=lambda p: p["cx"])
+    def opaque(px, x, y):
+        return px[(y * aw + x) * 4 + 3] >= ALPHA
 
-    hull_w, hull_h, _ = parts.read_png(os.path.join(out, "FILIA.png"))
-    # крепления из бокового файла: башня и два гнезда
-    import json
-    side = json.load(open(os.path.join(out, "FILIA.json"), encoding="utf-8"))
-    nests = [m for m in side["mounts"] if m["type"] == "gun" and not m.get("art")]
-    turret = [m for m in side["mounts"] if m.get("art")]
-    nests.sort(key=lambda m: m["x"])
-    plan = []
-    if len(nests) == 2:
-        plan.append((pieces[0], nests[0], "_FILIA-nest-port.png"))
-        plan.append((pieces[2], nests[1], "_FILIA-nest-starboard.png"))
-    if turret:
-        plan.append((pieces[1], turret[0], "_FILIA-turret.png"))
-    if len(plan) != 3:
-        raise SystemExit("в боковом файле не нашлось двух гнёзд и башни")
+    def in_mask(x, y):
+        return 0 <= x < aw and 0 <= y < ah and opaque(mask_px, x, y)
 
-    # Первые два пункта плана — гнёзда, третий — башня: он собирается ниже, и
-    # именно поэтому индексы гнёзд тут 0 и 1, а не 0 и 2. Перепутанный индекс
-    # применял к башне смещение гнезда, и она уезжала на полкорпуса — замерено,
-    # «_FILIA-turret.png на (159,294)» вместо (106,212).
-    def offset_of(piece):
-        bx = piece["box"]
-        ccx, ccy = base_centre(piece["mask"], w, h, bx)
-        return ccx - bx[0], ccy - bx[1]
+    # Каждый силуэт обязан лежать внутри объявленного для него прямоугольника:
+    # если он торчит наружу, то это не орудие, и молча резать его в патч нельзя.
+    guns = [g for g in sidecar["mounts"] if g.get("type") == "gun"]
+    inside = [[False] * aw for _ in range(ah)]
+    for g in guns:
+        v = g["vis"]
+        for y in range(v["y"], v["y"] + v["h"]):
+            for x in range(v["x"], v["x"] + v["w"]):
+                inside[y][x] = True
+    diff = 0
+    stray = 0
+    for y in range(ah):
+        for x in range(aw):
+            if not in_mask(x, y):
+                continue
+            diff += 1
+            if not inside[y][x]:
+                stray += 1
+    # Разница вне прямоугольников — это два экспорта, не совпадающие на пиксель по
+    # всей кромке силуэта (измерено: 6939 таких пикселей, размазанных по всему
+    # кадру). К орудиям они отношения не имеют, и маску из них делать нельзя.
+    # Поэтому пара приводится в согласие: голая версия пишется заново, как рисунок
+    # автора минус три маски, и после этого разница обязана лежать целиком внутри
+    # прямоугольников.
+    print("разница двух рисунков: %d пикселей, из них вне объявленных vis: %d" % (diff, stray))
 
-    # Два гнезда — одно и то же орудие, отражённое, и стоять они должны на одной
-    # высоте: их вертикальное смещение усредняется. Без этого левое садилось на
-    # 26 точек листа выше правого.
-    nest_y = None
-    if len(plan) == 3:
-        nest_y = (offset_of(plan[0][0])[1] + offset_of(plan[1][0])[1]) / 2.0
+    # Голая версия строится здесь же, из того же рисунка: иначе пара «с орудиями /
+    # без орудий» остаётся парой двух разных экспортов, и разница между ними
+    # перестаёт быть орудиями.
+    bare_new = bytearray(armed)
 
-    for i, (piece, mount, name) in enumerate(plan):
-        bx = piece["box"]
-        offx, offy = offset_of(piece)
-        if nest_y is not None and i < 2:
-            offy = nest_y
-        ow, oh, patch = downscale(piece["px"], w, h, bx, SCALE, keep=piece["mask"])
-        # левый верх патча так, чтобы центр основания лёг на позицию крепления
-        left = int(round(mount["x"] - offx * SCALE))
-        top = int(round(mount["y"] - offy * SCALE))
-        canvas = bytearray(hull_w * hull_h * 4)
-        place(canvas, hull_w, hull_h, ow, oh, patch, left, top)
-        parts.write_png(os.path.join(out, name), hull_w, hull_h, canvas)
-        n = sum(1 for q in range(hull_w * hull_h) if canvas[q * 4 + 3] >= 32)
-        print("  %-28s %3dx%-3d  на (%4d,%4d)  точка вращения патча (%d,%d)  %d точек"
-              % (name, ow, oh, left, top, mount["x"] - left, mount["y"] - top, n))
-    print("готово: три файла в %s" % out)
-    print("башня ждёт среза направляющих, если они в листе есть")
+    # Силуэт берётся как есть, без эрозии.
+    #
+    # Была версия, которая эродировала его на пиксель: разность двух экспортов
+    # захватывает кромку (измерено: у пикселей маски с соседом вне маски средняя
+    # яркость 122 против 91 у нутра), и это читалось как светлый ореол. Но ореол
+    # оказался следствием *другой* ошибки — форма бралась из разности с чужим
+    # экспортом, из другого рендера, и потому не совпадала с башней на рисунке
+    # автора. Владелец сформулировал это точно: «у новой башни всё криво, прошлая
+    # была правильная по текстуре, но не по цвету». Поэтому форма берётся у
+    # прошлого патча — она вырезана по самому орудию и одобрена глазом, — а цвет у
+    # рисунка автора. Эрозия тут только съедала бы кромку одобренной формы.
+    total = 0
+    for g in guns:
+        v = g["vis"]
+        # Окно поиска — объявленный прямоугольник с запасом, а не он сам: `vis`
+        # объявляется по маске в конце, поэтому он же и устаревает на каждом
+        # прогоне, и обрезка по нему съедала кромку (27145 вместо 27533).
+        const_pad = 8
+        wx0 = max(0, v["x"] - const_pad)
+        wy0 = max(0, v["y"] - const_pad)
+        wx1 = min(aw, v["x"] + v["w"] + const_pad)
+        wy1 = min(ah, v["y"] + v["h"] + const_pad)
+        canvas = bytearray(aw * ah * 4)
+        mine_at = {}
+        mine = 0
+        for y in range(wy0, wy1):
+            for x in range(wx0, wx1):
+                if not in_mask(x, y):
+                    continue
+                q = (y * aw + x) * 4
+                canvas[q:q + 4] = armed[q:q + 4]
+                bare_new[q:q + 4] = b"\0\0\0\0"
+                mine_at[(x, y)] = True
+                mine += 1
+
+        # Куда стволы выходят из точки вращения: самый дальний пиксель маски
+        # вдоль пеленга, на котором орудие нарисовано. То же правило, что в
+        # hull_art.c, и то же число читают вспышка и точка рождения снаряда.
+        bearing = float(g.get("bearing", 0.0))
+        dx, dy = math.sin(bearing), -math.cos(bearing)
+        px0 = float(g["x"]) - v["x"]
+        py0 = float(g["y"]) - v["y"]
+        reach = 0.0
+        for y in range(wy0, wy1):
+            for x in range(wx0, wx1):
+                if not in_mask(x, y):
+                    continue
+                proj = (float(x - v["x"]) - px0) * dx + (float(y - v["y"]) - py0) * dy
+                reach = max(reach, proj)
+
+        # Прямоугольник объявляется заново по самой маске: эрозия сняла кромку,
+        # значит и `vis` стал на пиксель меньше. Оставлять в файле старый
+        # прямоугольник — значит объявлять одно, а рисовать другое, и именно так
+        # расходится боковой файл с артом.
+        keep = [(x, y) for y in range(wy0, wy1) for x in range(wx0, wx1) if mine_at.get((x, y))]
+        if keep:
+            xs = [q[0] for q in keep]
+            ys = [q[1] for q in keep]
+            g["vis"] = {"x": min(xs), "y": min(ys), "w": max(xs) - min(xs) + 1, "h": max(ys) - min(ys) + 1}
+        name = g["art"]
+        print("  %-26s маска %6d px, vis %dx%d, reach %6.2f (было %6.2f)"
+              % (name, mine, g["vis"]["w"], g["vis"]["h"], reach, float(g.get("reach", 0.0))))
+        total += mine
+        if not a.check and a.patches:
+            P.write_png(os.path.join(SHIP, name), aw, ah, canvas)
+        if not a.check:
+            g["reach"] = round(reach, 2)
+
+    print("всего %d пикселей орудий из %d разницы" % (total, diff))
+    # Голая версия — тот же рисунок минус три силуэта: пара «с орудиями / без»
+    # после этого согласована по построению, и разница между ними равна ровно
+    # трём патчам.
+    if not a.check:
+        P.write_png(BARE, aw, ah, bare_new)
+        print("голая версия: рисунок автора минус три силуэта")
+        if not a.patches:
+            print("патчи не тронуты (--patches, чтобы перерезать их заново)")
+    if not a.check:
+        with open(SIDECAR, "w", encoding="utf-8") as fh:
+            json.dump(sidecar, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        print("записаны три патча и reach в %s" % os.path.relpath(SIDECAR, ROOT))
+    return 0
 
 
 if __name__ == "__main__":

@@ -1305,7 +1305,6 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
   for (int i = 0; i < b->n_weapons && (n + 1) * HF_UI_FIX_STRIDE <= cap; i++) {
     const hf_weapon *w = &b->weapons[i];
     if (w->hardpoint < 0 || w->hardpoint >= d->n_hardpoints) continue;
-    const hf_module *m = &d->mods[d->hardpoints[w->hardpoint].mod];
     float laid = w->aim - nose;
     while (laid > 3.14159265f) laid -= 6.28318531f;
     while (laid < -3.14159265f) laid += 6.28318531f;
@@ -1313,8 +1312,14 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     rec[0] = 2; // a gun
     rec[1] = (int32_t)(laid * 1000.0f);
     rec[2] = (int32_t)(w->flash * 1000.0f);
-    rec[3] = (int32_t)(m->wx * 1000.0f);
-    rec[4] = (int32_t)(m->wy * 1000.0f);
+    // The mount's own position, not the module's centre. The art is placed by its
+    // pivot, and the pivot is the mount's declared position minus the patch's
+    // corner — so this is where the pivot has to land, or the whole gun is drawn
+    // as far from its barbette as the module happens to be from the mount.
+    // Measured on Filia's turret: 40 texels, which is what "all the turrets are
+    // offset" was.
+    rec[3] = (int32_t)(d->mount_wx[w->hardpoint] * 1000.0f);
+    rec[4] = (int32_t)(d->mount_wy[w->hardpoint] * 1000.0f);
     // The mount's own size, from the drawing: the turret's barbette is a
     // different object from a machine gun's nest and the client draws both. For
     // a gun it is how far the barrels reach from the pivot, which is where the

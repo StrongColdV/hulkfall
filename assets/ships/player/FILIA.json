@@ -48,7 +48,7 @@
         "x": 192.0,
         "y": 376.0
       },
-      "reach": 148.04,
+      "reach": 164.04,
       "role": "turret",
       "why": "a mount: her own drawing, extracted by tools/filia-mounts.py"
     },

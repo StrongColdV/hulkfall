@@ -566,13 +566,16 @@ static int muzzle_offsets(const hf_ship *owner, const hf_weapon *w, float *xs, f
   if (w && w->hardpoint >= 0 && d && w->hardpoint < d->n_hardpoints) {
     const hf_hardpoint *hp = &d->hardpoints[w->hardpoint];
     if (hp->mod < 0 || hp->mod >= d->n_mods || !owner->alive[hp->mod]) return 0; // the mount is gone
-    const hf_module *m = &d->mods[hp->mod];
     const int barrels = (hp->barrels >= 2 && hp->sep > 0.0f) ? 2 : 1;
     if (barrels > cap) return cap;
     // The barrel's line, in the hull's frame: the aim angle is a world bearing.
     const float ba = w->aim - owner->rot;
     const float ax = cosf(ba), ay = sinf(ba);
     const float px = -ay, py = ax; // across the barrel
+    // From the mount, not from the module it stands on: the barrels are drawn
+    // where the mount declares them, and on Filia's hull those two places are
+    // forty texels apart.
+    const float mx0 = d->mount_wx[w->hardpoint], my0 = d->mount_wy[w->hardpoint];
     // How far the barrels stick out of the mount. A mount drawn with its own
     // art knows this to the pixel; one that is a rectangle on a hull that was
     // drawn with its guns painted on does not, and gets the weapon's own calibre
@@ -586,8 +589,8 @@ static int muzzle_offsets(const hf_ship *owner, const hf_weapon *w, float *xs, f
       const float oy = ay * reach + py * (side * hp->sep);
       // Back into the hull's frame: everything downstream rotates these by the
       // hull's own angle, and the mount's position is already in it.
-      xs[i] = m->wx + (ox * cr + oy * sr);
-      ys[i] = m->wy + (-ox * sr + oy * cr);
+      xs[i] = mx0 + (ox * cr + oy * sr);
+      ys[i] = my0 + (-ox * sr + oy * cr);
     }
     return barrels;
   }

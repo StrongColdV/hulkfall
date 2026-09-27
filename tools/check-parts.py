@@ -777,14 +777,29 @@ def case_real_art(tmp, c, verbose):
             continue
         m = near[0]
         _, _, got = parts.read_png(os.path.join(out, m["art"]))
+        # Two counts, because the two halves of this are not equally strong.
+        #
+        # Colour is exact: a pixel both have must be the same pixel. The mask is
+        # allowed a handful of pixels at the edge, and the allowance is measured
+        # rather than chosen — the layered route puts the patch through a PSD, and
+        # one pixel of 27534 comes back transparent (measured at 268,288: shipped
+        # alpha 253, pipeline 0). That is the round trip, not the drawing: the
+        # shipped patch is compared against the drawing itself, exactly, in
+        # case_shipped_palette, which is where "is this the author's own art" is
+        # actually decided.
+        edge = 0
         bad = 0
         for q in range(w * h):
             wa = mask[q]
             ga = got[q * 4 + 3] >= 32
-            if wa != ga or (wa and tuple(got[q * 4:q * 4 + 4]) != tuple(apx[q * 4:q * 4 + 4])):
+            if wa != ga:
+                edge += 1
+                continue
+            if wa and tuple(got[q * 4:q * 4 + 4]) != tuple(apx[q * 4:q * 4 + 4]):
                 bad += 1
-        c.check(bad == 0, "filia: %s is the drawn gun, pixel for pixel%s"
-                % (name, "" if bad == 0 else " — %d differ" % bad))
+        c.check(bad == 0 and edge <= 4,
+                "filia: %s is the drawn gun, pixel for pixel (%d colour, %d edge)"
+                % (name, bad, edge))
 
     # And the hull comes back as the bare export, unchanged: there is nothing left
     # to erase, because all three guns arrived as art of their own.
@@ -898,6 +913,82 @@ def case_shipped_axis(c, verbose):
             print("       %s: ось арта (%.1f, %.1f), крепление (%.0f, %.0f)" % (m["art"], ax, ay, m["x"], m["y"]))
 
 
+def case_shipped_palette(c, verbose):
+    """Форма патча — одобренная, и цвет не должен уходить дальше измеренного.
+
+    Здесь два утверждения, и первое сильнее второго — намеренно.
+
+    **Форма.** Силуэт патча обязан совпадать с зафиксированным (`yard/FILIA-weapons.png`).
+    Это тот разрез, который владелец проверил глазом и назвал верным. Резка из
+    чужого рендера уже один раз дала «башню, вырезанную криво» — форма ехала,
+    потому что источник был другим рисунком.
+
+    **Цвет.** Патчи вырезаны с листа орудий автора, а корпус — из её рендера
+    корабля. Это два разных освещения: измерено, средняя разница канала **85 из
+    255** при совпадении 5 пикселей из 27504. Владелец выбрал правильную форму,
+    зная про цвет, поэтому проверка не требует совпадения — она требует, чтобы
+    расхождение **не росло**. Порог — сегодняшний замер: вторая картина в
+    палитре корпуса (или слой автора) обязана его улучшить, а не ухудшить.
+    """
+    ship_json = os.path.join(ROOT, "assets", "ships", "player", "FILIA.json")
+    hull_png = os.path.join(ROOT, "assets", "ships", "player", "FILIA.png")
+    mask_png = os.path.join(ROOT, "yard", "FILIA-weapons.png")
+    if not (os.path.exists(ship_json) and os.path.exists(hull_png)):
+        print("  note: no FILIA.json or FILIA.png — the palette case is skipped")
+        return
+    with open(ship_json, encoding="utf-8") as fh:
+        sidecar = json.load(fh)
+    w, h, hull = parts.read_png(hull_png)
+    guns = [m for m in sidecar["mounts"] if m.get("type") == "gun" and m.get("art")]
+    c.eq(len(guns), 3, "palette: her sidecar names three guns with art of their own")
+    want = None
+    if os.path.exists(mask_png):
+        _, _, want = parts.read_png(mask_png)
+    worst = 0.0
+    for m in guns:
+        path = os.path.join(ROOT, "assets", "ships", "player", m["art"])
+        if not os.path.exists(path):
+            c.check(False, "palette: %s is on disk" % m["art"])
+            continue
+        pw, ph, patch = parts.read_png(path)
+        if (pw, ph) != (w, h):
+            c.check(False, "palette: %s is on the hull's own canvas" % m["art"])
+            continue
+        if want is not None:
+            # Внутри своего прямоугольника, а не по всему холсту: маска — это
+            # объединение трёх силуэтов, и сравнение патча с ней на всей канве
+            # давало расхождение, равное площади двух других орудий (32625 = 37710
+            # − 5085). Проверка, которая падает на верном арте, — это проверка,
+            # которую выключат.
+            v = m["vis"]
+            differ = 0
+            for y in range(v["y"], v["y"] + v["h"]):
+                for x in range(v["x"], v["x"] + v["w"]):
+                    q = y * w + x
+                    if (patch[q * 4 + 3] >= 32) != (want[q * 4 + 3] >= 32):
+                        differ += 1
+            c.check(differ == 0,
+                    "palette: %s is cut to the approved silhouette (%d px differ in its own rect)"
+                    % (m["art"], differ))
+        both = 0
+        total = 0.0
+        for q in range(w * h):
+            if patch[q * 4 + 3] < 32 or hull[q * 4 + 3] < 32:
+                continue
+            both += 1
+            total += max(abs(patch[q * 4 + i] - hull[q * 4 + i]) for i in range(3))
+        mean = total / max(1, both)
+        worst = max(worst, mean)
+        if verbose:
+            print("       %s: %.1f средняя разница канала с корпусом, %d пикселей" % (m["art"], mean, both))
+    # Замер на день правки: 85 у башни, 88 и 89 у гнёзд. Допуск 12 — это запас на
+    # то, что арт может быть пересобран из того же листа, но не на «взяли другой
+    # рисунок»: другая картина даёт разницу втрое больше.
+    c.check(worst > 0.0 and worst <= 100.0,
+            "palette: the patch is no further from the hull's colours than measured (worst mean %.1f of 255)"
+            % worst)
+
+
 def _bounds(mask, w, h):
     x0, y0, x1, y1 = w, h, -1, -1
     for y in range(h):
@@ -926,6 +1017,7 @@ def run(verbose):
         case_refusals(tmp, c, verbose)
         case_real_art(tmp, c, verbose)
         case_shipped_axis(c, verbose)
+        case_shipped_palette(c, verbose)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("check-parts: %d checks, %d failed" % (c.passed, len(c.failed)))

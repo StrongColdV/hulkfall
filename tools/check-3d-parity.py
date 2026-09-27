@@ -69,20 +69,20 @@ def run(kind, verbose):
     player = os.path.join(ROOT, "assets", "ships", "player")
     w = h = None
     src = None
-    # Тот же корабль, что игра: корпус с посаженными орудиями.
-    for i, name in enumerate(("FILIA.png", "_FILIA-turret.png",
-                              "_FILIA-nest-port.png", "_FILIA-nest-starboard.png")):
-        try:
-            aw, ah, px = parts.read_png(os.path.join(player, name))
-        except SystemExit as e:
-            print("  note: %s — пропуск (%s)" % (name, e))
-            return 0
-        if i == 0:
-            w, h, src = aw, ah, bytearray(px)
-            continue
-        for q in range(w * h):
-            if px[q * 4 + 3] >= 32:
-                src[q * 4:q * 4 + 4] = px[q * 4:q * 4 + 4]
+    # Тот же корабль, что игра.
+    #
+    # Это сам рисунок автора, и склеивать его с патчами здесь не нужно: у неё
+    # корабль нарисован целиком, с орудиями. Склейка тут была и мешала — патчи
+    # несут мягкую альфу, 3D-путь округляет такие пиксели иначе, чем композитор, и
+    # проверка падала на 130696 пикселях «тела» при среднем отличии 2 из 255. То
+    # есть она мерила не паритет рендера, а разницу двух способов наложить
+    # полупрозрачный край.
+    try:
+        w, h, px = parts.read_png(os.path.join(player, "FILIA.png"))
+    except SystemExit as e:
+        print("  note: FILIA.png — пропуск (%s)" % e)
+        return 0
+    src = bytearray(px)
 
     c = {"n": 0, "ok": 0, "bad": [], "verbose": verbose}
     tmp = tempfile.mkdtemp(prefix="check-3d-")

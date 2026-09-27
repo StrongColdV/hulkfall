@@ -305,6 +305,15 @@ typedef struct {
   // near its barrels, and the flash would come out of the wrong end of a machine
   // gun. Zero for a mount with no art.
   int16_t mount_reach[HF_HARDPOINT_MAX];
+  // Where the mount itself stands, in the hull's own frame and in world units —
+  // as opposed to the module it happens to be bolted to.
+  //
+  // These are not the same place, and treating them as one is what put every gun
+  // on Filia forty texels to the left of its own barbette: the art is placed by
+  // its pivot, the pivot is derived from the mount's *declared* position, and the
+  // client was handed the centre of the module instead. Measured on her turret:
+  // declared (192, 376) in sprite pixels, module centre (152, 376).
+  float mount_wx[HF_HARDPOINT_MAX], mount_wy[HF_HARDPOINT_MAX];
 
   // Where the ship's engines and its manoeuvring thrusters actually are, in the
   // hull's own frame.

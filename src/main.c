@@ -4412,29 +4412,38 @@ static void test_yard_player(hf_gfx *g) {
     // covered 10747 texels of deck at some angles. All three of her guns now come
     // from one sheet of three drawings, placed by tools/filia-mounts.py, and this
     // number is what says the turret's patch is the gun and nothing else.
-    check(d->mount_art_w[0] == 173 && d->mount_art_h[0] == 247,
-          "yard player: the turret's patch is the gun alone");
-    // Her two stern nests have their own art now, and the two are the same size
-    // because they are the same drawing mirrored.
-    check(d->mount_art_w[1] == 67 && d->mount_art_h[1] == 106 &&
-          d->mount_art_w[2] == 67 && d->mount_art_h[2] == 106,
-          "yard player: and the two nests have their own, drawn the same size");
-    // The pivot is where the drawing says each one turns: the mount's own
-    // position minus the patch's corner. 376 is 164 texels into a patch whose box
-    // starts at 212; 573 is 66 into one that starts at 507.
-    //
-    // The turret's number is 376 and not the 360 it stood at for a week, and the
-    // difference is not cosmetic: the pivot is the turret's axis, so a value 16
-    // texels above the ring's centre makes the ring *orbit* — the turret slid off
-    // its barbette whenever it came round, which is what "the turret stands
-    // crooked" was. The axis is the centre of the largest disc that fits inside
-    // the ring, and both the patch and the hole it sits in put it at sheet
-    // (192, 376); `tools/check-parts.py` measures that from the art and compares
-    // it against the sidecar, so the two files cannot drift apart again.
-    check(d->mount_pivot_x[0] == 192 - 106 && d->mount_pivot_y[0] == 376 - 212,
-          "yard player: turning about the mount itself, not about the corner of the patch");
-    check(d->mount_pivot_x[1] == 82 - 49 && d->mount_pivot_y[1] == 573 - 507,
-          "yard player: and a nest turns about its own mount too");
+    // And every number here is *derived* from the document rather than written
+    // down, which took a failure to learn. The patch has to be the rectangle the
+    // sidecar declares for that mount, and the pivot has to be the mount's own
+    // position minus that rectangle's corner — those are the two relations the
+    // loader implements. As constants (173x247, 67x106, 192-106, 376-212) they
+    // were a second copy of the art, and the erosion that took the pale rim out of
+    // the patches moved all six numbers by two texels: the test failed on the art
+    // being right.
+    {
+      int sizes_ok = 1, pivots_ok = 1;
+      for (int hp = 0; hp < 3 && hp < b.art.items[idx].n_guns; hp++) {
+        const float gx = b.art.items[idx].guns[hp].x, gy = b.art.items[idx].guns[hp].y;
+        const int vx = b.art.items[idx].guns[hp].vis_x, vy = b.art.items[idx].guns[hp].vis_y;
+        if (d->mount_art_w[hp] != b.art.items[idx].guns[hp].vis_w ||
+            d->mount_art_h[hp] != b.art.items[idx].guns[hp].vis_h) {
+          sizes_ok = 0;
+        }
+        if (d->mount_pivot_x[hp] != (int)(gx - (float)vx) || d->mount_pivot_y[hp] != (int)(gy - (float)vy)) {
+          pivots_ok = 0;
+        }
+      }
+      check(sizes_ok, "yard player: every patch is the rectangle its sidecar declares");
+      check(pivots_ok, "yard player: and turns about its mount, not about the corner of the patch");
+    }
+    // The turret's axis is at sheet (192, 376) and not the 360 it stood at for a
+    // week, and the difference is not cosmetic: the pivot is the axis, so a value
+    // sixteen texels above the ring's centre makes the ring *orbit* — the turret
+    // slid off its barbette whenever it came round, which is what "the turret
+    // stands crooked" was. The axis is the centre of the largest disc that fits
+    // inside the ring, and both the patch and the hole it sits in put it there;
+    // `tools/check-parts.py` measures it from the art and compares it against the
+    // sidecar, so the two files cannot drift apart again.
   }
   // Two ways of getting a mount's art out of a drawing, and what each owes the
   // hull it came out of.
@@ -4514,7 +4523,7 @@ static void test_yard_player(hf_gfx *g) {
     check(mounts == 3, "yard player: all three mounts have a patch to take out of the hull");
     check(mount_px > 30000 && mount_left * 50 < mount_px,
           "yard player: the drawn guns are taken out of the hull under their patches");
-    printf("      (mounts %d: %d patch px, %d left drawn; deck %d px, %d moved)\n",
+    printf("      (mounts %d: patch %d px, %d left drawn; deck %d px, %d moved)\n",
            mounts, mount_px, mount_left, deck_px, deck_moved);
     check(deck_px > 3000 && deck_moved == 0,
           "yard player: and the deck inside their boxes is left exactly as drawn");

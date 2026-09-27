@@ -1246,6 +1246,11 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   // because the mounts are needed before the anatomy pass has anything to say.
   {
     const float world_per_px = out->cell / (a->grid.cell > 0.0f ? a->grid.cell : 1.0f);
+    // The drawing is centred on its own grid box, and the mounts need this as much
+    // as the engines do: a mount's own position in the world is what its art is
+    // placed by, and the module it stands on is a different place.
+    const float mid_x = (float)a->grid.x0 + (float)a->grid.cols * a->grid.cell * 0.5f;
+    const float mid_y = (float)a->grid.y0 + (float)a->grid.rows * a->grid.cell * 0.5f;
     out->n_hardpoints = 0;
     for (int i = 0; i < a->n_guns && out->n_hardpoints < HF_HARDPOINT_MAX; i++) {
       if (a->guns[i].arc <= 0.0f) continue; // a mount with no declared field of fire
@@ -1259,13 +1264,13 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
       hp->barrels = (uint8_t)(a->guns[i].barrels >= 2 ? 2 : 1);
       hp->sep = a->guns[i].sep * world_per_px;
       hp->mod = (int8_t)m;
+      out->mount_wx[out->n_hardpoints - 1] = (a->guns[i].x - mid_x) * world_per_px;
+      out->mount_wy[out->n_hardpoints - 1] = (a->guns[i].y - mid_y) * world_per_px;
     }
     // The engines and the manoeuvring thrusters, in the same frame: the drawing
     // is centred on its own bounding box and a cell of the grid is `cell` world
     // units, so a mount's pixel position becomes a position on the ship.
     {
-      const float mid_x = (float)a->grid.x0 + (float)a->grid.cols * a->grid.cell * 0.5f;
-      const float mid_y = (float)a->grid.y0 + (float)a->grid.rows * a->grid.cell * 0.5f;
       out->n_fixtures = 0;
       for (int i = 0; i < a->n_engines && out->n_fixtures < HF_FIXTURE_MAX; i++) {
         out->fixtures[out->n_fixtures].wx = (a->engines[i].x - mid_x) * world_per_px;
@@ -1615,72 +1620,95 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
       //     along the hull's edge, which is the same bug at a smaller size.
       for (int t = 0; t < n_taken; t++) {
         const SDL_Rect r = taken[t];
-        int dy = r.h;
-        for (int sign = 0; sign < 2; sign++) {
-          const int cand = (sign == 0) ? r.h : -r.h;
-          bool clash = false;
-          for (int u = 0; u < n_taken && !clash; u++) {
-            if (u == t) continue;
-            const SDL_Rect o = taken[u];
-            if (r.x < o.x + o.w && o.x < r.x + r.w && r.y + cand < o.y + o.h && o.y < r.y + cand + r.h) clash = true;
-          }
-          if (!clash) dy = cand;
-          if (!clash) break;
-        }
-        if (r.y + dy < 0 || r.y + dy + r.h > orig->h) dy = (dy > 0) ? -r.h : r.h;
-        // Mirrored about the edge it is read from, and laid down a little darker
-        // than the plating it was read off. Neither is decoration. A straight
-        // copy puts the same vents and the same hatch a second time directly
-        // beside themselves, which reads as a printing error rather than as a
-        // ship; a mirrored copy of the same plating reads as structure, and the
-        // shade is what makes the rectangle look like deck *under* a mount
-        // instead of a panel somebody pasted on top of one.
-        const int mirror = (dy > 0) ? (2 * (r.y + r.h) - 1) : (2 * r.y + 1);
-        // The deck's colour, from the pixels immediately around the hole. Sampled
-        // as an average rather than used per pixel because what it stands in for
-        // is the one thing the drawing cannot show.
-        long long sr = 0, sg = 0, sb = 0, sn = 0;
-        for (int y = r.y - 2; y < r.y + r.h + 2; y++) {
-          for (int x = r.x - 2; x < r.x + r.w + 2; x++) {
-            if (x < 0 || y < 0 || x >= orig->w || y >= orig->h) continue;
-            const bool inside = (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
-            if (inside) continue;
+        // The fill is a *rim fill*, not a clone from a band of plating next door.
+        //
+        // It used to read the same rectangle shifted by its own height and
+        // mirrored about the edge — which does put real plating under the mount,
+        // and on a hull whose deck is not uniform, which is every drawn hull, the
+        // band it read is a different colour from the place it lands in. Measured
+        // on Filia: a pale blotch the size of a mount showed around every gun, and
+        // a patch that covers the hole *exactly* still leaves a fringe of it at
+        // the seam, because the hull and the patch are rasterised separately. The
+        // word for it was "a halo".
+        //
+        // So the hole is filled from its own rim inward: every pass, each empty
+        // pixel takes the average of the neighbours that are already known, and
+        // the known set grows by one pixel per pass. What that produces is the
+        // continuation of the plating the hole was cut into, which is exactly what
+        // has to be under a mount. It is laid down a little darker than its
+        // surroundings, so the deck reads as deck *under* something.
+        const int pad = 6;
+        const int ox = (r.x - pad < 0) ? 0 : r.x - pad;
+        const int oy = (r.y - pad < 0) ? 0 : r.y - pad;
+        const int rx = (r.x + r.w + pad > a->sprite->w) ? a->sprite->w : r.x + r.w + pad;
+        const int ry = (r.y + r.h + pad > a->sprite->h) ? a->sprite->h : r.y + r.h + pad;
+        const int lw = rx - ox, lh = ry - oy;
+        if (lw <= 0 || lh <= 0 || (size_t)lw * (size_t)lh > sizeof mine) continue;
+        const SDL_PixelFormatDetails *sfmt = SDL_GetPixelFormatDetails(a->sprite->format);
+        // known: 1 where the sprite has a colour this hole can be grown from —
+        // everything in the window that is not this mount's own silhouette and is
+        // still opaque. Read from the sprite rather than from `orig`, so a mount
+        // that has already been taken out is not used as a source for this one.
+        static uint8_t known[512 * 512];
+        int left = 0;
+        for (int y = 0; y < lh; y++) {
+          for (int x = 0; x < lw; x++) {
+            const int sx = ox + x, sy = oy + y;
+            const bool in_hole = (sx >= r.x && sx < r.x + r.w && sy >= r.y && sy < r.y + r.h) &&
+                                 holes[t][(sy - r.y) * r.w + (sx - r.x)];
             uint8_t cr, cg, cb, ca;
-            colour_at(orig, ofmt, x, y, &cr, &cg, &cb, &ca);
-            if (ca < 96) continue;
-            sr += cr;
-            sg += cg;
-            sb += cb;
-            sn++;
+            colour_at(a->sprite, sfmt, sx, sy, &cr, &cg, &cb, &ca);
+            const int q = y * lw + x;
+            known[q] = (!in_hole && ca >= 96) ? 1 : 0;
+            if (in_hole) left++;
           }
         }
-        const uint8_t deck_r = sn ? (uint8_t)(sr / sn) : 96;
-        const uint8_t deck_g = sn ? (uint8_t)(sg / sn) : 96;
-        const uint8_t deck_b = sn ? (uint8_t)(sb / sn) : 104;
-        for (int y = r.y; y < r.y + r.h; y++) {
-          for (int x = r.x; x < r.x + r.w; x++) {
-            if (x < 0 || y < 0 || x >= a->sprite->w || y >= a->sprite->h) continue;
-            // Only the pixels the mount's own silhouette took: the deck inside
-            // the author's rectangle is still there and is not repainted.
-            if (!holes[t][(y - r.y) * r.w + (x - r.x)]) continue;
-            int sy = mirror - y;
-            if (sy < 0 || sy >= orig->h) sy = y + dy;
-            if (sy >= 0 && sy < orig->h) {
-              uint8_t cr, cg, cb, ca;
-              colour_at(orig, ofmt, x, sy, &cr, &cg, &cb, &ca);
-              if (ca >= 96) {
-                SDL_WriteSurfacePixel(a->sprite, x, y, (uint8_t)(cr * 86 / 100), (uint8_t)(cg * 86 / 100),
-                                      (uint8_t)(cb * 86 / 100), ca);
-                continue;
+        for (int pass = 0; left > 0 && pass < 4096; pass++) {
+          int done = 0;
+          memset(mine, 0, (size_t)lw * (size_t)lh);
+          for (int y = 0; y < lh; y++) {
+            for (int x = 0; x < lw; x++) {
+              const int q = y * lw + x;
+              if (known[q]) continue;
+              // Only the hole. Everything else that is not known is *space* — the
+              // pixels outside the ship's silhouette — and a fill that grows into
+              // those paints a dark blob beside the hull. Measured: it did, a
+              // purple-grey patch the size of a fist, and it was the second
+              // version of this pass.
+              const int sx = ox + x, sy = oy + y;
+              const bool in_hole = (sx >= r.x && sx < r.x + r.w && sy >= r.y && sy < r.y + r.h) &&
+                                   holes[t][(sy - r.y) * r.w + (sx - r.x)];
+              if (!in_hole) continue;
+              int sr = 0, sg = 0, sb = 0, n = 0;
+              for (int dy2 = -1; dy2 <= 1; dy2++) {
+                for (int dx2 = -1; dx2 <= 1; dx2++) {
+                  const int nx = x + dx2, ny = y + dy2;
+                  if (nx < 0 || ny < 0 || nx >= lw || ny >= lh) continue;
+                  const int nq = ny * lw + nx;
+                  if (!known[nq]) continue;
+                  uint8_t cr, cg, cb, ca;
+                  colour_at(a->sprite, sfmt, ox + nx, oy + ny, &cr, &cg, &cb, &ca);
+                  sr += cr;
+                  sg += cg;
+                  sb += cb;
+                  n++;
+                }
               }
+              if (!n) continue;
+              // Written into the sprite at once, and that is safe: nothing in this
+              // pass reads a pixel unless `known` says so, and this one is only
+              // marked known after the pass. So the front moves exactly one pixel
+              // per pass and the fill has no direction of its own.
+              SDL_WriteSurfacePixel(a->sprite, ox + x, oy + y, (uint8_t)(sr / n * 86 / 100),
+                                    (uint8_t)(sg / n * 86 / 100), (uint8_t)(sb / n * 86 / 100), 255);
+              mine[q] = 1;
+              done++;
+              left--;
             }
-            // Nothing to clone and the hull is still here: it is deck.
-            bool ours = false;
-            for (int k = 0; k < out->n_mods && !ours; k++) {
-              const hf_module *m = &out->mods[k];
-              if (x >= m->px && x < m->px + m->pw && y >= m->py && y < m->py + m->ph) ours = true;
-            }
-            if (ours) SDL_WriteSurfacePixel(a->sprite, x, y, deck_r, deck_g, deck_b, 255);
+          }
+          if (!done) break;
+          for (int q = 0; q < lw * lh; q++) {
+            if (mine[q]) known[q] = 1;
           }
         }
       }
