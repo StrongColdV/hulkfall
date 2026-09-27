@@ -306,6 +306,20 @@ const SR_POWER := L.HF_SR_POWER
 # Building it in code means the structure of the game is one readable function,
 # and every node is created with the properties it needs already set.
 var world: Node2D
+# ── the 3D branch (in progress) ──
+#
+# The client is being moved onto Godot's 3D renderer one piece at a time, and
+# this is where the pieces go: `world_3d` is a `Node3D` under this node, with an
+# orthographic camera looking straight down and a light. Nothing is in it yet.
+#
+# `--3d` builds it. The first step is deliberately the one that draws nothing: a
+# live 3D camera and an empty 3D world have to leave the 2D frame **byte-identical**,
+# and that is what the `3d camera` row in verify.sh holds it to. If that were not
+# true, every later step would be unfalsifiable — a difference in the frame could
+# always be the new branch rather than the thing that moved into it.
+var world_3d: Node3D
+var camera_3d: Camera3D
+var _use_3d := false
 # --no-wash: the light a blast throws on the sky, which has to be switchable
 # or the claim about it can only be admired rather than measured.
 var _wash := true
@@ -484,6 +498,10 @@ func _parse_args() -> void:
 			shot_at = float(args[i + 1])
 		elif args[i] == "--hold" and i + 1 < args.size():
 			hold = args[i + 1]
+		elif args[i] == "--3d":
+			# Development only, and for now a flag rather than a default: it
+			# builds the 3D world, which draws nothing yet. See _build_world_3d.
+			_use_3d = true
 		elif args[i] == "--zoom" and i + 1 < args.size():
 			# Presentation only: a magnified camera, for frames where the thing
 			# being looked at is a hundred pixels across. The simulation is not
@@ -1052,7 +1070,54 @@ func check_snapshot_layout(n_floats: int) -> void:
 # GPU, at whatever resolution it likes. The original had to render the world to
 # a texture, downsample it twice and add the copies back on the CPU to get a
 # fraction of the same effect — which is the single biggest reason for the port.
+# The 3D half of the scene, which the client is moving into.
+#
+# One art pixel is one world unit, and the camera is orthographic and straight
+# down, so the 3D world and the 2D canvas describe the same picture at the same
+# size. That was measured before any of this was written: the player's drawing,
+# hull and three guns, rendered through a 3D viewport, matches the assembled PNG
+# pixel for pixel in form and byte for byte outside the darkest eighth of the
+# range. See tools/check-3d-parity.py — the row is in verify.sh.
+#
+# So the geometry is not a guess. What is a guess is everything else: where a
+# hull's node sits, how a turret turns with it, and whether a light makes the
+# drawing look like the drawing. Those come one at a time, and each one has to
+# leave the 2D frame unchanged until it is the thing being compared.
+func _build_world_3d() -> void:
+	var root := Node3D.new()
+	root.name = "World3D"
+	add_child(root)
+
+	var cam := Camera3D.new()
+	cam.name = "Camera3D"
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	# The vertical extent in world units. The probe used exactly the drawing's
+	# height for this, which is what makes one texel one unit; the window here is
+	# wider than that, so the number is the viewport's, not the art's.
+	cam.size = float(ProjectSettings.get_setting("display/window/size/viewport_height", 900))
+	cam.keep_aspect = Camera3D.KEEP_HEIGHT
+	# Straight down, from far enough above that nothing in the plane can reach
+	# the near clip.
+	cam.position = Vector3(0.0, 1000.0, 0.0)
+	cam.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	root.add_child(cam)
+	cam.current = true
+
+	# A light, because a hull in 3D is lit geometry rather than a baked texture.
+	# An unshaded material ignores it; a hull with a normal map does not, and the
+	# normal maps are the reason the 2D path has its own lighting at all.
+	var sun := DirectionalLight3D.new()
+	sun.name = "Sun"
+	sun.rotation_degrees = Vector3(-55.0, 30.0, 0.0)
+	sun.light_energy = 1.0
+	root.add_child(sun)
+
+	world_3d = root
+	camera_3d = cam
+
 func _build_scene() -> void:
+	if _use_3d:
+		_build_world_3d()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_CANVAS
 	# Every number below comes from the quality profile. See quality.gd for why

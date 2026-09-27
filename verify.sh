@@ -316,6 +316,16 @@ if [ "$quick" = "0" ]; then
   HF_QUALITY=high timeout 900 nice -n 15 ./godot --path . --rendering-method gl_compatibility \
     --rendering-driver opengl3 -- --shot "$shots/gc.png" --shot-at 150 --seed 7 >"$TMP/gc.log" 2>&1
   unset HF_QUALITY
+  # And the same frame again with the 3D world built.
+  #
+  # The client is moving onto the 3D renderer, and this is the row that has to
+  # hold every step of that move until the step itself is the thing being
+  # compared: a live 3D camera under an empty 3D world must leave the 2D frame
+  # byte-identical. Without this, a difference in the frame could always be the
+  # new branch rather than whatever moved into it, and the parity the probe
+  # measured would stop meaning anything the moment it got interesting.
+  timeout 900 nice -n 15 ./godot --path . --rendering-method gl_compatibility \
+    --rendering-driver opengl3 -- --shot "$shots/gd.png" --shot-at 150 --seed 7 --3d >"$TMP/gd.log" 2>&1
   # Three kinds of failure, and the third is the one this project keeps having.
   #
   # `SCRIPT ERROR` is a script that will not run, and a render that writes no
@@ -342,6 +352,15 @@ if [ "$quick" = "0" ]; then
     ok "Godot determinism" "same seed, byte-identical PNG"
   else
     bad "Godot determinism" "two runs of seed 7 differ"
+  fi
+  if [ -f "$shots/gd.png" ]; then
+    if ! cmp -s "$shots/ga.png" "$shots/gd.png"; then
+      bad "3d camera" "the frame changed when the 3D world was built"
+    elif grep -qE 'SCRIPT ERROR|Parse Error|^ERROR: hulkfall:' "$TMP/gd.log"; then
+      bad "3d camera" "$(grep -m1 -E 'SCRIPT ERROR|Parse Error|^ERROR: hulkfall:' "$TMP/gd.log")"
+    else
+      ok "3d camera" "built and drawing nothing: the frame is byte-identical"
+    fi
   fi
   if [ -f "$shots/gc.png" ]; then
     if python3 "$ROOT/tools/check-profiles.py" "$shots/ga.png" "$shots/gc.png" >"$TMP/profiles.log" 2>&1; then
