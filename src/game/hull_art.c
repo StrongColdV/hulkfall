@@ -1246,11 +1246,19 @@ bool hf_hull_art_design(const hf_hull_art *a, SDL_Renderer *ren, hf_ship_design 
   // because the mounts are needed before the anatomy pass has anything to say.
   {
     const float world_per_px = out->cell / (a->grid.cell > 0.0f ? a->grid.cell : 1.0f);
-    // The drawing is centred on its own grid box, and the mounts need this as much
-    // as the engines do: a mount's own position in the world is what its art is
-    // placed by, and the module it stands on is a different place.
-    const float mid_x = (float)a->grid.x0 + (float)a->grid.cols * a->grid.cell * 0.5f;
-    const float mid_y = (float)a->grid.y0 + (float)a->grid.rows * a->grid.cell * 0.5f;
+    // The drawing's own centre, and it is the *sprite's* centre rather than the
+    // grid's. They are the same only when the grid divides the picture exactly,
+    // and on Filia it does not: her grid is eleven cells of 39.6 px, which is
+    // 435.6 px across a 384-px picture, so the grid's mid-point sits 25.8 px to
+    // the right of the middle of the art.
+    //
+    // Everything measured from that mid-point was therefore 25.8 px — three world
+    // units — to the left of where it is drawn: the engine fixtures, the
+    // manoeuvring thrusters, and the mounts. On the turret that is exactly the
+    // report "the turret is shifted left", and it is why the patch did not sit in
+    // its own barbette no matter what was done to its pivot.
+    const float mid_x = (float)a->sprite->w * 0.5f;
+    const float mid_y = (float)a->sprite->h * 0.5f;
     out->n_hardpoints = 0;
     for (int i = 0; i < a->n_guns && out->n_hardpoints < HF_HARDPOINT_MAX; i++) {
       if (a->guns[i].arc <= 0.0f) continue; // a mount with no declared field of fire
