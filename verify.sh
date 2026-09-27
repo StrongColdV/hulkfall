@@ -185,6 +185,20 @@ else
   bad "parts" "$(grep -m1 '^  - ' "$TMP/parts.log" | sed 's/^ *- *//') — see $TMP/parts.log"
 fi
 
+# The armour layout is derived from the author's own sheet: zones by colour, plates
+# as connected regions between her black seams. The derivation has four chances to
+# go quietly wrong — wrong panel, wrong registration, wrong brightness threshold,
+# wrong plate seams — and every one of them produces a picture that still looks like
+# an armour layout. So the row re-derives the maps and the JSON from the sheet and
+# compares them byte for byte against what is committed, and it prints the IoU of
+# the panel-to-sprite fit: below 0.75 the seam layout no longer lines up with the
+# sprite and the plates mean nothing.
+if python3 "$ROOT/tools/filia-plates.py" --check >"$TMP/plates.log" 2>&1; then
+  ok "plates" "$(grep -o 'IoU [0-9.]*, [0-9]* плит' "$TMP/plates.log" | tail -1)"
+else
+  bad "plates" "$(grep -m1 -E '^(совмещение|карта|IoU|нет)' "$TMP/plates.log") — see $TMP/plates.log"
+fi
+
 # ── the drawing survives the move to 3D ──────────────────────────────────────
 #
 # This row draws the player hull through a real Godot viewport — orthographic
