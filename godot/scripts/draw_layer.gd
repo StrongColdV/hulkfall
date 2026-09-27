@@ -1243,7 +1243,7 @@ func _draw_mounts() -> void:
 		# No handle is a mount that was not cut out of the drawing, or one that has
 		# been shot off: the module under it died and the handle went with it, which
 		# is how a wrecked mount leaves the ship instead of staying drawn on it.
-		var handle := fix_buf[rec + 6]
+		var handle := fix_buf[rec + 7]
 		if handle <= 0:
 			continue
 		battle.touch_sprite(handle, wpp)
@@ -1254,9 +1254,13 @@ func _draw_mounts() -> void:
 		# laid bearing itself: a mount's art is painted laid on its own bearing, so
 		# a stern nest's patch is drawn facing aft-outward and turning it by the
 		# bearing alone would swing it through the middle of the ship.
-		var art := float(fix_buf[rec + 9]) * 0.001
-		var pivot := Vector2(float(fix_buf[rec + 7]), float(fix_buf[rec + 8]))
-		var at := pos + Vector2(float(fix_buf[rec + 3]) * 0.001, float(fix_buf[rec + 4]) * 0.001).rotated(rot)
+		var art := float(fix_buf[rec + 10]) * 0.001
+		var pivot := Vector2(float(fix_buf[rec + 8]), float(fix_buf[rec + 9]))
+		# The barrels have run back out of their mount, and the drawing moves with
+		# them: same distance, from the same simulation, so the muzzle the round
+		# left from and the muzzle drawn on the screen are the same place.
+		var run := float(fix_buf[rec + 2]) * 0.001
+		var at := pos + Vector2(float(fix_buf[rec + 4]) * 0.001, float(fix_buf[rec + 5]) * 0.001).rotated(rot)
 		# The run-out is gone with the recoil: the patch used to be drawn shifted
 		# back along the barrels by whatever the gun's recoil was, which is what made
 		# a turret that had just fired look like it was sliding off its mount. The
@@ -1269,7 +1273,7 @@ func _draw_mounts() -> void:
 		# the same texture at 0.12 through the transform is invisible while 0.35
 		# and 1.0 are fine, and the same 0.12 through a scaled rect is there. The
 		# turret was missing from the game for two days over it.
-		draw_set_transform(at, rot + art, Vector2.ONE)
+		draw_set_transform(at + Vector2(0.0, 1.0).rotated(art).rotated(rot) * run, rot + art, Vector2.ONE)
 		draw_texture_rect(patch, Rect2(-pivot * wpp, patch.get_size() * wpp), false)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
@@ -1299,9 +1303,9 @@ func _draw_player_drive(pos: Vector2, rot: float, drive: float, steer: float, le
 		# In the hull's own frame as well as in the world: which thruster is
 		# firing depends on whether it is forward of the pivot or aft of it, and
 		# that only reads off the mount's own coordinates.
-		var local := Vector2(float(fix_buf[rec + 3]) * 0.001, float(fix_buf[rec + 4]) * 0.001)
+		var local := Vector2(float(fix_buf[rec + 4]) * 0.001, float(fix_buf[rec + 5]) * 0.001)
 		var at := pos + local.rotated(rot)
-		var r := float(fix_buf[rec + 5]) * 0.001
+		var r := float(fix_buf[rec + 6]) * 0.001
 		if kind == 0:
 			# An engine: three layers, narrow across and long aft, sized from the
 			# nozzle the drawing shows rather than from the hull's width.

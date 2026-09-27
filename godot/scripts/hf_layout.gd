@@ -342,7 +342,7 @@ const HF_UI_FIT_STRIDE := 9
 const HF_UI_GUN_STRIDE := 9
 
 # HF_UI_FIX
-const HF_UI_FIX_STRIDE := 10
+const HF_UI_FIX_STRIDE := 11
 
 # derived
 const HF_TICK_DT := 1.0 / HF_TICK_HZ

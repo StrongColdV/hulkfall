@@ -583,10 +583,14 @@ static int muzzle_offsets(const hf_ship *owner, const hf_weapon *w, float *xs, f
     float reach = 0.0f;
     if (w->hardpoint < d->n_hardpoints) reach = (float)d->mount_reach[w->hardpoint] * d->world_per_px;
     if (reach <= 0.0f) reach = HF_WEAPONS[w->id].radius * 1.5f;
+    // And how far they have run back out of it on this frame, along their own
+    // axis: a fraction of the reach, so a stubby nest's barrels travel a little
+    // and a long main gun's travel a lot.
+    const float run = w->recoil * reach * HF_RECOIL_FRACTION;
     for (int i = 0; i < barrels; i++) {
       const float side = (barrels == 1) ? 0.0f : (i == 0 ? -0.5f : 0.5f);
-      const float ox = ax * reach + px * (side * hp->sep);
-      const float oy = ay * reach + py * (side * hp->sep);
+      const float ox = ax * (reach - run) + px * (side * hp->sep);
+      const float oy = ay * (reach - run) + py * (side * hp->sep);
       // Back into the hull's frame: everything downstream rotates these by the
       // hull's own angle, and the mount's position is already in it.
       xs[i] = mx0 + (ox * cr + oy * sr);
@@ -797,6 +801,7 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
   w->cd = hf_weapon_cooldown(w);
   if (did_fire) *did_fire = true;
   w->flash = 1.0f;
+  w->recoil = 1.0f;
 
   // Weapons that are not a projectile: the battle layer resolves these against
   // the enemy list, which this function has no access to and should not.

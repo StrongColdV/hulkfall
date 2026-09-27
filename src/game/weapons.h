@@ -330,6 +330,11 @@ typedef struct {
   float cd;      // seconds until it can fire again
   float aim;     // radians, where the barrels currently point
   float flash;
+  // 0..1, set to 1 on the frame it fires and decaying: how far the barrels have
+  // run out of their mount. Both the *drawing* and the point the round leaves
+  // from are moved by it, because a naval gun's round leaves the barrel it ran
+  // out of — that is what "the gun recoils" means, and it is not decoration.
+  float recoil;
   // How many volleys this gun has fired, which is the whole of the state the
   // walking patterns need. It is a counter rather than a clock because a
   // pattern has to be derivable from the simulation and nothing else: the same
@@ -489,6 +494,13 @@ hf_fire_mode hf_weapon_try_fire(hf_weapon *w, hf_proj_pool *pool, const hf_ship 
 // The muzzle the next volley would leave from, in world space. Used by the
 // battle layer to start a beam or a chain at the gun that fired it.
 void hf_weapon_muzzle(const hf_weapon *w, const hf_ship *owner, float *ox, float *oy);
+
+// How far the barrels run out on firing, as a fraction of how far they stick out
+// of their mount. A fraction and not a number of units: the reach is measured off
+// each mount's own drawing (see mount_reach), so a stubby nest's barrels travel a
+// little and a long main gun's travel a lot, which is what the eye expects from
+// the size of the thing.
+#define HF_RECOIL_FRACTION 0.10f
 
 // Every barrel of one gun, in the hull's own frame and relative to its centre:
 // one entry per barrel, `sep` apart for a twin and `reach` out along the aim.

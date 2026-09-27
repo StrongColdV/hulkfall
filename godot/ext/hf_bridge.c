@@ -1293,10 +1293,11 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     rec[0] = (int32_t)d->fixtures[i].kind;
     rec[1] = 0;
     rec[2] = 0;
-    rec[3] = (int32_t)(d->fixtures[i].wx * 1000.0f);
-    rec[4] = (int32_t)(d->fixtures[i].wy * 1000.0f);
-    rec[5] = (int32_t)(d->fixtures[i].radius * 1000.0f);
-    rec[6] = rec[7] = rec[8] = rec[9] = 0;
+    rec[3] = 0;
+    rec[4] = (int32_t)(d->fixtures[i].wx * 1000.0f);
+    rec[5] = (int32_t)(d->fixtures[i].wy * 1000.0f);
+    rec[6] = (int32_t)(d->fixtures[i].radius * 1000.0f);
+    rec[7] = rec[8] = rec[9] = rec[10] = 0;
     n++;
   }
   // The guns come last and carry what a mount is doing: which way its barrels
@@ -1311,21 +1312,29 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     int32_t *rec = out + n * HF_UI_FIX_STRIDE;
     rec[0] = 2; // a gun
     rec[1] = (int32_t)(laid * 1000.0f);
-    rec[2] = (int32_t)(w->flash * 1000.0f);
+    // How far the barrels have run *back*, in world units ×1000 — not the raw
+    // 0..1, and the difference matters: the distance is `recoil × reach ×
+    // HF_RECOIL_FRACTION`, and sending the fraction would put a second copy of
+    // that formula on the client, where it would drift from the one that decides
+    // where the round leaves from. The drawing and the shot then move together by
+    // construction, which is the whole of what a recoil is.
+    const float reach_w = (float)d->mount_reach[w->hardpoint] * d->world_per_px;
+    rec[2] = (int32_t)(w->recoil * reach_w * HF_RECOIL_FRACTION * 1000.0f);
+    rec[3] = (int32_t)(w->flash * 1000.0f);
     // The mount's own position, not the module's centre. The art is placed by its
     // pivot, and the pivot is the mount's declared position minus the patch's
     // corner — so this is where the pivot has to land, or the whole gun is drawn
     // as far from its barbette as the module happens to be from the mount.
     // Measured on Filia's turret: 40 texels, which is what "all the turrets are
     // offset" was.
-    rec[3] = (int32_t)(d->mount_wx[w->hardpoint] * 1000.0f);
-    rec[4] = (int32_t)(d->mount_wy[w->hardpoint] * 1000.0f);
+    rec[4] = (int32_t)(d->mount_wx[w->hardpoint] * 1000.0f);
+    rec[5] = (int32_t)(d->mount_wy[w->hardpoint] * 1000.0f);
     // The mount's own size, from the drawing: the turret's barbette is a
     // different object from a machine gun's nest and the client draws both. For
     // a gun it is how far the barrels reach from the pivot, which is where the
     // flash goes — the patch's pixels scaled into the world, and zero for a
     // mount with no art, which sends the flash back to a guess off the hull.
-    rec[5] = (int32_t)((float)d->mount_reach[w->hardpoint] * d->world_per_px * 1000.0f);
+    rec[6] = (int32_t)(reach_w * 1000.0f);
     // And the art that turns with it: the handle of the patch cut out of the
     // hull, and the pivot inside the patch. The handle is claimed in the frame
     // below, so a client that asks for its pixels this frame gets them; a hull
@@ -1334,9 +1343,9 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     // ship looked like before any of this existed.
     const hf_hardpoint *hp = &d->hardpoints[w->hardpoint];
     const bool standing = hp->mod >= 0 && hp->mod < d->n_mods && b->player.alive[hp->mod];
-    rec[6] = (d->mount_art[w->hardpoint] && standing) ? HF_SPRITE_PLAYER_BASE + 1 + (int32_t)w->hardpoint : 0;
-    rec[7] = (int32_t)d->mount_pivot_x[w->hardpoint];
-    rec[8] = (int32_t)d->mount_pivot_y[w->hardpoint];
+    rec[7] = (d->mount_art[w->hardpoint] && standing) ? HF_SPRITE_PLAYER_BASE + 1 + (int32_t)w->hardpoint : 0;
+    rec[8] = (int32_t)d->mount_pivot_x[w->hardpoint];
+    rec[9] = (int32_t)d->mount_pivot_y[w->hardpoint];
     // How far the mount has come round from the way it was drawn. The nest is
     // the case that makes this a separate number: it faces aft-outward, so its
     // art at rest is not at zero and a client that turned every patch by the
@@ -1344,7 +1353,7 @@ int hf_bridge_player_fixtures(hf_bridge *br, int32_t *out, int cap) {
     float art = laid - hp->bearing;
     while (art > 3.14159265f) art -= 6.28318531f;
     while (art < -3.14159265f) art += 6.28318531f;
-    rec[9] = (int32_t)(art * 1000.0f);
+    rec[10] = (int32_t)(art * 1000.0f);
     n++;
   }
   return n;
