@@ -43,11 +43,11 @@ func _draw() -> void:
 	if battle.show_info:
 		_draw_ship_info(f, st)
 	_draw_run_panel(f, st, vw)
-	# The experience bar is only drawn in a run that has something to spend a
-	# level on: it is a promise, and a run with the cards switched off has
-	# nothing to promise. See HF_SS_CARDS.
-	if f[st + HulkfallBattle.HF_SS_CARDS] > 0.5:
-		_draw_xp_bar(f, st, vw, vh)
+	# The experience bar was here, and it is gone with the cards. It was a
+	# promise that a level would ask the player something; a level no longer
+	# does, and a bar that fills toward nothing is worse than no bar. The level
+	# itself went with it — it is a record of the fighting now rather than a
+	# currency, and the summary screen is where a record belongs.
 	_draw_banner(f, vw, vh)
 	_draw_control_mode(vh)
 	_draw_fps(vh)
@@ -234,21 +234,6 @@ func _draw_run_panel(f: PackedFloat32Array, st: int, vw: float) -> void:
 		_text(r.position + Vector2(r.size.x - 14, 66), "BOSS", RED, 13)
 	elif bosses > 0:
 		_text(r.position + Vector2(r.size.x - 14, 66), "BOSSES %d" % bosses, AMBER_DIM, 13)
-
-func _draw_xp_bar(f: PackedFloat32Array, st: int, vw: float, vh: float) -> void:
-	var w := 560.0
-	var r := Rect2((vw - w) * 0.5, vh - 54, w, 16)
-	_panel(r, AMBER, Color(0.03, 0.035, 0.05, 0.6))
-	var xp := f[st + 5]
-	_bar(Rect2(r.position + Vector2(2, 2), Vector2(r.size.x - 4, r.size.y - 4)), xp, AMBER)
-	_text(Vector2(r.position.x, r.position.y - 6), "LV %d" % int(f[st + 4]), AMBER, 13)
-	_text_right(Vector2(r.position.x + r.size.x, r.position.y - 6), "%d%%" % int(xp * 100.0), AMBER_DIM, 13)
-
-	# Pending level-ups, when the run is not interactive, are resolved for the
-	# player; showing them still tells them the build is compounding.
-	var pend := int(f[st + 13])
-	if pend > 0:
-		_text(Vector2(r.position.x + r.size.x + 16, r.position.y + 13), "+%d" % pend, GREEN, 15)
 
 func _draw_banner(f: PackedFloat32Array, vw: float, vh: float) -> void:
 	var b := f[HulkfallBattle.CAM + HulkfallBattle.C_BANNER]

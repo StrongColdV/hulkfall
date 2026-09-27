@@ -82,8 +82,6 @@ const S_BOSSES := L.HF_SS_BOSSES
 const S_SURVIVED := L.HF_SS_SURVIVED
 const S_PHASE_POWER := L.HF_SS_PHASE_POWER
 const S_N_WEAPONS := L.HF_SS_N_WEAPONS
-const S_PENDING := L.HF_SS_PENDING_LEVELS
-const S_CHESTS := L.HF_SS_CHESTS
 const S_ELITES := L.HF_SS_ELITES
 const SH_X := L.HF_SSH_X
 const SH_Y := L.HF_SSH_Y
@@ -127,7 +125,6 @@ const GN_STRIDE := L.HF_UI_GUN_STRIDE
 # states of a ship built out of modules — see the panel in hud.gd.
 # The hull's own mounts: engines, thrusters, guns. See hf_bridge_player_fixtures.
 const FIX_STRIDE := L.HF_UI_FIX_STRIDE
-const HF_SS_CARDS := L.HF_SS_CARDS
 const HF_SS_HULL_HP := L.HF_SS_HULL_HP
 const HF_SS_HULL_HP_MAX := L.HF_SS_HULL_HP_MAX
 const HF_SS_SHIELD_HP := L.HF_SS_SHIELD_HP
@@ -427,11 +424,17 @@ var show_info := false
 
 var zoom_gain := 1.0
 var zoom_want := 1.0
-# What a screenshot run waits for before it freezes. `cards`, `chest` and `over`
-# wait for a screen; `shield`, `shield-low`, `shield-break` and `shield-rise`
-# wait for a state of the player's bubble, which lasts a fraction of a second
-# and so cannot be reached by guessing a second.
+# What a screenshot run waits for before it freezes. `install` and `over` wait for
+# a screen; `shield`, `shield-low`, `shield-break` and `shield-rise` wait for a
+# state of the player's bubble, which lasts a fraction of a second and so cannot be
+# reached by guessing a second.
 var hold := ""
+# The weapon the `--hold install` frame is posed with: HF_WPN_FLAK, by the id it
+# has in weapons.h. A number rather than a name because the weapon table does not
+# cross the bridge — nothing on this side reads a weapon by id except this. A flak
+# mount is the right one to photograph: the picker's whole point is that where a
+# gun goes is half of what it does, and a wide cone is the clearest case of it.
+const INSTALL_WEAPON := 6
 # True when the session should open on the carrier rather than mid-fight.
 var start_in_hangar := true
 # Set once the command line has been read; a screenshot run must not open a menu
@@ -546,8 +549,8 @@ func _parse_args() -> void:
 			_hide_ships = true
 		elif args[i] == "--icons" and i + 1 < args.size():
 			# Development only: draw every module icon on one sheet and quit.
-			# The icons are what the card screen is judged by, and judging 33 of
-			# them one card at a time is 33 runs.
+			# The icons are what the install screen is judged by, and judging 33
+			# of them one mount at a time is 33 runs.
 			icons_path = args[i + 1]
 		elif args[i] == "--shields":
 			# Development only: draw the shield bubble's states side by side.
@@ -573,12 +576,7 @@ var paused := false
 # by this and not by the focus state alone; see _process.
 var _ever_focused := false
 var _shot_grace := 3
-var _probe_i := PackedInt32Array()
-var _probe_f := PackedFloat32Array()
-# The mount picker's own probe. Its own buffer rather than a share of _probe_i:
-# the two are asked about in the same frame and one would overwrite the other's
-# answer, which is the kind of bug that only shows up as a screen that will not
-# close.
+# The mount picker's probe: where the simulation writes what it is asking for.
 var _fit_i := PackedInt32Array()
 # HF_DBG_KEYS=1 prints every key the window receives, with what was on screen
 # when it arrived. It exists because "the choice of three does not work" has two
@@ -681,8 +679,6 @@ func _ready() -> void:
 	floats.resize(int(caps[0]))
 	ints.resize(int(caps[1]))
 	meta_buf.resize(4)
-	_probe_i.resize(128)
-	_probe_f.resize(8)
 	_fit_i.resize(128)
 
 	manual = false
@@ -751,93 +747,38 @@ func _ready() -> void:
 			while ticks < cap:
 				sim.step(HF_TICK_DT)
 				ticks += 1
-				if hold == "cards":
-					# A chest and a level-up both stop the run, and either can
-					# come first. Waiting only for a card therefore parked on the
-					# first chest and photographed that instead — which is what
-					# the shot of "the upgrade screen" was, for a while.
-					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
-						break
-					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
-						sim.chest_confirm(0)
-					elif sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
-						# A card that handed over a weapon leaves the picker up,
-						# and "waiting for a card" would wait for ever behind it.
-						sim.fit_place(0)
 				# Run the whole thing out, to reach the summary screen. The
 				# ending is the one frame a run only ever shows once, so it is
-				# the one most worth looking at.
-				elif hold == "over":
+				# the one most worth looking at. The picker is answered on the
+				# way: a weapon waiting for a mount stops the run, and nothing
+				# else is going to answer it.
+				if hold == "over":
 					if sim.outcome() != 0:
 						break
 					if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
 						sim.fit_place(0)
-					elif sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
-						sim.card_choose(0)
-				# Waiting for a chest means answering every card on the way: the
-				# run is interactive, so the first card would otherwise stop it
-				# for good and the chest would never be reached.
-				elif hold == "chest":
-					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
-						sim.card_choose(0)
-					elif sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
-						# A chest that paid a fresh weapon leaves its picker up
-						# over the reveal, and the frame captured was the install
-						# screen rather than the chest: the same mistake the
-						# "cards" hold had, one screen further on.
-						sim.fit_place(0)
-					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
-						break
-				# The mount picker, reached the way a player reaches it: a card
-				# or a chest hands over a weapon and the run stops on the screen
-				# that asks where it goes. Nothing is staged here, which is the
-				# whole point — the frame is a frame the game really shows.
+				# The mount picker. A player used to reach it through a card or a
+				# chest; both are gone, so the only way to a frame of it now is
+				# to hand the weapon over deliberately. `debug_fit` goes through
+				# the simulation's real offer path rather than setting the state
+				# here, so what is photographed is what the game shows the day
+				# something hands a weapon over again.
 				elif hold == "install":
 					if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
 						break
-					if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
-						# Prefer a new weapon over an upgrade, so the picker comes
-						# up sooner; any card will do if there is none.
-						var pick := 0
-						for c in 3:
-							if _probe_i[5 + c * 9 + 0] == 0:
-								pick = c
-								break
-						sim.card_choose(pick)
-					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
-						if _probe_i[2] != 0:
-							sim.chest_confirm(0)
-						else:
-							sim.chest_confirm(0)
+					sim.debug_fit(INSTALL_WEAPON)
 				else:
 					# A shield moment, which is not a screen: it is a state of a
 					# hull that lasts a fraction of a second, so waiting for one
-					# has to look at the world. Cards and chests on the way are
-					# answered, because a run held on a shield has no one to
-					# answer them — and a chest left open would freeze the run on
-					# a chest screen, which is precisely the mistake a first
-					# version of this made.
+					# has to look at the world. A picker on the way is answered,
+					# because a run held on a shield has no one to answer it —
+					# and one left open would freeze the run on the install
+					# screen, which is precisely the mistake a first version of
+					# this made.
 					if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
 						sim.fit_place(0)
-					elif sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
-						sim.card_choose(0)
-					elif sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
-						sim.chest_confirm(0)
 					elif _shield_hold_reached(ticks):
 						break
-			# A chest reveal is deliberately slow, so a frame captured the
-			# instant it opens shows an empty screen. Let it finish before
-			# freezing: the reveal is the thing worth looking at.
-			#
-			# And keep answering the mount picker while it finishes. A chest of
-			# several items can pay a second fresh weapon halfway through, and an
-			# unanswered picker hides the chest behind the install screen — which
-			# is the frame that was captured, twice, before this.
-			if hold == "chest":
-				for i in 240:
-					if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
-						sim.fit_place(0)
-					sim.step(HF_TICK_DT)
 			print("hulkfall: held on '%s' at %d ticks (%.1fs)" % [hold, ticks, ticks / HF_TICK_HZ])
 		else:
 			for i in ticks:
@@ -848,8 +789,8 @@ func _ready() -> void:
 # ── the icon sheet (development only) ────────────────────────────────────────
 
 # Builds the contact sheet of every module icon, saves it and quits. There is no
-# simulation behind it: it is a view for judging the icon set as a set, which is
-# the one thing a card screenshot cannot show.
+# simulation behind it: it is a view for judging the icon set as a set, which the
+# install screen can only show one mount at a time.
 func _icon_sheet() -> void:
 	# On its own canvas layer: a Control parented to this Node2D would inherit
 	# the world camera's transform, which is wherever the run left it.
@@ -882,8 +823,7 @@ func _icon_sheet() -> void:
 # and a break less than one, so a `--hold` loop almost never lands on either;
 # worse, the shield spends nearly the whole run at full charge, because it
 # regenerates faster than a bot loses it — and when the moment does arrive, a
-# card or a chest screen can open over it, which is exactly what a hold loop
-# then captures.
+# screen can open over it, which is exactly what a hold loop then captures.
 #
 # So `--pose <state>` runs to the requested second like any other shot and then
 # sets the fields the damage code sets: charge, state, break timer, hit bloom
@@ -895,7 +835,7 @@ func _icon_sheet() -> void:
 func _pose_run(ticks: int) -> int:
 	for i in ticks:
 		sim.step(HF_TICK_DT)
-	# A chest reveal can still be on screen at the second chosen, and a bubble
+	# The install screen can still be on screen at the second chosen, and a bubble
 	# behind a modal screen is not evidence. The run is not interactive here, so
 	# nothing is waiting on an answer: stepping past it is enough.
 	var guard := 0
@@ -914,11 +854,7 @@ func _pose_run(ticks: int) -> int:
 	return ticks
 
 func _modal_open() -> bool:
-	if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
-		return true
-	if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
-		return true
-	return sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0
+	return sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0
 
 # The poses, as the bridge wants them: { frac, state, break, hit, n_ripples,
 # then n × {lx, ly, age, power} }. Ripoffs are in the hull's own frame, which is
@@ -976,7 +912,7 @@ func _shield_sheet() -> void:
 # is over in less than one, so a still taken at an arbitrary second is very
 # unlikely to contain either: the C side pushes a ripple on the hit and it is
 # gone long before the next screenshot is chosen. `--hold shield` waits for the
-# state instead of guessing the second, which is the same idea as `--hold cards`
+# state instead of guessing the second, which is the same idea as `--hold over`
 # applied to the world rather than to a screen.
 #
 # Nothing here is faked. The condition is read out of the snapshot, and the run
@@ -1212,8 +1148,8 @@ func _build_scene() -> void:
 	hud.battle = self
 	hud_layer.add_child(hud)
 
-	# The modal screens sit above the interface and below nothing: while a card
-	# or a chest is up, it owns the frame.
+	# The modal screen sits above the interface and below nothing: while the
+	# mount picker is up, it owns the frame.
 	screens_layer = CanvasLayer.new()
 	screens_layer.name = "Screens"
 	screens_layer.layer = 200
@@ -1414,23 +1350,19 @@ func _unhandled_input(event: InputEvent) -> void:
 		# zero from the bridge and a zero *inside* the record mean different
 		# things — the first is the bridge refusing to answer, the second is the
 		# simulation saying there is no decision to make.
-		var cs_ret := sim.card_state(_probe_i)
-		print("hulkfall: key %d card_state=%d choosing=%d cards=%d lvl=%d owed=%d focused=%s" % [event.keycode,
-				cs_ret, _probe_i[0], _probe_i[1], _probe_i[2], _probe_i[3],
+		var fs_ret := sim.fit_state(_fit_i)
+		print("hulkfall: key %d fit_state=%d laying_out=%d pending=%d mounts=%d lvl=%d focused=%s" % [event.keycode,
+				fs_ret, _fit_i[0], _fit_i[1], _fit_i[3], _fit_i[4],
 				DisplayServer.window_is_focused()])
 	if outcome_reached() and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
 		hangar.open()
 		get_viewport().set_input_as_handled()
 		return
 
-	# The upgrade screen, answered with 1, 2 or 3.
+	# The mount picker, answered with 1..6 and refused with 0.
 	#
-	# It could be answered in a screenshot run and not in a real one: card_choose
-	# was wired into the --hold path and nowhere else, so a player who was offered
-	# a card had no way to take one. The run stopped there, and every complaint
-	# that followed — no upgrades, no progress — was downstream of it.
-	# The mount picker answers first: it can be up over a card screen or over a
-	# chest, and while a weapon is waiting for a mount it owns the number row.
+	# Every key below this was a second screen's; the picker is the one that is
+	# left, and while a weapon is waiting for a mount it owns the number row.
 	if running and sim != null:
 		if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
 			var mount := -1
@@ -1448,73 +1380,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			return
 
-	if running and sim != null:
-		if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
-			var pick := -1
-			if event.keycode == KEY_1 or event.keycode == KEY_KP_1:
-				pick = 0
-			elif event.keycode == KEY_2 or event.keycode == KEY_KP_2:
-				pick = 1
-			elif event.keycode == KEY_3 or event.keycode == KEY_KP_3:
-				pick = 2
-			if pick >= 0:
-				sim.card_choose(pick)
-				get_viewport().set_input_as_handled()
-			elif event.keycode == KEY_0 or event.keycode == KEY_KP_0 or event.keycode == KEY_ESCAPE:
-				sim.decline()
-				get_viewport().set_input_as_handled()
-
-	# The chest and the module picker, which had no key at all.
-	#
-	# chest_confirm was wired into the --hold path and nowhere else — the same
-	# mistake card_choose had, in the same file, one screen further on. A chest
-	# came up and stayed up: the reveal could be watched and never answered, and
-	# the run stopped there. The user's words were that the window for getting a
-	# level or choosing a module does not close during play.
-	#
-	# A number picks a slot when the screen is asking for one, and otherwise
-	# hurries the reveal along or closes it. Enter and space only ever hurry or
-	# close, because choosing a module is a decision and it should not be made
-	# by the key that means "carry on".
-	if running and sim != null:
-		if sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
-			var choosing: bool = _probe_i[2] != 0
-			var slot := -1
-			if event.keycode == KEY_1 or event.keycode == KEY_KP_1:
-				slot = 0
-			elif event.keycode == KEY_2 or event.keycode == KEY_KP_2:
-				slot = 1
-			elif event.keycode == KEY_3 or event.keycode == KEY_KP_3:
-				slot = 2
-			elif event.keycode == KEY_4 or event.keycode == KEY_KP_4:
-				slot = 3
-			elif event.keycode == KEY_5 or event.keycode == KEY_KP_5:
-				slot = 4
-			elif event.keycode == KEY_6 or event.keycode == KEY_KP_6:
-				slot = 5
-			# Typed on purpose: `:=` on a comparison continued across a line
-			# does not infer, and the failure is a parse error that stops the
-			# whole script loading — which looks like the game hanging, not
-			# like a syntax mistake, because nothing runs far enough to say so.
-			var carry_on: bool = event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER or \
-					event.keycode == KEY_SPACE
-			if choosing:
-				# Six mounts, six keys. The picker's own screen answers first
-				# (above), so this is the path for a chest that is asking for a
-				# mount while the picker is somehow not up — the answer is the
-				# same either way, and it is the chest that resolves it.
-				if slot >= 0:
-					sim.chest_confirm(slot)
-					get_viewport().set_input_as_handled()
-			elif slot >= 0 or carry_on:
-				sim.chest_confirm(0)
-				get_viewport().set_input_as_handled()
-			elif event.keycode == KEY_0 or event.keycode == KEY_KP_0 or event.keycode == KEY_ESCAPE:
-				# Refusing the chest's own reward. While a weapon is waiting for
-				# a mount the picker above owns this key instead.
-				sim.decline()
-				get_viewport().set_input_as_handled()
-
 	# Escape with nothing on screen: the fight stops and the door comes up.
 	#
 	# Every other screen in this game spends Escape on "back out of this", so a
@@ -1531,20 +1396,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		open_pause_menu("")
 		get_viewport().set_input_as_handled()
 
-# True while a screen is waiting for an answer: the cards, the chest, or the
-# mount picker. Escape belongs to those -- it is the refusal -- and asking the
-# simulation is the only honest way to know, because each screen keeps its own
-# state and the drawing code is not the authority on any of them.
+# True while a screen is waiting for an answer: the mount picker, which is the
+# only one left. Escape belongs to it -- it is the refusal -- and asking the
+# simulation is the only honest way to know, because the screen keeps its own
+# state and the drawing code is not the authority on it.
 func _screen_wants_answer() -> bool:
 	if sim == null:
 		return false
-	if sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0:
-		return true
-	if sim.card_state(_probe_i) > 0 and _probe_i[0] != 0:
-		return true
-	if sim.chest_state(_probe_f, _probe_i) > 0 and _probe_i[0] != 0:
-		return true
-	return false
+	return sim.fit_state(_fit_i) > 0 and _fit_i[0] != 0
 
 # Stopping the fight, and starting it again.
 #
@@ -1632,7 +1491,7 @@ func restart_run() -> void:
 	if not sim.start_meta(seed_value + run_index, bot, 1600):
 		push_error("hulkfall: run failed to start: %s" % sim.last_error())
 		return
-	# Every run, not just the first: a run without this answers its own cards.
+	# Every run, not just the first: a run without this answers its own picker.
 	sim.set_interactive(run_interactive())
 	_assert_run_modes()
 	running = true
@@ -1641,28 +1500,28 @@ func restart_run() -> void:
 
 # Whether this process is being played or driven.
 #
-# One answer, and the run that was started without it answered its own level-up
-# cards. `set_interactive` lives in screens.bind(), and bind() is called once —
-# on the run that starts from the menu. A run started after a death goes through
+# One answer, and the run that was started without it answered its own screen.
+# `set_interactive` lives in screens.bind(), and bind() is called once — on the
+# run that starts from the menu. A run started after a death goes through
 # `sim.start_meta` and never touched it, so from the second run onward the
-# simulation resolved its own cards from its seeded stream: the three cards were
-# drawn for one frame, the sim picked one for the player, and the screen stayed
-# on top of a live battle answering no keys at all. That is the "the choice of
-# three is broken" report, three times over — and it only ever happened after a
-# death, which is why nothing I tested from a fresh start could see it.
+# simulation resolved its own picker from its seeded stream: the screen was drawn
+# for one frame, the sim answered it for the player, and it stayed on top of a
+# live battle answering no keys at all. That is the "the choice is broken" report,
+# three times over — and it only ever happened after a death, which is why
+# nothing I tested from a fresh start could see it.
 func run_interactive() -> bool:
 	return shot_path == "" or hold != ""
 
 # Says so, loudly, if a run that should be waiting for a player is not.
 #
 # The failure this catches is silent by construction: the simulation answers its
-# own cards, so nothing errors, nothing stops, and the only symptom is a card
-# screen that does not answer — which reads as a broken choice, not as a flag
-# that was never set. verify.sh treats any `ERROR: hulkfall:` in a render log as
-# a failure, so this cannot come back quietly.
+# own screen, so nothing errors, nothing stops, and the only symptom is a screen
+# that does not answer — which reads as a broken choice, not as a flag that was
+# never set. verify.sh treats any `ERROR: hulkfall:` in a render log as a
+# failure, so this cannot come back quietly.
 func _assert_run_modes() -> void:
 	if run_interactive() and not sim.interactive():
-		push_error("hulkfall: this run is not interactive — it will answer its own cards")
+		push_error("hulkfall: this run is not interactive — it will answer its own picker")
 
 func outcome_reached() -> bool:
 	return running and floats.size() > HulkfallBattle.H_OUTCOME and int(floats[HulkfallBattle.H_OUTCOME]) != 0

@@ -1261,12 +1261,12 @@ int main(int argc, char **argv) {
   // Zero here means the plates are not flying at all, whatever the code says.
   printf("  plates        %llu knocked off, %llu modules destroyed\n",
          (unsigned long long)br.battle.plates_knocked, (unsigned long long)br.battle.mods_destroyed);
-  // Salvage, and the level it buys. A run where nothing is ever collected has no
-  // card screen, no weapon past the first, and no way for a player to tell that
-  // apart from the cards being broken — which is how it was reported.
-  printf("  loot          %llu dropped, %llu collected, %d on the field; xp %.1f/%.1f level %d, %d owed\n",
+  // Salvage, and the experience it carries. The level is a record of the
+  // fighting now rather than a currency: the cards that were bought with one are
+  // gone, so there is nothing "owed" and the count is the whole story.
+  printf("  loot          %llu dropped, %llu collected, %d on the field; xp %.1f/%.1f level %d\n",
          (unsigned long long)br.battle.loot.dropped, (unsigned long long)br.battle.loot.collected, br.battle.loot.live,
-         (double)br.battle.xp, (double)br.battle.xp_next, br.battle.level, br.battle.pending_levels);
+         (double)br.battle.xp, (double)br.battle.xp_next, br.battle.level);
   // ── the aircraft ──
   //
   // A carrier's wing is the one threat with no hull on the field to explain it:

@@ -40,10 +40,10 @@ typedef enum {
   // gatling that is already spinning when the target appears is a different
   // weapon from a main gun that fires once and makes it count.
   //
-  // They are base weapons, not evolutions, so they drop from the ordinary card
-  // pool and their `rarity` is what decides how often (see roll_rarity in
-  // progress.c — the weights were already there, these rows are what fills
-  // them out).
+  // They are base weapons, not evolutions, so they came from the ordinary drop
+  // pool and their `rarity` was what decided how often (see hf_rarity_weight in
+  // weapons.c — the weights were already there, these rows are what filled them
+  // out). Nothing drops weapons at the moment; the column is kept with them.
   HF_WPN_GATLING,        // spins up, then a stream: weak per round, relentless
   HF_WPN_TWIN_HEAVY,     // two heavy barrels in one volley
   HF_WPN_ROTARY,         // slow to spin, then a hail of artillery
@@ -70,8 +70,9 @@ typedef enum {
 
   // ── evolved forms ──
   //
-  // What a maxed weapon becomes when its partner passive is also maxed and a
-  // chest is opened. They are not "the same gun but more": each is meant to
+  // What a maxed weapon becomes when its partner passive is also maxed and
+  // something hands it over. They are not "the same gun but more": each is meant
+  // to
   // change what the weapon is for, which is why they get their own rows rather
   // than a multiplier.
   HF_WPN_EV_GATLING = HF_WPN_BASE_COUNT,
@@ -211,8 +212,10 @@ typedef struct {
   uint8_t rarity;      // hf_rarity, for base weapons
 
   // The evolution recipe. A base weapon at maximum level, with this passive
-  // also at maximum, turns into `evolves_into` the next time a chest is
-  // opened. Evolved weapons leave both fields at zero — they are the end.
+  // also at maximum, turns into `evolves_into` the next time something pays it
+  // out. Nothing does at the moment — the chest was what did, and it is gone —
+  // so these two columns are the recipe and its reader, waiting. Evolved weapons
+  // leave both fields at zero: they are the end.
   uint8_t evolve_passive; // hf_passive_id, or HF_EVOLVE_NONE
   uint8_t evolves_into;   // hf_weapon_id, or HF_EVOLVE_NONE
 
@@ -284,10 +287,10 @@ extern const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT];
 // Elemental mods, fitted to one gun at a time.
 //
 // The player asked for upgrades that go on a *specific* weapon of their
-// choosing, and the game already has the idiom for that: a card names a weapon
-// and the player picks it over the other two. So a mod is not a global buff and
-// not a new weapon — it is a level on a gun, and two weapons of the same kind
-// would not fire alike.
+// choosing, and the game already has the idiom for that: an offer names a mod
+// and the player points at the gun that gets it. So a mod is not a global buff
+// and not a new weapon — it is a level on a gun, and two weapons of the same
+// kind would not fire alike.
 //
 // The first two change the round as it leaves the barrel (a wider burst, a
 // deeper bite); the last three change what happens where it lands, which is why
@@ -309,8 +312,8 @@ typedef enum {
 #define HF_WMOD_PACK(w, mod) ((uint8_t)((w)->mods[(mod)] << HF_WMOD_SHIFT(mod)))
 #define HF_WMOD_LEVEL(mask, mod) ((uint8_t)(((mask) >> HF_WMOD_SHIFT(mod)) & 0x3u))
 
-// What a mod is called and what it does, for the card that offers it and for the
-// screen that then asks which gun gets it. In a table rather than at the call
+// What a mod is called and what it does, for the screen that asks which gun gets
+// it. In a table rather than at the call
 // sites, because otherwise the names of these five are written once in C, once
 // in the bridge and once in GDScript, and the three drift.
 typedef struct {
@@ -401,7 +404,7 @@ bool hf_weapon_on_target(const hf_weapon *w);
 float hf_weapon_bearing(const hf_weapon *w, const hf_ship *owner, float tx, float ty, float tvx, float tvy);
 
 // Fits one level of a mod, saturating at HF_WMOD_MAX_LEVEL. Returns true when
-// something changed, so a card can tell whether it did anything.
+// something changed, so the caller can tell whether it did anything.
 bool hf_weapon_add_mod(hf_weapon *w, uint8_t mod);
 
 // Every mod level on the gun, two bits each, in enum order. The mount picker
@@ -439,8 +442,8 @@ bool hf_fit_is_broadside(const hf_weapon *weapons, int n);
 // The bits a round from this gun should carry, for the collision layer.
 uint8_t hf_weapon_mod_mask(const hf_weapon *w);
 
-// Level scaling, applied on top of the table row. Kept in one place so that
-// the upgrade cards in milestone 5 and the HUD readout cannot disagree about
+// Level scaling, applied on top of the table row. Kept in one place so that the
+// damage the game deals and the level the screens report cannot disagree about
 // what a level actually buys.
 float hf_weapon_damage(const hf_weapon *w);
 float hf_weapon_cooldown(const hf_weapon *w);

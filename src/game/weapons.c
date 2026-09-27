@@ -15,10 +15,10 @@
 // special-cases an id, it only reads these numbers, so adding a thirteenth is
 // a row and not a code path.
 //
-// The four the player starts with teach the basics. The eight that arrive as
-// cards are meant to change how the ship is flown, not just how hard it hits:
-// the beam wants the player to hold a line, the mines want them to lead a
-// chase, the drones want them to stop thinking about one direction.
+// The four the player starts with teach the basics. The eight that arrived from
+// the drop pool change how the ship is flown, not just how hard it hits: the beam
+// wants the player to hold a line, the mines want them to lead a chase, the
+// drones want them to stop thinking about one direction.
 //
 // `pattern` is the part of a row that decides what a volley looks like, and it
 // is why the table is worth reading twice: the flak's cone, the swarm pod's
@@ -113,7 +113,11 @@ const hf_weapon_def HF_WEAPONS[HF_WPN_COUNT] = {
                          3.4f, 4.0f, HF_PROJ_MISSILE, HF_PROJ_STYLE_PLAIN, 700.0f, {255, 208, 170}, HF_FIRE_NORMAL,
                          0.0f, false, HF_MOUNT_TURRET, 2.60f, HF_RARITY_UNCOMMON, HF_PAS_GANTRY, HF_WPN_EV_SWARM_POD},
 
-    // ── the card weapons ─────────────────────────────────────────────────────
+    // ── the eight that came from the drop pool ───────────────────────────────
+    // Nothing drops a weapon now, so a player meets these only where a hull is
+    // drawn carrying one. The rows are kept whole: the mount picker installs any
+    // row in this table, and the table is what a source of weapons would hand
+    // over.
     // Point defence spins: successive volleys land on bearings that never
     // repeat exactly, which is what a rotary mount does when it is slewing.
     [HF_WPN_PD_LASER] = {"PD LASER", "PD", 0.10f, 4.2f, 900.0f, 0.35f, 0.070f, 1, HF_SPREAD_SPIRAL, 0.0f, 0.0f, 0,
@@ -324,9 +328,9 @@ bool hf_weapon_add_mod(hf_weapon *w, uint8_t mod) {
 }
 
 // Five mods, in the order the enum lists them, with the colours they are drawn
-// in on the card and on the mount that carries one. The two "profile" mods are
-// cold colours and the three that act on the hull are warm, so which half of the
-// system a card belongs to is readable before its name is.
+// in on the mount picker and on the mount that carries one. The two "profile"
+// mods are cold colours and the three that act on the hull are warm, so which
+// half of the system a mod belongs to is readable before its name is.
 const hf_wmod_def HF_WMODS[HF_WMOD_COUNT] = {
   {"MINI BLAST", "the round bursts where it lands", {255, 150, 70}},
   {"PENETRATOR", "and goes on through the plate", {150, 190, 235}},
@@ -919,14 +923,28 @@ SDL_FColor hf_rarity_color(hf_rarity r) {
   }
 }
 
+// How much of the pool a tier gets, when something is rolling for one.
+//
+// Nothing rolls for one at the moment: the roll lived in the chest, and the
+// chests are gone. Kept with the `rarity` column it weights, because the column
+// is what a tier *is* and a source of drops will want both back.
 float hf_rarity_weight(hf_rarity r) {
   // Steeply thinning: a legendary should feel like an event, and the luck stat
-  // has to have something to bite on or it is just a number on a card.
+  // has to have something to bite on or it is just a number.
   static const float W[HF_RARITY_COUNT] = {62.0f, 26.0f, 9.6f, 2.4f};
   return (r >= 0 && r < HF_RARITY_COUNT) ? W[r] : 0.0f;
 }
 
 // ── evolution ────────────────────────────────────────────────────────────────
+//
+// The recipe: a base weapon at its ceiling, plus its partner passive at the
+// ceiling, becomes the row `evolves_into` names.
+//
+// The chest was the only thing that ever read it — that is where a weapon met
+// its recipe — so nothing is asking at the moment. The three functions and the
+// two columns behind them are kept deliberately: they are the whole of what an
+// evolution *is*, they cost nothing while nothing asks, and a drop that turns
+// into one would come through exactly this door.
 
 uint8_t hf_weapon_evolution_of(uint8_t id) {
   if (id >= HF_WPN_BASE_COUNT) return HF_WPN_COUNT;
@@ -946,7 +964,7 @@ bool hf_weapon_evolution_ready(uint8_t id, int weapon_level, const uint8_t *pass
   if (weapon_level < HF_WEAPON_MAX_LEVEL) return false;
   // The passive has to be maxed too, not merely taken. That is what makes a
   // build a plan rather than a pile: the player has to decide early which
-  // evolution they are aiming at and spend cards on it.
+  // evolution they are aiming at and spend for it.
   return passive_levels[d->evolve_passive] >= 5;
 }
 

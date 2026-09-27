@@ -1379,293 +1379,29 @@ static void draw_drones_and_shotfx(hf_gfx *g, const hf_battle *b, const hf_view 
   hf_blend(ren, SDL_BLENDMODE_BLEND);
 }
 
-// Chests on the field: a lit box that turns, which is enough to make a player
-// cross the arena for it.
-static void draw_chests(hf_gfx *g, const hf_battle *b, const hf_view *v) {
-  SDL_Renderer *ren = g->ren;
-  for (int i = 0; i < HF_CHEST_MAX; i++) {
-    const hf_chest *c = &b->chests.items[i];
-    if (!c->alive) continue;
-    float sx, sy;
-    view_project(v, c->x, c->y, &sx, &sy);
-    if (sx < -30.0f || sy < -30.0f || sx > (float)g->w + 30.0f || sy > (float)g->h + 30.0f) continue;
-
-    // A pulse wide enough to catch the eye across a busy screen, which is the
-    // entire job of the object.
-    const float pulse = 0.75f + 0.25f * sinf(c->spin * 2.2f);
-    const float r = 14.0f * v->zoom * pulse;
-    hf_blend(ren, SDL_BLENDMODE_ADD);
-    hf_blob(ren, sx, sy, r * 1.9f, hf_rgba(255, 200, 90, 70), hf_rgba(255, 140, 40, 0), 14);
-    hf_blend(ren, SDL_BLENDMODE_BLEND);
-
-    const float half = 8.0f * v->zoom;
-    const float wobble = sinf(c->spin * 1.6f) * half * 0.25f;
-    hf_fill_rect(ren, (SDL_FRect){sx - half + wobble, sy - half, half * 2, half * 2}, hf_rgb(58, 42, 22));
-    hf_rect_outline(ren, (SDL_FRect){sx - half + wobble, sy - half, half * 2, half * 2}, 1.5f, hf_rgb(255, 196, 90));
-    hf_fill_rect(ren, (SDL_FRect){sx - half + wobble, sy - 2.0f, half * 2, 4.0f}, hf_rgb(255, 216, 130));
-    hf_text_center(ren, g->font, sx, sy + half + 6.0f, c->rolls > 1 ? "CRATE" : "CHEST",
-                   hf_with_alpha(HF_AMBER_F, 0.8f));
-  }
-}
-
-// ── the chest screen ─────────────────────────────────────────────────────────
+// ── the mount picker ─────────────────────────────────────────────────────────
 //
-// The casino. Everything about this screen is arranged to make the player wait
-// for the result: the world is gone, the box is in the middle, and each item
-// spins through names before it settles. A chest that resolved instantly would
-// be a shopping list, and the whole reason the loop works is that it is not
-// one.
+// The screen that puts a weapon on the mount the player points at. It is the one
+// screen the cards and the chests shared, and it is the one that outlives them:
+// nothing hands a weapon over any more, so this is unreachable in a real run and
+// is kept for the driver that will hand one over later. See the note above
+// hf_battle_offer_weapon.
 
-// A name to flicker past while the reels are turning.
-static const char *flicker_name(uint64_t tick, int slot) {
-  static const char *FAKE[] = {"???", "??", ".....", "??", "???", "??"};
-  return FAKE[(tick * 7u + (uint64_t)slot * 13u) % 6u];
-}
-
-static void draw_chest_screen(hf_gfx *g, const hf_battle *b) {
+// Draws the picker's prompt: which mount, and the mod that is asking.
+static void draw_install_screen(hf_gfx *g, const hf_battle *b) {
   SDL_Renderer *ren = g->ren;
   const int W = g->w, H = g->h;
-  const hf_chest_loot *L = &b->open_loot;
   char buf[128];
+  const bool mod = b->pending_mod < HF_WMOD_COUNT;
 
-  hf_blend(ren, SDL_BLENDMODE_BLEND);
-  hf_fill_rect(ren, (SDL_FRect){0, 0, (float)W, (float)H}, hf_rgba(4, 5, 11, 224));
-
-  const int total = L->n + (L->evolved ? 1 : 0);
-
-  // ── the box, which shakes harder the closer the next reveal is
-  {
-    const float next_lock = (float)b->open_shown * 0.95f + 0.62f;
-    const float until = next_lock - b->open_t;
-    const float agitation = (until > 0.0f && until < 0.35f) ? (1.0f - until / 0.35f) : 0.0f;
-    const float shake = agitation * 7.0f;
-    hf_rng jr;
-    hf_rng_seed(&jr, (uint64_t)(b->open_t * 1000.0f) ^ (uint64_t)total, 0x9b);
-    const float cx = (float)W * 0.5f + hf_rng_spread(&jr, shake);
-    const float cy = 96.0f + hf_rng_spread(&jr, shake);
-    const float hw = 30.0f;
-
-    hf_blend(ren, SDL_BLENDMODE_ADD);
-    hf_blob(ren, cx, cy, 90.0f + agitation * 40.0f, hf_rgba(255, 190, 80, 60 + (int)(agitation * 120.0f)),
-            hf_rgba(255, 120, 30, 0), 20);
-    hf_blend(ren, SDL_BLENDMODE_BLEND);
-
-    hf_fill_rect(ren, (SDL_FRect){cx - hw, cy - hw, hw * 2, hw * 2}, hf_rgb(52, 38, 20));
-    hf_rect_outline(ren, (SDL_FRect){cx - hw, cy - hw, hw * 2, hw * 2}, 2.0f, hf_rgb(255, 200, 100));
-    hf_fill_rect(ren, (SDL_FRect){cx - hw, cy - 3.0f, hw * 2, 6.0f}, hf_rgb(255, 220, 140));
-    hf_fill_rect(ren, (SDL_FRect){cx - 4.0f, cy - hw, 8.0f, hw * 2}, hf_rgb(255, 220, 140));
-
-    hf_text_center(ren, g->font, (float)W * 0.5f, 150.0f, "SALVAGE CRATE", hf_with_alpha(HF_AMBER_F, 0.75f));
-    snprintf(buf, sizeof buf, "%d ITEM%s", total, total == 1 ? "" : "S");
-    hf_text_center(ren, g->font, (float)W * 0.5f, 164.0f, buf, hf_with_alpha(HF_WHITE_F, 0.45f));
-  }
-
-  // ── the reveal, one item at a time
-  const float row_h = 52.0f;
-  float y = 200.0f;
-  for (int i = 0; i < total; i++) {
-    const bool is_evo = L->evolved && i == 0;
-    const hf_card *c = is_evo ? NULL : &L->items[i - (L->evolved ? 1 : 0)];
-
-    const float spin_end = (float)i * 0.95f + 0.62f;
-    const bool locked = b->open_shown > i;
-    const bool spinning = !locked && b->open_t >= spin_end - 0.62f;
-
-    const float w = fminf((float)W * 0.5f, 560.0f);
-    const SDL_FRect r = {((float)W - w) * 0.5f, y, w, row_h - 8.0f};
-
-    SDL_FColor accent = hf_rgb(70, 74, 86);
-    const char *title = "";
-    const char *sub = "";
-
-    // Nothing shows its real name until it locks — including the jackpot. The
-    // first version announced the evolution while the reels were still
-    // turning, which throws away the only moment the screen exists for.
-    if (is_evo && locked) {
-      const hf_weapon_def *d = &HF_WEAPONS[L->evolved_to];
-      accent = hf_rgb(255, 214, 110);
-      title = d->name;
-      sub = "EVOLUTION";
-    } else if (is_evo) {
-      accent = spinning ? hf_rgb(150, 140, 110) : hf_rgb(60, 64, 74);
-      title = spinning ? flicker_name(b->tick, i) : "";
-      sub = spinning ? "....." : "";
-    } else if (locked) {
-      if (c->kind == HF_CARD_PASSIVE) {
-        const hf_passive_def *d = &HF_PASSIVES[c->id];
-        accent = hf_rgb(d->rgb[0], d->rgb[1], d->rgb[2]);
-        title = d->name;
-        sub = "SHIP MODULE";
-      } else {
-        const hf_weapon_def *d = &HF_WEAPONS[c->id];
-        accent = hf_rarity_color((hf_rarity)d->rarity);
-        title = d->name;
-        sub = hf_rarity_name((hf_rarity)d->rarity);
-      }
-    } else if (spinning) {
-      accent = hf_rgb(120, 124, 140);
-      title = flicker_name(b->tick, i);
-      sub = ".....";
-    } else {
-      accent = hf_rgb(60, 64, 74);
-      title = "";
-      sub = "";
-    }
-
-    // A lock flashes: the frame the item settles is the frame the player has
-    // been waiting for, and it has to be unmissable.
-    const float flash = (locked && b->open_flash > 0.0f && b->open_shown == i + 1) ? b->open_flash : 0.0f;
-
-    hf_fill_rect(ren, r, hf_rgba(10, 13, 22, 226));
-    hf_rect_outline(ren, r, 1.5f, accent);
-    if (flash > 0.0f) {
-      hf_blend(ren, SDL_BLENDMODE_ADD);
-      hf_fill_rect(ren, r, hf_with_alpha(accent, flash * 0.45f));
-      hf_blend(ren, SDL_BLENDMODE_BLEND);
-    }
-
-    if (locked || spinning) {
-      hf_text(ren, g->font_big, r.x + 16, r.y + 8, title, locked ? HF_WHITE_F : hf_with_alpha(accent, 0.7f));
-      hf_text(ren, g->font, r.x + 16, r.y + 30, sub, hf_with_alpha(accent, 0.9f));
-      if (is_evo && locked) {
-        hf_text_right(ren, g->font, r.x + r.w - 16, r.y + 8, "WEAPON EVOLVED", HF_AMBER_F);
-        snprintf(buf, sizeof buf, "was %s", HF_WEAPONS[L->evolved_from].name);
-        hf_text_right(ren, g->font, r.x + r.w - 16, r.y + 30, buf, hf_with_alpha(HF_WHITE_F, 0.5f));
-      }
-    }
-    y += row_h;
-  }
-
-  // ── the prompt
-  if (b->open_choosing) {
-    const bool mod = b->pending_mod < HF_WMOD_COUNT;
-    hf_text_center(ren, g->font_big, (float)W * 0.5f, (float)H - 96.0f,
-                   mod ? "WHICH GUN GETS IT?" : "FIT IT WHERE?", HF_AMBER_F);
-    if (mod) {
-      snprintf(buf, sizeof buf, "%s — PRESS 1-6 TO PICK A HARDPOINT", HF_WMODS[b->pending_mod].name);
-    } else {
-      snprintf(buf, sizeof buf, "PRESS 1-6 TO PICK A HARDPOINT");
-    }
-    hf_text_center(ren, g->font, (float)W * 0.5f, (float)H - 72.0f, buf, hf_with_alpha(HF_WHITE_F, 0.7f));
-  } else if (b->open_done) {
-    hf_text_center(ren, g->font, (float)W * 0.5f, (float)H - 84.0f, "SPACE TO CONTINUE",
-                   hf_with_alpha(HF_AMBER_F, 0.8f));
+  hf_text_center(ren, g->font_big, (float)W * 0.5f, (float)H - 96.0f, mod ? "WHICH GUN GETS IT?" : "FIT IT WHERE?",
+                 HF_AMBER_F);
+  if (mod) {
+    snprintf(buf, sizeof buf, "%s — PRESS 1-6 TO PICK A HARDPOINT", HF_WMODS[b->pending_mod].name);
   } else {
-    hf_text_center(ren, g->font, (float)W * 0.5f, (float)H - 84.0f, "SPACE TO HURRY IT ALONG",
-                   hf_with_alpha(HF_WHITE_F, 0.4f));
+    snprintf(buf, sizeof buf, "PRESS 1-6 TO PICK A HARDPOINT");
   }
-}
-
-// The level-up screen.
-//
-// This is the only moment the run stops and asks the player something, so it
-// gets the whole frame: everything else is dimmed, and the three offers are
-// the only bright things on screen.
-static void draw_card_screen(hf_gfx *g, const hf_battle *b) {
-  SDL_Renderer *ren = g->ren;
-  const int W = g->w, H = g->h;
-
-  hf_blend(ren, SDL_BLENDMODE_BLEND);
-  hf_fill_rect(ren, (SDL_FRect){0, 0, (float)W, (float)H}, hf_rgba(4, 6, 12, 205));
-
-  char buf[128];
-  snprintf(buf, sizeof buf, "LEVEL %d", b->level);
-  hf_text_center(ren, g->font_big, (float)W * 0.5f, (float)H * 0.16f, buf, HF_AMBER_F);
-  hf_text_center(ren, g->font, (float)W * 0.5f, (float)H * 0.16f + 26.0f,
-                 b->pending_levels > 1 ? "FIT A MODULE  (MORE WAITING)" : "FIT A MODULE",
-                 hf_with_alpha(HF_WHITE_F, 0.6f));
-
-  const float card_w = fminf((float)W * 0.26f, 330.0f);
-  const float card_h = 208.0f;
-  const float gap = 22.0f;
-  const float total = card_w * 3.0f + gap * 2.0f;
-  const float x0 = ((float)W - total) * 0.5f;
-  const float y0 = (float)H * 0.30f;
-
-  for (int i = 0; i < HF_CARD_CHOICES; i++) {
-    const hf_card *c = &b->cards[i];
-    const SDL_FRect r = {x0 + (card_w + gap) * (float)i, y0, card_w, card_h};
-
-    const char *title = "?";
-    const char *sub = "";
-    const char *desc = "";
-    SDL_FColor accent = HF_AMBER_F;
-
-    switch (c->kind) {
-      case HF_CARD_WEAPON_NEW: {
-        const hf_weapon_def *d = &HF_WEAPONS[c->id];
-        title = d->name;
-        sub = "NEW WEAPON";
-        accent = hf_rgb(d->rgb[0], d->rgb[1], d->rgb[2]);
-        desc = "takes a free hardpoint";
-        break;
-      }
-      case HF_CARD_WEAPON_UP: {
-        const hf_weapon_def *d = &HF_WEAPONS[c->id];
-        title = d->name;
-        sub = "WEAPON UPGRADE";
-        accent = hf_rgb(d->rgb[0], d->rgb[1], d->rgb[2]);
-        desc = "more damage, faster cycle";
-        break;
-      }
-      case HF_CARD_WEAPON_MOD: {
-        // The one card that is not an answer by itself: taking it opens the
-        // picker, so the card says "a gun of your choosing" instead of pretending
-        // to be about the whole ship.
-        const hf_wmod_def *d = &HF_WMODS[c->id];
-        title = d->name;
-        sub = "ELEMENTAL MOD";
-        accent = hf_rgb(d->rgb[0], d->rgb[1], d->rgb[2]);
-        desc = d->desc;
-        break;
-      }
-      default: {
-        const hf_passive_def *d = &HF_PASSIVES[c->id];
-        title = d->name;
-        sub = "SHIP MODULE";
-        accent = hf_rgb(d->rgb[0], d->rgb[1], d->rgb[2]);
-        desc = d->desc;
-        break;
-      }
-    }
-
-    hf_panel(ren, r, hf_rgba(8, 11, 20, 235), accent);
-    hf_fill_rect(ren, (SDL_FRect){r.x + 1, r.y + 1, r.w - 2, 3}, accent);
-
-    hf_text(ren, g->font, r.x + 14, r.y + 14, sub, hf_with_alpha(accent, 0.85f));
-
-    // Long names get wrapped by hand; the font has no layout engine and does
-    // not need one for two lines.
-    if (strlen(title) > 20) {
-      char a[24], rest[40];
-      snprintf(a, sizeof a, "%.19s", title);
-      snprintf(rest, sizeof rest, "%s", title + 19);
-      hf_text(ren, g->font_big, r.x + 14, r.y + 34, a, HF_WHITE_F);
-      hf_text(ren, g->font_big, r.x + 14, r.y + 54, rest, HF_WHITE_F);
-    } else {
-      hf_text(ren, g->font_big, r.x + 14, r.y + 34, title, HF_WHITE_F);
-    }
-
-    snprintf(buf, sizeof buf, "TO LEVEL %d", c->level);
-    hf_text(ren, g->font, r.x + 14, r.y + 86, buf, hf_with_alpha(HF_WHITE_F, 0.7f));
-
-    // A row of pips so the current progression is readable at a glance. How many
-    // there are is the subject's own ceiling — eight for a gun, three for an
-    // elemental mod, the passive's own maximum — and it used to be eight for
-    // everything, which drew a mod as a gun that was barely started.
-    for (int p = 0; p < hf_card_max_level(c); p++) {
-      const bool on = p < c->level;
-      const float px = r.x + 14 + (float)p * 13.0f;
-      hf_fill_rect(ren, (SDL_FRect){px, r.y + 100, 9, 6}, on ? accent : hf_rgba(60, 66, 80, 160));
-    }
-
-    hf_text(ren, g->font, r.x + 14, r.y + 122, desc, hf_with_alpha(HF_WHITE_F, 0.55f));
-
-    snprintf(buf, sizeof buf, "[ %d ]", i + 1);
-    hf_text_center(ren, g->font_big, r.x + r.w * 0.5f, r.y + r.h - 34.0f, buf, accent);
-  }
-
-  hf_text_center(ren, g->font, (float)W * 0.5f, y0 + card_h + 24.0f, "PRESS 1, 2 OR 3", hf_with_alpha(HF_AMBER_F, 0.6f));
+  hf_text_center(ren, g->font, (float)W * 0.5f, (float)H - 72.0f, buf, hf_with_alpha(HF_WHITE_F, 0.7f));
 }
 
 // The title card for a new level.
@@ -1890,7 +1626,6 @@ void hf_render_battle(hf_gfx *g, const hf_battle *b, const hf_meta *meta, uint64
 
   draw_muzzle_flashes(g, b, &v);
   draw_loot(g, b, &v);
-  draw_chests(g, b, &v);
   draw_strike_craft(g, b, &v);
   draw_drones_and_shotfx(g, b, &v);
   draw_fx(g, &b->fx, &v);
@@ -1909,8 +1644,7 @@ void hf_render_battle(hf_gfx *g, const hf_battle *b, const hf_meta *meta, uint64
   render_battle_hud(g, b);
   draw_boss_indicator(g, b, &v);
   draw_growth_flash(g, b, &v);
-  if (b->choosing) draw_card_screen(g, b);
-  if (b->opening) draw_chest_screen(g, b);
+  if (b->open_choosing) draw_install_screen(g, b);
   draw_level_banner(g, b);
   if (b->outcome != HF_RUN_ACTIVE) draw_run_summary(g, b, meta, earned);
   hf_gfx_end(g);

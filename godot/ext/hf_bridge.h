@@ -39,7 +39,7 @@
 
 // Bumped whenever the layout below changes, so a stale script fails loudly
 // instead of reading floats as if they were something else.
-#define HF_SNAP_VERSION 10
+#define HF_SNAP_VERSION 11
 
 // The float buffer is written in this order, and the reader walks it in the
 // same order: header, camera, stats, ships (count in the header), shots, fx,
@@ -58,7 +58,7 @@
 // snapshot. That is not a crash: the client reads ship records out of the stats
 // block and draws a world with nothing in it, which is exactly what a missing
 // starfield and a blank screen turn out to be.
-#define HF_SNAP_STATS 21
+#define HF_SNAP_STATS 18
 #define HF_SNAP_SHIP 26
 #define HF_SNAP_SHOT 14
 #define HF_SNAP_FX 12
@@ -85,7 +85,7 @@ enum {
   HF_SH_N_DRONES,
   HF_SH_N_LOOT,
   HF_SH_OUTCOME,     // hf_run_outcome
-  HF_SH_PAUSED,      // 1 while a card or chest screen owns the frame
+  HF_SH_PAUSED,      // 1 while the mount picker or an end screen owns the frame
   HF_SH_LEVEL,       // index into HF_LEVELS
   HF_SH_GROWTH,      // how many bosses have been killed
   HF_SH_LEVEL_TIME,  // seconds into the current level
@@ -113,8 +113,6 @@ enum {
   HF_SS_SURVIVED,
   HF_SS_PHASE_POWER,
   HF_SS_N_WEAPONS,
-  HF_SS_PENDING_LEVELS,
-  HF_SS_CHESTS,
   HF_SS_ELITES,
   // What the ship has left, in numbers rather than as a bar.
   //
@@ -127,10 +125,6 @@ enum {
   HF_SS_HULL_HP_MAX,
   HF_SS_SHIELD_HP,
   HF_SS_SHIELD_HP_MAX,
-  // 1 while levels hand out cards. The experience bar is a promise that a level
-  // will ask the player something, and a run with the cards switched off has
-  // nothing to ask — so the bar goes with them. See hf_battle.cards.
-  HF_SS_CARDS,
 };
 
 // ship[i], plus an integer mirror in the int array carrying the sprite handle
@@ -723,48 +717,17 @@ int hf_bridge_sound_render(hf_bridge *br, int id, float *out, int frames);
 #define HF_SND_EVENT_CAP (HF_SND_CAPTURE_MAX * HF_SND_EVENT_STRIDE)
 int hf_bridge_sound_events(hf_bridge *br, float *out, int cap);
 
-// ── the modal screens ────────────────────────────────────────────────────────
+// ── the mount picker ─────────────────────────────────────────────────────────
 //
-// A card choice and a chest reveal both stop the world. They are not part of
-// the per-frame snapshot because they are only on screen for a moment and are
-// small: the interface asks for them while they are up, and for nothing the
-// rest of the time.
+// A weapon does not go where the game decides: it goes where the player puts it,
+// and this is the state of that decision. The world is stopped while it is up.
 //
-// Until something asks for them, the run resolves both itself from its own
-// seeded stream — which is what keeps a headless run reproducible. A live
-// window calls hf_bridge_set_interactive(true) and the run then waits for a
-// choice instead, so the same code serves both.
-
-// ints out: { choosing, n_cards, level, pending_levels, hp_or_0 }
-#define HF_UI_CARD_CAP (HF_UI_CARD_HEADER + HF_UI_CARD_MAX * HF_UI_CARD_STRIDE)
-#define HF_UI_CARD_HEADER 5
-// Per card: { kind, id, level, slot, rgb_r, rgb_g, rgb_b, rarity, max_level }
-#define HF_UI_CARD_STRIDE 9
-#define HF_UI_CARD_MAX HF_CARD_CHOICES
-
-int hf_bridge_card_state(hf_bridge *br, int32_t *out, int cap);
-void hf_bridge_card_choose(hf_bridge *br, int index);
-// Copies the card's display name into `out`, NUL-terminated. Returns the length
-// or -1 if there is no such card.
-int hf_bridge_card_name(hf_bridge *br, int index, char *out, int cap);
-int hf_bridge_card_desc(hf_bridge *br, int index, char *out, int cap);
-
-// floats out: { open_t, open_flash }
-#define HF_UI_CHEST_FHEADER 2
-// ints out: { opening, done, choosing, slot, n_items, evolved, evolved_from,
-//             evolved_to, evolved_slot, n_chests }
-#define HF_UI_CHEST_IHEADER 10
-#define HF_UI_CHEST_ICAP (HF_UI_CHEST_IHEADER + HF_UI_CHEST_MAX_ITEMS * HF_UI_CHEST_STRIDE)
-#define HF_UI_CHEST_FCAP HF_UI_CHEST_FHEADER
-
-// Per item: the same stride as a card, minus slot.
-#define HF_UI_CHEST_STRIDE 9
-#define HF_UI_CHEST_MAX_ITEMS HF_CHEST_MAX_ITEMS
-
-int hf_bridge_chest_state(hf_bridge *br, float *fo, int fcap, int32_t *io, int icap);
-int hf_bridge_chest_item_name(hf_bridge *br, int index, char *out, int cap);
-void hf_bridge_chest_confirm(hf_bridge *br, int choice);
-
+// Nothing hands a weapon over at the moment: the two routes in were a chest item
+// and a level-up card, and both are gone with the screens that carried them. The
+// picker is kept on purpose, so the mechanic waits in reserve rather than being
+// cut out with its drivers — see hf_battle_offer_weapon in battle.h. The
+// screenshot path (hf_bridge_debug_fit) reaches it today, and it is still the
+// screen a weapon will be installed from when something hands one over again.
 // ── the mount picker ─────────────────────────────────────────────────────────
 //
 // A weapon does not go where the game decides: it goes where the player puts it,
@@ -782,9 +745,9 @@ void hf_bridge_chest_confirm(hf_bridge *br, int choice);
 // the fit, because the weapon being installed is usually one the player does not
 // own yet: it has no mount to read a colour off.
 //
-// `pending_kind` is the card kind of what is waiting — HF_CARD_WEAPON_NEW for a
-// weapon, HF_CARD_WEAPON_MOD for an elemental mod — because the same screen asks
-// both questions and the words on it are not the same.
+// `pending_kind` is what is waiting — HF_OFFER_WEAPON for a weapon, HF_OFFER_MOD
+// for an elemental mod — because the same screen asks both questions and the
+// words on it are not the same.
 #define HF_UI_FIT_HEADER 9
 // Per mount: { id, kind, level, mount, rgb_r, rgb_g, rgb_b, rarity, mods }. An
 // empty mount has id == -1 and nothing else filled in. `mods` is the gun's mod
@@ -796,8 +759,7 @@ void hf_bridge_chest_confirm(hf_bridge *br, int choice);
 int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap);
 // Installs the waiting weapon in `slot`. Ignored when nothing is waiting.
 void hf_bridge_fit_place(hf_bridge *br, int slot);
-// Refuses whatever screen is up: the waiting weapon, the offered card, or a
-// chest reveal that has finished. The one answer that takes nothing.
+// Refuses the weapon that is waiting. The one answer that takes nothing.
 void hf_bridge_decline(hf_bridge *br);
 // The display name and the one-line designation of any weapon in the table, by
 // id, with no run involved: the picker names mounts the player may not own.
@@ -821,10 +783,10 @@ int hf_bridge_mod_desc(int id, char *out, int cap);
 int hf_bridge_player_mounts(hf_bridge *br, float *out, int cap);
 
 // Development only: puts a weapon in the player's hands and leaves the picker
-// up, so the screen can be photographed without waiting for a chest to drop a
-// weapon at a moment when a screenshot is being taken. Uses the real offer path
-// — the same `offer_weapon` a card uses — so what is photographed is what the
-// game shows.
+// up, so the screen can be photographed. It used to wait for a chest to drop a
+// weapon at the right moment; with the chests gone this is the only way the
+// screen is reached at all. Uses the real offer path, so what is photographed is
+// what the game shows.
 bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id);
 
 // Development only: shoots the bridge off the nearest live enemy with the
@@ -846,15 +808,15 @@ bool hf_bridge_debug_break(hf_bridge *br);
 // Returns false when there is no enemy to wound.
 bool hf_bridge_debug_wound(hf_bridge *br, float frac);
 
-// Turns the run's own card and chest resolution off, so a window can answer
-// them. Idempotent.
+// Turns the run's own answer to the mount picker off, so a window can answer it
+// instead. Idempotent.
 void hf_bridge_set_interactive(hf_bridge *br, bool on);
 
 // Whether the run is waiting for a person. Read back rather than assumed: the
 // flag is set once per run and there are two ways a run can start, and the one
-// that missed it answered its own level-up cards for the player — the screen
-// still appeared, the simulation resolved it a frame later, and what was left
-// on the glass was a card screen that answered nothing.
+// that missed it answered its own picker for the player — the screen still
+// appeared, the simulation resolved it a frame later, and what was left on the
+// glass was a screen that answered nothing.
 bool hf_bridge_interactive(hf_bridge *br);
 
 // ── posing a shield, for screenshots ─────────────────────────────────────────
@@ -863,8 +825,8 @@ bool hf_bridge_interactive(hf_bridge *br);
 // for each one to happen is not evidence: a ripple lives four tenths of a
 // second, a break less than one, and the shield spends almost the whole run at
 // full charge because it regenerates faster than anything shoots it down. It
-// also cannot be waited for safely — a card or a chest screen can open over the
-// moment it finally does, which is exactly what a `--hold` loop captures.
+// also cannot be waited for safely — a screen can open over the moment it
+// finally does, which is exactly what a `--hold` loop captures.
 //
 // So the fields the damage code sets are set directly instead: charge, state,
 // break timer, hit bloom and a list of ripples with chosen ages. Nothing about

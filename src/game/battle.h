@@ -220,7 +220,6 @@ typedef struct {
   hf_enemy_pool enemies;
   hf_proj_pool shots;
   hf_loot_pool loot;
-  hf_chest_pool chests;
   hf_shock shocks[HF_SHOCK_MAX];
   int shock_cursor;
   hf_shotfx shotfx[HF_SHOTFX_MAX];
@@ -251,12 +250,6 @@ typedef struct {
   // what a broadside is.
   float in_turn;
   float aim_x, aim_y;
-  // Whether levels hand out cards at all. On by default — the run's whole
-  // economy is built on it — and switched off from the launcher while the tempo
-  // and the guns are being settled, because a screen that stops the world to ask
-  // a question nobody has an answer for yet is a screen in the way. Nothing else
-  // changes: levels are still gained and still counted, the card is declined.
-  bool progression;
   bool aim_valid;
   // The velocity of whatever the aim point is on, for a pilot that cannot lead a
   // round by hand: zero when a person is aiming, the target's own motion when a
@@ -331,28 +324,23 @@ typedef struct {
   hf_stats stats_prev; // kept so a change can be applied as a ratio
   int level;
   float xp, xp_next;
-  int pending_levels;  // levels earned but not yet spent on a card
-  bool choosing;       // the run is paused on the card screen
-  hf_card cards[HF_CARD_CHOICES];
-  // When false the run picks its own cards from the seeded stream, which is
-  // what keeps a headless run reproducible. A live window sets it true.
+  // When false the run answers its own mount picker from the seeded stream,
+  // which is what keeps a headless run reproducible. A live window sets it true
+  // and answers the picker instead.
   bool interactive;
   uint64_t levels_gained;
-  uint64_t chests_opened;
 
-  // ── the chest screen ──
+  // ── the mount picker ──
   //
-  // A chest is the genre's slot machine, so it gets the whole frame and it
-  // takes its time. The reveal is deliberately slower than it needs to be:
-  // the suspense is the reward, and a chest that resolved instantly would be
-  // a shopping list.
-  bool opening;
-  float open_t;
-  hf_chest_loot open_loot;
-  int open_shown;     // how many items have locked in
-  bool open_done;     // all revealed; waiting on a keypress
-  float open_flash;   // 1 on each lock, decaying
-  int open_slot;      // which slot the player is choosing, when choosing
+  // A weapon does not go where the game decides: it goes where the player puts
+  // it, and this is the state of that decision. The world is stopped while it is
+  // up.
+  //
+  // Nothing in the game hands a weapon over any more — the card and the chest
+  // were the two ways in and both are gone — so the mechanic stands here with no
+  // driver, kept on purpose and waiting for a new source. Everything it needs is
+  // in this block and in offer_weapon above place_pending_weapon: a weapon or a
+  // mod, and a flag that a decision is owed.
   bool open_choosing; // the weapon needs a home and there is a choice to make
   uint8_t pending_weapon;
   // The elemental mod waiting for a gun, or HF_WMOD_COUNT when what the picker
@@ -432,6 +420,15 @@ int hf_battle_nearest_enemy(const hf_battle *b, float x, float y, float max_rang
 // path as a dying cruiser.
 void hf_battle_raise_shockwave(hf_battle *b, float x, float y, float radius, float damage, bool flesh);
 
+// What is waiting for a mount. Two values rather than the four card kinds the
+// picker used to borrow: what the screen asks is only ever "which mount does
+// this gun go on" or "which gun does this mod go on", and the cards those kinds
+// belonged to are gone.
+typedef enum {
+  HF_OFFER_WEAPON = 0,
+  HF_OFFER_MOD,
+} hf_offer_kind;
+
 // Test seam: one enemy built exactly the way the spawner builds it, with no
 // world around it. The role table and the loadout it produces are then read
 // directly rather than inferred from what the player happens to see, and a test
@@ -443,31 +440,30 @@ void hf_battle_configure_enemy_for_test(hf_enemy *e, hf_faction faction, hf_size
 // build. Called when a boss dies; also the whole point of killing one.
 void hf_battle_grow_player(hf_battle *b, SDL_Renderer *ren);
 
-// Pops a chest: rolls its contents and puts the reveal on screen.
-void hf_battle_open_chest(hf_battle *b, int chest_index);
+// Hands the player a weapon and opens the picker for it.
+//
+// Nothing in the game calls this any more. The two routes in were a chest item
+// and a level-up card, and both went with the screens that carried them; the
+// mechanic itself is kept, so this is the entry point a new source would use and
+// the offer path stays exercised (hf_bridge_debug_fit is its one caller today).
+void hf_battle_offer_weapon(hf_battle *b, hf_weapon_id id);
 
-// Confirms the chest screen. While a new weapon is waiting for a slot this
-// chooses where it goes.
-void hf_battle_confirm_chest(hf_battle *b, int choice);
+// The same for an elemental mod: it needs a gun that already exists, and the
+// picker asks which one.
+void hf_battle_offer_mod(hf_battle *b, uint8_t mod);
 
 // Installs the weapon that is waiting into the mount the player picked. The one
-// answer to the picker, whether a chest item or a level-up card put it up.
+// answer to the picker.
 void hf_battle_place_weapon(hf_battle *b, int slot);
 
-// Refuses what is on screen: the waiting weapon, the offered card, or a chest
-// reveal that has finished. The other answer to the same three screens, and the
-// only one that costs nothing — which a full fit needs, because every other
-// answer replaces a gun.
+// Refuses the waiting weapon: the picker's other answer, and the only one that
+// costs nothing — which a full fit needs, because installing into a full fit
+// replaces a gun.
 void hf_battle_decline(hf_battle *b);
 
-// True while the run is stopped for a chest, a card screen, a mount picker or an
-// ending.
+// True while the run is stopped for a mount picker or an ending.
 static inline bool hf_battle_paused(const hf_battle *b) {
-  return b->choosing || b->opening || b->open_choosing || b->outcome != HF_RUN_ACTIVE;
+  return b->open_choosing || b->outcome != HF_RUN_ACTIVE;
 }
-
-// Takes one of the three offered cards. This is the only decision the player
-// makes besides where to fly, so it is also the only input the run accepts.
-void hf_battle_choose(hf_battle *b, int card_index);
 
 #endif // HF_BATTLE_H

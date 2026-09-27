@@ -313,7 +313,7 @@ bool hf_bridge_start_ex(hf_bridge *br, uint64_t seed, const char *bot, int width
     hf_gfx_free(&br->gfx);
     return false;
   }
-  // Headless means headless: no cards to click and no progress file to touch.
+  // Headless means headless: no picker to click and no progress file to touch.
   br->battle.interactive = false;
   br->battle.persist_meta = false;
   br->running = true;
@@ -516,8 +516,6 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
   wf(&w, b->survived_time);
   wf(&w, b->phase_power);
   wf(&w, (float)b->n_weapons);
-  wf(&w, (float)b->pending_levels);
-  wf(&w, (float)b->chests_opened);
   wf(&w, (float)b->elites_spawned);
   {
     // The absolute pools, for the panel that shows numbers rather than bars.
@@ -536,7 +534,6 @@ int hf_bridge_snapshot(hf_bridge *br, float *f32, int f32_cap, int32_t *i32, int
     wf(&w, b->player.shield);
     wf(&w, b->player.shield_max);
   }
-  wf(&w, b->progression ? 1.0f : 0.0f);
 
   // ── ships ──
   int n_ships = 0;
@@ -940,14 +937,16 @@ bool hf_bridge_design_sprite(hf_bridge *br, int design_idx, int32_t meta[4], uin
   return sprite_read_rgba(br, d->sprite, out);
 }
 
-// ── the modal screens ────────────────────────────────────────────────────────
-
-// Strings cross back through `copy_out`, which is defined with the card names
-// further down: the picker needs it here because it names weapons that no card
-// is offering.
-static int copy_out(const char *src, char *out, int cap);
-
 // ── the mount picker ─────────────────────────────────────────────────────────
+//
+// The one screen the cards and the chests shared, and the one that outlives
+// them: nothing in the game hands a weapon over any more, so what is here is the
+// mechanic kept in reserve. See hf_battle_offer_weapon in battle.h.
+
+// Strings cross back through `copy_out`, which is defined below: the picker
+// needs it here because it names weapons by id, including ones the player does
+// not own.
+static int copy_out(const char *src, char *out, int cap);
 
 int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap) {
   if (!br->running || !out) return 0;
@@ -962,7 +961,7 @@ int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap) {
 
   out[0] = b->open_choosing ? 1 : 0;
   out[1] = waiting ? (int32_t)b->pending_weapon : (mod ? (int32_t)b->pending_mod : -1);
-  out[2] = mod ? HF_CARD_WEAPON_MOD : HF_CARD_WEAPON_NEW;
+  out[2] = mod ? HF_OFFER_MOD : HF_OFFER_WEAPON;
   out[3] = b->n_weapons;
   out[4] = HF_WEAPON_SLOTS;
   out[5] = pending_rgb ? pending_rgb[0] : 200;
@@ -981,7 +980,7 @@ int hf_bridge_fit_state(hf_bridge *br, int32_t *out, int cap) {
     const bool known = w->id < HF_WPN_COUNT;
     const hf_weapon_def *d = known ? &HF_WEAPONS[w->id] : NULL;
     r[0] = known ? (int32_t)w->id : -1;
-    r[1] = (int32_t)HF_CARD_WEAPON_NEW;
+    r[1] = (int32_t)HF_OFFER_WEAPON;
     r[2] = (int32_t)w->level;
     r[3] = d ? (int32_t)d->mount : 0;
     r[4] = d ? d->rgb[0] : 200;
@@ -1036,9 +1035,11 @@ bool hf_bridge_debug_fit(hf_bridge *br, int weapon_id) {
   if (!br->running) return false;
   if (weapon_id < 0 || weapon_id >= HF_WPN_COUNT) return false;
   if (!br->battle.player.design) return false;
-  br->battle.pending_weapon = (uint8_t)weapon_id;
-  br->battle.open_choosing = true;
-  return true;
+  // Through the real offer, not by setting the two fields: this is the only
+  // caller the offer path has, so it is the only thing that keeps it honest.
+  const int offered_before = (int)br->battle.mounts_offered;
+  hf_battle_offer_weapon(&br->battle, (hf_weapon_id)weapon_id);
+  return br->battle.mounts_offered != (uint32_t)offered_before;
 }
 
 bool hf_bridge_debug_wound(hf_bridge *br, float frac) {
@@ -1161,60 +1162,6 @@ bool hf_bridge_debug_shield(hf_bridge *br, const float *pose, int n) {
   return true;
 }
 
-// Fills one card's worth of interface data into `out`: the raw card, plus the
-// colour and rarity the table carries so the screen does not have to know the
-// weapon list.
-static void card_record(const hf_card *c, int32_t *out) {
-  out[0] = (int32_t)c->kind;
-  out[1] = (int32_t)c->id;
-  out[2] = (int32_t)c->level;
-  out[3] = (int32_t)c->slot;
-  const int *rgb = NULL;
-  int rarity = 0, max_level = 0;
-  if (c->kind == HF_CARD_PASSIVE) {
-    if (c->id < HF_PAS_COUNT) {
-      rgb = HF_PASSIVES[c->id].rgb;
-      max_level = HF_PASSIVES[c->id].max_level;
-    }
-  } else if (c->kind == HF_CARD_WEAPON_MOD) {
-    if (c->id < HF_WMOD_COUNT) rgb = HF_WMODS[c->id].rgb;
-    max_level = hf_card_max_level(c);
-  } else {
-    if (c->id < HF_WPN_COUNT) {
-      rgb = HF_WEAPONS[c->id].rgb;
-      rarity = (int)HF_WEAPONS[c->id].rarity;
-      max_level = HF_WEAPON_MAX_LEVEL;
-    }
-  }
-  out[4] = rgb ? rgb[0] : 200;
-  out[5] = rgb ? rgb[1] : 200;
-  out[6] = rgb ? rgb[2] : 200;
-  out[7] = rarity;
-  out[8] = max_level;
-}
-
-int hf_bridge_card_state(hf_bridge *br, int32_t *out, int cap) {
-  if (!br->running || !out) return 0;
-  const hf_battle *b = &br->battle;
-  const int need = HF_UI_CARD_HEADER + HF_UI_CARD_MAX * HF_UI_CARD_STRIDE;
-  if (cap < need) return 0;
-
-  const int n = b->choosing ? HF_CARD_CHOICES : 0;
-  out[0] = b->choosing ? 1 : 0;
-  out[1] = n;
-  out[2] = b->level;
-  out[3] = b->pending_levels;
-  out[4] = b->n_weapons;
-  for (int i = 0; i < n; i++) card_record(&b->cards[i], out + HF_UI_CARD_HEADER + i * HF_UI_CARD_STRIDE);
-  return need;
-}
-
-void hf_bridge_card_choose(hf_bridge *br, int index) {
-  if (!br->running || !br->battle.choosing) return;
-  if (index < 0 || index >= HF_CARD_CHOICES) return;
-  hf_battle_choose(&br->battle, index);
-}
-
 static int copy_out(const char *src, char *out, int cap) {
   if (!out || cap <= 0) return -1;
   if (!src) {
@@ -1230,32 +1177,6 @@ static int copy_out(const char *src, char *out, int cap) {
   return n;
 }
 
-int hf_bridge_card_name(hf_bridge *br, int index, char *out, int cap) {
-  if (!br->running || !br->battle.choosing) return -1;
-  if (index < 0 || index >= HF_CARD_CHOICES) return -1;
-  const hf_card *c = &br->battle.cards[index];
-  if (c->kind == HF_CARD_PASSIVE) {
-    return c->id < HF_PAS_COUNT ? copy_out(HF_PASSIVES[c->id].name, out, cap) : -1;
-  }
-  if (c->kind == HF_CARD_WEAPON_MOD) {
-    return c->id < HF_WMOD_COUNT ? copy_out(HF_WMODS[c->id].name, out, cap) : -1;
-  }
-  return c->id < HF_WPN_COUNT ? copy_out(HF_WEAPONS[c->id].name, out, cap) : -1;
-}
-
-int hf_bridge_card_desc(hf_bridge *br, int index, char *out, int cap) {
-  if (!br->running || !br->battle.choosing) return -1;
-  if (index < 0 || index >= HF_CARD_CHOICES) return -1;
-  const hf_card *c = &br->battle.cards[index];
-  if (c->kind == HF_CARD_PASSIVE) {
-    return c->id < HF_PAS_COUNT ? copy_out(HF_PASSIVES[c->id].desc, out, cap) : -1;
-  }
-  if (c->kind == HF_CARD_WEAPON_MOD) {
-    return c->id < HF_WMOD_COUNT ? copy_out(HF_WMODS[c->id].desc, out, cap) : -1;
-  }
-  return c->id < HF_WPN_COUNT ? copy_out(HF_WEAPONS[c->id].short_name, out, cap) : -1;
-}
-
 // The mod that the picker is asking about, by name and by what it does. The
 // picker is the same screen whether a weapon or a mod is waiting, so it asks the
 // same questions of a different table.
@@ -1267,46 +1188,6 @@ int hf_bridge_mod_name(int id, char *out, int cap) {
 int hf_bridge_mod_desc(int id, char *out, int cap) {
   if (id < 0 || id >= HF_WMOD_COUNT) return -1;
   return copy_out(HF_WMODS[id].desc, out, cap);
-}
-
-int hf_bridge_chest_state(hf_bridge *br, float *fo, int fcap, int32_t *io, int icap) {
-  if (!br->running || !fo || !io) return 0;
-  const hf_battle *b = &br->battle;
-  const int need_i = HF_UI_CHEST_IHEADER + HF_UI_CHEST_MAX_ITEMS * HF_UI_CHEST_STRIDE;
-  if (fcap < HF_UI_CHEST_FHEADER || icap < need_i) return 0;
-
-  fo[0] = b->open_t;
-  fo[1] = b->open_flash;
-
-  io[0] = b->opening ? 1 : 0;
-  io[1] = b->open_done ? 1 : 0;
-  io[2] = b->open_choosing ? 1 : 0;
-  io[3] = b->open_slot;
-  io[4] = b->opening ? b->open_loot.n : 0;
-  io[5] = b->open_loot.evolved ? 1 : 0;
-  io[6] = (int32_t)b->open_loot.evolved_from;
-  io[7] = (int32_t)b->open_loot.evolved_to;
-  io[8] = (int32_t)b->open_loot.evolved_slot;
-  io[9] = (int32_t)b->chests_opened;
-  for (int i = 0; i < io[4] && i < HF_UI_CHEST_MAX_ITEMS; i++) {
-    card_record(&b->open_loot.items[i], io + HF_UI_CHEST_IHEADER + i * HF_UI_CHEST_STRIDE);
-  }
-  return need_i;
-}
-
-int hf_bridge_chest_item_name(hf_bridge *br, int index, char *out, int cap) {
-  if (!br->running || !br->battle.opening) return -1;
-  if (index < 0 || index >= br->battle.open_loot.n) return -1;
-  const hf_card *c = &br->battle.open_loot.items[index];
-  if (c->kind == HF_CARD_PASSIVE) {
-    return c->id < HF_PAS_COUNT ? copy_out(HF_PASSIVES[c->id].name, out, cap) : -1;
-  }
-  return c->id < HF_WPN_COUNT ? copy_out(HF_WEAPONS[c->id].name, out, cap) : -1;
-}
-
-void hf_bridge_chest_confirm(hf_bridge *br, int choice) {
-  if (!br->running || !br->battle.opening) return;
-  hf_battle_confirm_chest(&br->battle, choice);
 }
 
 // ── sound ────────────────────────────────────────────────────────────────────

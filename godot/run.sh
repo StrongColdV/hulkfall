@@ -31,12 +31,6 @@ export XDG_DATA_HOME="$here/.godothome/data"
 export XDG_CONFIG_HOME="$here/.godothome/config"
 export XDG_CACHE_HOME="$here/.godothome/cache"
 export HF_META_PATH="$here/.godothome/hulkfall.save"
-# Cards and the experience bar are off while the tempo and the guns are being
-# settled: a screen that stops the world to ask a question nobody can answer yet
-# is a screen in the way. Levels are still earned; the offer is dropped. Delete
-# this line to have the progression back.
-export HF_CARDS=0
-
 use_gpu=0
 args=""
 for arg in "$@"; do

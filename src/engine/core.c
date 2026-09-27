@@ -110,8 +110,6 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
       .height = 900,
       .audio = false,
       .live = false,
-      .show_cards = false,
-      .show_chest = false,
       .named = false,
       .organic = false,
       .show_shock = false,
@@ -199,10 +197,6 @@ bool hf_args_parse(hf_args *a, int argc, char **argv) {
       a->mute = true;
     } else if (strcmp(arg, "--live") == 0) {
       a->live = true;
-    } else if (strcmp(arg, "--cards") == 0) {
-      a->show_cards = true;
-    } else if (strcmp(arg, "--chest") == 0) {
-      a->show_chest = true;
     } else if (strcmp(arg, "--bloom") == 0) {
       // Optional value: bare --bloom means the tuned default.
       if (i + 1 < argc && argv[i + 1][0] != '-') a->bloom = strtof(argv[++i], NULL);

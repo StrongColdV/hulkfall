@@ -57,15 +57,6 @@ typedef struct {
   // actually ships on — so a performance number is only meaningful with this
   // set, and a screenshot only matches the player's view with it too.
   bool live;
-  // Holds the upgrade screen open at the end of a headless run. A headless run
-  // normally picks its cards from the seeded stream so that it stays
-  // reproducible, which means the screen is never on camera; this is how it
-  // gets reviewed.
-  bool show_cards;
-  // Holds the chest reveal open at the end of a headless run, for the same
-  // reason show_cards exists: a headless run resolves its own chests, so the
-  // screen that is the whole point of them is never on camera.
-  bool show_chest;
   // Parade only: show the named hulls instead of the rolled fleet. The nine
   // hand-authored ships are the ones a player is supposed to recognise, so
   // there has to be a way to look at all of them at once — they are spread

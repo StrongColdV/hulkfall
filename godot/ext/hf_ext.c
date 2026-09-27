@@ -154,19 +154,11 @@ typedef enum {
   HF_M_SPRITE_TABLE_SIZE,
   HF_M_SNAPSHOT_CAPS,
   HF_M_SET_INTERACTIVE,
-  HF_M_CARD_STATE,
-  HF_M_CARD_NAME,
-  HF_M_CARD_DESC,
-  HF_M_CARD_CHOOSE,
-  HF_M_CHEST_STATE,
-  HF_M_CHEST_ITEM_NAME,
-  HF_M_CHEST_CONFIRM,
   HF_M_FIT_STATE,
   HF_M_FIT_PLACE,
   HF_M_WEAPON_NAME,
   HF_M_WEAPON_DESC,
-  // The same picker, asking about an elemental mod instead of a weapon: the mod
-  // names come from the same table the card names do.
+  // The same picker, asking about an elemental mod instead of a weapon.
   HF_M_MOD_NAME,
   HF_M_MOD_DESC,
   HF_M_PLAYER_MOUNTS,
@@ -252,13 +244,6 @@ static const hf_method_def METHODS[] = {
     // from the same header the writer uses is what keeps the two in step.
     {"snapshot_caps", HF_M_SNAPSHOT_CAPS, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
     {"set_interactive", HF_M_SET_INTERACTIVE, HF_V_VOID, 1, {HF_V_BOOL}, {"on"}},
-    {"card_state", HF_M_CARD_STATE, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
-    {"card_name", HF_M_CARD_NAME, HF_V_STRING, 1, {HF_V_INT}, {"index"}},
-    {"card_desc", HF_M_CARD_DESC, HF_V_STRING, 1, {HF_V_INT}, {"index"}},
-    {"card_choose", HF_M_CARD_CHOOSE, HF_V_VOID, 1, {HF_V_INT}, {"index"}},
-    {"chest_state", HF_M_CHEST_STATE, HF_V_INT, 2, {HF_V_PACKED_F32, HF_V_PACKED_I32}, {"floats", "ints"}},
-    {"chest_item_name", HF_M_CHEST_ITEM_NAME, HF_V_STRING, 1, {HF_V_INT}, {"index"}},
-    {"chest_confirm", HF_M_CHEST_CONFIRM, HF_V_VOID, 1, {HF_V_INT}, {"choice"}},
     // The mount picker: what the player's fit is, and where the weapon that is
     // waiting goes. See hf_bridge_fit_state.
     {"fit_state", HF_M_FIT_STATE, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
@@ -281,10 +266,13 @@ static const hf_method_def METHODS[] = {
     // Development only: shoots the bridge off the nearest enemy so the damage
     // model can be watched instead of ground out. See hf_bridge_debug_break.
     {"debug_break", HF_M_DEBUG_BREAK, HF_V_BOOL, 0, {HF_V_VOID}, {NULL}},
-    // The refusal: it answers the card screen, the chest and the mount picker,
-    // and it is the only answer on those three screens that takes nothing.
+    // The refusal: it answers the mount picker, and it is the only answer on
+    // that screen that takes nothing.
     {"decline", HF_M_DECLINE, HF_V_VOID, 0, {HF_V_VOID}, {NULL}},
     {"interactive", HF_M_INTERACTIVE, HF_V_BOOL, 0, {HF_V_VOID}, {NULL}},
+    // Buffer sizes the caller has to size before asking for anything: the fit
+    // and the hull's own mount list. The cards and the chest used to be first in
+    // this list; both are gone, and the two that remain are the picker's.
     {"ui_caps", HF_M_UI_CAPS, HF_V_INT, 1, {HF_V_PACKED_I32}, {"out"}},
     {"sound_count", HF_M_SOUND_COUNT, HF_V_INT, 0, {HF_V_VOID}, {NULL}},
     {"sound_render", HF_M_SOUND_RENDER, HF_V_INT, 2, {HF_V_INT, HF_V_PACKED_F32}, {"id", "out"}},
@@ -559,45 +547,6 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
       if (s->started) hf_bridge_set_interactive(&s->br, a[0].i != 0);
       return;
 
-    case HF_M_CARD_STATE: {
-      int32_t *out = i32_view(a[0].obj);
-      r->kind = HF_V_INT;
-      r->i = (s->started && out) ? hf_bridge_card_state(&s->br, out, HF_UI_CARD_CAP) : 0;
-      return;
-    }
-
-    case HF_M_CARD_NAME:
-    case HF_M_CARD_DESC: {
-      const int n = m->id == HF_M_CARD_NAME ? hf_bridge_card_name(&s->br, (int)a[0].i, s->text, sizeof s->text)
-                                            : hf_bridge_card_desc(&s->br, (int)a[0].i, s->text, sizeof s->text);
-      r->kind = HF_V_STRING;
-      r->s = n >= 0 ? s->text : "";
-      return;
-    }
-
-    case HF_M_CARD_CHOOSE:
-      if (s->started) hf_bridge_card_choose(&s->br, (int)a[0].i);
-      return;
-
-    case HF_M_CHEST_STATE: {
-      float *fo = f32_view(a[0].obj);
-      int32_t *io = i32_view(a[1].obj);
-      r->kind = HF_V_INT;
-      r->i = (s->started && fo && io) ? hf_bridge_chest_state(&s->br, fo, HF_UI_CHEST_FCAP, io, HF_UI_CHEST_ICAP) : 0;
-      return;
-    }
-
-    case HF_M_CHEST_ITEM_NAME: {
-      const int n = hf_bridge_chest_item_name(&s->br, (int)a[0].i, s->text, sizeof s->text);
-      r->kind = HF_V_STRING;
-      r->s = n >= 0 ? s->text : "";
-      return;
-    }
-
-    case HF_M_CHEST_CONFIRM:
-      if (s->started) hf_bridge_chest_confirm(&s->br, (int)a[0].i);
-      return;
-
     case HF_M_FIT_STATE: {
       int32_t *out = i32_view(a[0].obj);
       r->kind = HF_V_INT;
@@ -808,14 +757,11 @@ static void hf_exec(hf_sim *s, const hf_method_def *m, const hf_value *a, hf_val
     case HF_M_UI_CAPS: {
       int32_t *out = i32_view(a[0].obj);
       if (out) {
-        out[0] = HF_UI_CARD_CAP;
-        out[1] = HF_UI_CHEST_ICAP;
-        out[2] = HF_UI_CHEST_FCAP;
-        out[3] = HF_UI_FIT_CAP;
-        out[4] = HF_MOUNT_CAP;
+        out[0] = HF_UI_FIT_CAP;
+        out[1] = HF_MOUNT_CAP;
       }
       r->kind = HF_V_INT;
-      r->i = out ? 5 : 0;
+      r->i = out ? 2 : 0;
       return;
     }
 

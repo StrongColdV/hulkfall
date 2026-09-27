@@ -358,13 +358,6 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   memset(b, 0, sizeof *b);
   b->seed = seed;
   b->bot = bot ? bot : "idle";
-  {
-    // HF_CARDS=0 hides the card screens and the experience bar with them: the
-    // level is still earned and still counted, the upgrade is refused. Set by
-    // the launcher, read once per run, and the default is the game's own.
-    const char *e = SDL_getenv("HF_CARDS");
-    b->progression = !(e && e[0] == '0');
-  }
   // Nothing is waiting for a mount. Zero is a real mod (`MINI BLAST`) and a real
   // weapon (`AUTOCANNON`), so "none" has to be said out loud.
   b->pending_mod = HF_WMOD_COUNT;
@@ -389,9 +382,7 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
   hf_strike_pool_init(&b->strikes);
   hf_enemy_pool_init(&b->enemies);
   hf_loot_pool_init(&b->loot);
-  hf_chest_pool_init(&b->chests);
   hf_stats_recompute(&b->stats, b->passives);
-  b->stats_prev = b->stats;
   b->level = 1;
   b->xp = 0.0f;
   b->xp_next = 12.0f;
@@ -597,24 +588,12 @@ bool hf_battle_init(hf_battle *b, SDL_Renderer *ren, uint64_t seed, const char *
     hf_ship_scale(&b->player, b->bonus.module_mul, b->bonus.shield_mul, b->bonus.shield_mul);
   }
   for (int i = 0; i < b->bonus.headstart_levels; i++) {
-    b->pending_levels++;
     b->levels_gained++;
   }
   if (b->bonus.headstart_levels > 0) {
     // The banked levels are spent immediately, from the run's own stream, so a
     // head start is still deterministic.
     b->level += b->bonus.headstart_levels;
-    // And the offer only when there are cards in this run. Without that test the
-    // card screen opened at the start of *every* run for anyone who had put
-    // salvage into the head-start track — measured, `HF_CARDS=0` set by the
-    // launcher and a card screen on screen anyway, because the flag was honoured
-    // by the level-up path and not by this one. The levels are still taken and
-    // still counted; only the offer is dropped, which is what the switch says it
-    // does.
-    if (b->progression) {
-      hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
-      b->choosing = true;
-    }
   }
 
   b->zoom = 1.35f;
@@ -1760,31 +1739,17 @@ static void tick_drones(hf_battle *b, SDL_Renderer *ren, float dt) {
   }
 }
 
-// Defined with the rest of the progression code below; the chest screen needs
-// both the moment it applies an item.
-static void apply_stats(hf_battle *b);
-
-// ── the chest screen ─────────────────────────────────────────────────────────
-
-// Seconds each item takes to resolve: a stretch of flickering names, then the
-// lock. Long enough to be a moment, short enough that a three-roll chest does
-// not become a cutscene.
-#define HF_CHEST_ITEM_TIME 0.95f
-#define HF_CHEST_SPIN_TIME 0.62f
-
-// Applies one item. Kept apart from the reveal so that the reveal can run at
-// its own pace without caring what the items do.
-// A new weapon is not put anywhere by the game: the player chooses the mount,
-// and the world stops while they do.
+// ── the mount picker ─────────────────────────────────────────────────────────
 //
-// Both ways in come through here — a level-up card and a chest — because a
-// weapon that arrives by a different route must not arrive by a different rule.
-// It did. The chest asked which mount when the fit had room to spare, and only
-// when there was room to spare; the card took the next free mount without
-// asking at all, and once the six mounts were full it threw the card away and
-// said nothing. That is the "module selection does not work" report, and it was
-// two different implementations of one decision.
-static void offer_weapon(hf_battle *b, hf_weapon_id id) {
+// A weapon is not put anywhere by the game: the player chooses the mount, and
+// the world stops while they do. This is the mechanic that was asked for.
+//
+// It has no driver of its own at the moment. The two ways in were a chest item
+// and a level-up card, and both of those are gone; the offer below is kept
+// deliberately, so the mechanic waits in reserve rather than being cut out with
+// the screens that used to reach it. The screenshot path in the bridge
+// (hf_bridge_debug_fit) is what exercises it today.
+void hf_battle_offer_weapon(hf_battle *b, hf_weapon_id id) {
   b->pending_weapon = (uint8_t)id;
   b->pending_mod = HF_WMOD_COUNT;
   b->open_choosing = true;
@@ -1800,41 +1765,11 @@ static void offer_weapon(hf_battle *b, hf_weapon_id id) {
 // decision, and the two guns the player is choosing between are usually not
 // alike — a rotary that has already spun up, a main gun that fires once a
 // second, a flak mount that is there for the aircraft.
-static void offer_mod(hf_battle *b, uint8_t mod) {
+void hf_battle_offer_mod(hf_battle *b, uint8_t mod) {
   b->pending_mod = mod;
   b->pending_weapon = HF_WPN_COUNT;
   b->open_choosing = true;
   b->mounts_offered++;
-}
-
-static void apply_chest_item(hf_battle *b, const hf_card *c) {
-  switch (c->kind) {
-    case HF_CARD_WEAPON_NEW:
-      // Which mount is half of what the weapon does, so the player picks it —
-      // whether the fit is empty, has room to spare, or is full and something
-      // has to be given up. See offer_weapon.
-      offer_weapon(b, (hf_weapon_id)c->id);
-      break;
-    case HF_CARD_WEAPON_UP:
-      for (int i = 0; i < b->n_weapons; i++) {
-        if (b->weapons[i].id != c->id) continue;
-        if (b->weapons[i].level < HF_WEAPON_MAX_LEVEL) b->weapons[i].level++;
-        break;
-      }
-      break;
-    case HF_CARD_WEAPON_MOD:
-      // Chests roll weapons and passives and do not hand out mods, but the
-      // switch is total on purpose: a mod card that reached this path would
-      // otherwise fall into the default and increment a *passive* by a mod id.
-      offer_mod(b, c->id);
-      break;
-    case HF_CARD_PASSIVE:
-    default:
-      if (b->passives[c->id] < HF_PASSIVES[c->id].max_level) b->passives[c->id]++;
-      hf_stats_recompute(&b->stats, b->passives);
-      apply_stats(b);
-      break;
-  }
 }
 
 // Installs the pending weapon in the mount the player picked.
@@ -1905,32 +1840,6 @@ static int bot_mount_choice(const hf_battle *b) {
   return worst;
 }
 
-void hf_battle_open_chest(hf_battle *b, int chest_index) {
-  if (b->opening || chest_index < 0 || chest_index >= HF_CHEST_MAX) return;
-  hf_chest *c = &b->chests.items[chest_index];
-  if (!c->alive) return;
-
-  // The chest is consumed here, not on confirmation: a chest cannot be
-  // reopened by closing the screen.
-  c->alive = false;
-  if (b->chests.live > 0) b->chests.live--;
-  b->chests.opened++;
-
-  int levels[HF_WEAPON_SLOTS];
-  for (int i = 0; i < b->n_weapons; i++) levels[i] = b->weapons[i].level;
-
-  hf_chest_roll(&b->open_loot, &b->rng, b->weapons, b->n_weapons, levels, b->passives, c->rolls, b->stats.luck);
-
-  b->opening = true;
-  b->open_t = 0.0f;
-  b->open_shown = 0;
-  b->open_done = false;
-  b->open_flash = 1.0f;
-  b->open_choosing = false;
-  b->chests_opened++;
-  hf_snd_play(HF_SND_LEVEL_UP);
-}
-
 // The picker's answer when what is waiting is a mod: the gun that gets it.
 //
 // Only a gun that exists can carry one — a mod is not a reason for the fit to
@@ -1948,8 +1857,8 @@ static void place_pending_mod(hf_battle *b, int slot) {
 }
 
 // The picker's answer: the mount the player chose for the weapon that is
-// waiting. One entry point for both routes into the picker — a chest item and a
-// level-up card — because it is one screen, and it was two half-screens.
+// waiting. One entry point, because it is one screen — it was two half-screens,
+// one for a chest item and one for a card, and they disagreed about a full fit.
 void hf_battle_place_weapon(hf_battle *b, int slot) {
   if (!b->open_choosing) return;
   if (b->pending_mod < HF_WMOD_COUNT) place_pending_mod(b, slot);
@@ -1958,216 +1867,38 @@ void hf_battle_place_weapon(hf_battle *b, int slot) {
   hf_snd_play(HF_SND_UI_CLICK);
 }
 
-// Refusing what was offered.
+// Refusing the weapon that was offered.
 //
-// With six mounts full — which is where every run ends up — a chest weapon, a
-// weapon card and a weapon evolution all cost a gun, and every answer on every
-// one of those screens took something. "Give me the option to refuse" was the
-// report, and it is exact: the card screen had three answers and all three were
-// yes.
+// With every mount full — which is where every run ends up — installing a
+// weapon costs a gun, so every answer on the screen took something. "Give me the
+// option to refuse" was the report, and it is exact: the screen had three
+// answers and all three were yes.
 //
-// The refusal is honest about what it costs. A refused card spends the level it
-// was offered for — banking it would turn a refusal into a saving, and a run
-// could then hoard levels and spend them all at the end. A refused weapon is
-// thrown away.
+// A refused weapon is thrown away, which is honest about what the refusal is.
 void hf_battle_decline(hf_battle *b) {
-  if (b->open_choosing) {
-    // The picker: throw the weapon away and install nothing. A chest reveal
-    // behind it carries on from where it stopped — the chest was not refused,
-    // that one item was — and its clock is left exactly where the picker froze
-    // it, so the next item still gets its own spin.
-    b->pending_weapon = HF_WPN_COUNT;
-    b->pending_mod = HF_WMOD_COUNT;
-    b->open_choosing = false;
-    hf_snd_play(HF_SND_UI_CLICK);
-    return;
-  }
-  if (b->choosing) {
-    b->pending_levels--;
-    if (b->pending_levels > 0) {
-      hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
-    } else {
-      b->choosing = false;
-    }
-    hf_snd_play(HF_SND_UI_CLICK);
-    return;
-  }
-  if (b->opening && b->open_done) {
-    // The reveal is over and the screen is only waiting to be closed.
-    b->opening = false;
-    hf_snd_play(HF_SND_UI_CLICK);
-  }
-}
-
-void hf_battle_confirm_chest(hf_battle *b, int choice) {
-  if (!b->opening) return;
-  if (b->open_choosing) {
-    hf_battle_place_weapon(b, choice);
-    // Everything after the weapon still has to resolve.
-    b->open_t = (float)(b->open_shown + 1) * HF_CHEST_ITEM_TIME;
-    return;
-  }
-  if (!b->open_done) {
-    // A keypress skips ahead to the next lock rather than to the end: the
-    // player can hurry the reveal, not skip it.
-    const int next = b->open_shown + 1;
-    b->open_t = (float)next * HF_CHEST_ITEM_TIME + HF_CHEST_SPIN_TIME;
-    return;
-  }
-  b->opening = false;
+  if (!b->open_choosing) return;
+  b->pending_weapon = HF_WPN_COUNT;
+  b->pending_mod = HF_WMOD_COUNT;
+  b->open_choosing = false;
   hf_snd_play(HF_SND_UI_CLICK);
-}
-
-// Advances the reveal. Runs only while the screen is up.
-static void tick_chest_screen(hf_battle *b, float dt) {
-  if (b->open_flash > 0.0f) b->open_flash = fmaxf(0.0f, b->open_flash - dt * 2.6f);
-  if (b->open_choosing || b->open_done) return;
-
-  // The suspense is for the player. A headless run is not watching, so it is
-  // not going to spend eight seconds of simulated time per chest on a reveal
-  // nobody sees — that time is real work for every long test in the suite.
-  b->open_t += b->interactive ? dt : dt * 8.0f;
-  const int total = b->open_loot.n + (b->open_loot.evolved ? 1 : 0);
-
-  // Lock in every item whose moment has passed. A loop rather than an if, so a
-  // long frame cannot leave the reveal stuck between two items.
-  while (b->open_shown < total) {
-    const float lock_at = (float)b->open_shown * HF_CHEST_ITEM_TIME + HF_CHEST_SPIN_TIME;
-    if (b->open_t < lock_at) break;
-
-    const bool evo_slot = b->open_loot.evolved && b->open_shown == 0;
-    if (evo_slot) {
-      // The jackpot: the weapon is replaced in place, keeping its slot.
-      const uint8_t slot = b->open_loot.evolved_slot;
-      if (slot < HF_WEAPON_SLOTS) hf_weapon_init(&b->weapons[slot], (hf_weapon_id)b->open_loot.evolved_to);
-      hf_snd_play(HF_SND_BOSS_ARRIVE);
-      b->shake = fmaxf(b->shake, 0.35f);
-    } else {
-      const int idx = b->open_shown - (b->open_loot.evolved ? 1 : 0);
-      if (idx >= 0 && idx < b->open_loot.n) apply_chest_item(b, &b->open_loot.items[idx]);
-    }
-    b->open_flash = 1.0f;
-    b->open_shown++;
-    if (b->open_choosing) return; // the player has a decision to make
-  }
-
-  if (b->open_shown >= total) b->open_done = true;
 }
 
 // ── progression ──────────────────────────────────────────────────────────────
-
-// Applies the recomputed stats to the live player.
-//
-// Everything is scaled as a ratio against the previous totals, so that taking
-// a card mid-fight does not repair the ship. A module at half health stays at
-// half health; it just has more health to be at half of.
-static void apply_stats(hf_battle *b) {
-  hf_ship *p = &b->player;
-
-  const float sh_ratio = b->stats_prev.shield_mul > 0.0f ? b->stats.shield_mul / b->stats_prev.shield_mul : 1.0f;
-  const float ar_ratio = b->stats_prev.armor_mul > 0.0f ? b->stats.armor_mul / b->stats_prev.armor_mul : 1.0f;
-  const float md_ratio = b->stats_prev.module_mul > 0.0f ? b->stats.module_mul / b->stats_prev.module_mul : 1.0f;
-
-  if (sh_ratio != 1.0f) {
-    const float frac = p->shield_max > 0.0f ? p->shield / p->shield_max : 1.0f;
-    p->shield_max *= sh_ratio;
-    p->shield = p->shield_max * frac;
-  }
-  if (ar_ratio != 1.0f) {
-    // Per plate, so a hull that has already lost plating somewhere does not get
-    // it back by taking an upgrade — and so the aggregate cannot drift away
-    // from what the modules are actually carrying.
-    const int nmods_now = p->design ? p->design->n_mods : 0;
-    p->armor_max *= ar_ratio;
-    for (int i = 0; i < nmods_now; i++) {
-      p->armor_mod_max[i] *= ar_ratio;
-      p->armor_mod[i] *= ar_ratio;
-    }
-    hf_ship_refresh_armor(p);
-  }
-  if (md_ratio != 1.0f) {
-    for (int i = 0; i < p->design->n_mods; i++) {
-      if (!p->alive[i]) continue;
-      const int base = p->design->mods[i].hp_max;
-      int new_max = (int)((float)base * b->stats.module_mul + 0.5f);
-      if (new_max > 255) new_max = 255;
-      if (new_max < 1) new_max = 1;
-      // Current hit points keep the same fraction of the new maximum.
-      const int cur = p->hp[i];
-      int scaled = (int)((float)cur * md_ratio + 0.5f);
-      if (scaled > new_max) scaled = new_max;
-      if (scaled < 1) scaled = 1;
-      p->hp[i] = (uint8_t)scaled;
-    }
-  }
-
-  b->stats_prev = b->stats;
-  b->pickup_radius = b->stats.pickup_radius;
-}
-
-void hf_battle_choose(hf_battle *b, int card_index) {
-  if (!b->choosing || card_index < 0 || card_index >= HF_CARD_CHOICES) return;
-  // A weapon waiting for a mount owns the decision. Answering a second card
-  // while the first weapon is still in the air overwrote `pending_weapon`, and
-  // the weapon the player had already been granted went nowhere: the picker is
-  // answered first, then the next card.
-  if (b->open_choosing) return;
-  hf_snd_play(HF_SND_UI_CLICK);
-
-  const hf_card c = b->cards[card_index];
-  switch (c.kind) {
-    case HF_CARD_WEAPON_NEW:
-      offer_weapon(b, (hf_weapon_id)c.id);
-      break;
-    case HF_CARD_WEAPON_UP:
-      // A weapon upgrade targets the slot holding that weapon, not the slot
-      // the card happened to be generated for.
-      for (int i = 0; i < b->n_weapons; i++) {
-        if (b->weapons[i].id != c.id) continue;
-        if (b->weapons[i].level < HF_WEAPON_MAX_LEVEL) b->weapons[i].level++;
-        if (b->weapons[i].id == HF_WPN_DRONES) ensure_drones(b, &b->weapons[i]);
-        break;
-      }
-      break;
-    case HF_CARD_PASSIVE:
-    default:
-      if (b->passives[c.id] < HF_PASSIVES[c.id].max_level) b->passives[c.id]++;
-      hf_stats_recompute(&b->stats, b->passives);
-      apply_stats(b);
-      break;
-    case HF_CARD_WEAPON_MOD:
-      offer_mod(b, c.id);
-      break;
-  }
-
-  b->pending_levels--;
-  if (b->pending_levels > 0) {
-    hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
-  } else {
-    b->choosing = false;
-  }
-}
 
 static void gain_xp(hf_battle *b, float amount) {
   b->xp += amount * b->stats.xp_mul;
   while (b->xp >= b->xp_next) {
     b->xp -= b->xp_next;
-    // The curve is gentle on purpose: a run should reach level forty or so,
-    // which only works if the threshold does not explode.
-    // 1.13 made a twenty-minute run worth seven levels, which is not a build,
-    // it is a rounding error: the whole point of the loop is that the player
-    // makes dozens of choices and can see the ship they have assembled. 1.065
-    // puts a full run at thirty-odd levels, which is roughly what the upgrade
-    // pool can absorb (six weapons to level eight, nine passives to five).
+    // The curve is left exactly as it was. 1.13 put a twenty-minute run at
+    // seven levels and 1.065 puts it at thirty-odd, and the number still has a
+    // reader: the level is what the summary screen reports and what the payout
+    // for a finished run is scaled by. What it no longer has is a spender —
+    // the cards that used to be bought with a level are gone — so the curve is
+    // kept rather than retuned, and a run's level is now a record of how much
+    // fighting it did.
     b->xp_next *= 1.065f;
     b->level++;
-    b->pending_levels++;
     b->levels_gained++;
-  }
-  if (b->pending_levels > 0 && !b->choosing) {
-    hf_snd_play(HF_SND_LEVEL_UP);
-    b->choosing = true;
-    hf_cards_build(b->cards, &b->rng, b->weapons, b->n_weapons, b->passives);
   }
 }
 
@@ -2950,18 +2681,6 @@ static void reap_enemies(hf_battle *b, SDL_Renderer *ren) {
       hf_loot_drop(&b->loot, &b->rng, e->ship.x, e->ship.y, value, kind, pieces);
     }
 
-    // A chest, before the wreck is cleared: elites sometimes, bosses always.
-    // The elite chance is where luck earns its slot — at no luck roughly one
-    // elite in six pays out, at full luck better than one in two.
-    {
-      const bool boss = e->tier == HF_TIER_BOSS;
-      const float chance = boss ? 1.0f : 0.16f + b->stats.luck * 1.4f;
-      if (boss || hf_rng_chance(&b->rng, chance)) {
-        const int rolls = boss ? 3 : (1 + (hf_rng_f(&b->rng) < b->stats.luck * 0.8f ? 1 : 0));
-        hf_chest_drop(&b->chests, &b->rng, e->ship.x, e->ship.y, rolls);
-      }
-    }
-
     if (e->tier == HF_TIER_BOSS) {
       // A boss coming apart is the payoff for the whole phase, and the run's
       // only growth moment: the player's hull goes up a class.
@@ -3308,97 +3027,18 @@ static void spawn_wave(hf_battle *b, SDL_Renderer *ren) {
   }
 }
 
+// The mount picker stops the world while the player answers it, for the same
+// reason the screens that used to open it did: a weapon installed while the
+// fight carries on is a weapon installed by accident.
+//
+// Nothing hands a weapon over any more, so a real run never reaches this — see
+// the note above hf_battle_offer_weapon. The screenshot path opens the picker on
+// purpose, and a run with it up still has to stand still.
 void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
-  // The card screen stops the world. That pause is the genre's punctuation:
-  // the fight halts, the player reads three lines and makes one decision, and
-  // the fight resumes. Nothing else in the run works that way, which is why it
-  // is worth the interruption.
-  // The chest screen stops the world for the same reason the card screen does,
-  // and it stops it while the player is looking at it rather than before.
-  if (b->opening) {
-    tick_chest_screen(b, dt);
-
-    // A headless run resolves its own chests, the same way it picks its own
-    // cards: from a rule rather than from a person, and deterministically, so
-    // the same seed still produces the same run. Without this the run simply
-    // stops at the first chest and every long test measures the pause instead
-    // of the game.
-    if (!b->interactive) {
-      if (b->open_choosing) {
-        hf_battle_place_weapon(b, bot_mount_choice(b));
-      } else if (b->open_done) {
-        hf_battle_confirm_chest(b, 0);
-      }
-    }
-
-    hf_fx_tick(&b->fx, dt);
-    return;
-  }
-
-  // The mount picker with no chest behind it: a level-up card handed the player
-  // a weapon. It stops the world exactly as the other two screens do — the
-  // weapon that arrives from a card used to be installed without asking and
-  // without a pause, which is half of why the picker looked broken.
   if (b->open_choosing) {
     if (!b->interactive) hf_battle_place_weapon(b, bot_mount_choice(b));
     hf_fx_tick(&b->fx, dt);
     return;
-  }
-
-  if (b->choosing) {
-    if (!b->progression) {
-      // No cards in this run: the level is taken and the offer is dropped.
-      b->choosing = false;
-      return;
-    }
-    if (b->interactive) return; // waiting on a person
-    // A headless run picks from its own seeded stream, so the same seed still
-    // produces the same run and the same build.
-    //
-    // HF_NO_CARDS refuses every card. It exists to answer the one balance
-    // question the other bots cannot: whether the build matters at all. A run
-    // that survives without taking a single upgrade is a run where the choices
-    // are decoration.
-    static int no_cards = -1;
-    if (no_cards < 0) {
-      const char *e = SDL_getenv("HF_NO_CARDS");
-      no_cards = (e && e[0] == '1') ? 1 : 0;
-    }
-    int guard = 0;
-    while (b->choosing && guard++ < 64) {
-      if (no_cards) {
-        // Decline it. The level is still gained and still counted; the upgrade
-        // is what is refused.
-        b->choosing = false;
-        continue;
-      }
-      // A bot has no build to spend a mod on: pointing one at a gun is a decision
-      // about what the *fit* is for, and the bot's fit is whatever the cards
-      // happened to hand it.
-      //
-      // The pick stays random over the three offers, exactly as it was before
-      // mods existed. A bot that refused mod cards outright was tried and
-      // measured: it moved the duel bot's build enough that no capital broke up
-      // in twelve runs any more (the fuse guard in hf_bridge_check), which is a
-      // statement about the bot rather than about the mods. HF_BOT_MODS=1 forces
-      // the other extreme — a run that takes every mod it is offered — which is
-      // how the mods themselves get measured.
-      static int bot_mods = -1;
-      if (bot_mods < 0) {
-        const char *e = SDL_getenv("HF_BOT_MODS");
-        bot_mods = (e && e[0] == '1') ? 1 : 0;
-      }
-      int pick = hf_rng_int(&b->rng, 0, HF_CARD_CHOICES - 1);
-      if (bot_mods) {
-        for (int i = 0; i < HF_CARD_CHOICES; i++) {
-          if (b->cards[i].kind == HF_CARD_WEAPON_MOD) {
-            pick = i;
-            break;
-          }
-        }
-      }
-      hf_battle_choose(b, pick);
-    }
   }
 
   b->tick++;
@@ -3552,12 +3192,6 @@ void hf_battle_tick(hf_battle *b, SDL_Renderer *ren, float dt) {
 
   reap_enemies(b, ren);
   spawn_wave(b, ren);
-
-  // Chests on the field, and the one under the player.
-  {
-    const int touched = hf_chest_tick(&b->chests, dt, b->player.x, b->player.y, 42.0f);
-    if (touched >= 0) hf_battle_open_chest(b, touched);
-  }
 
   tick_drones(b, ren, dt);
 
