@@ -4395,6 +4395,28 @@ static void test_yard_player(hf_gfx *g) {
         "yard player: her main gun is in the turret, which is the first mount");
   check(b.weapons[1].id == HF_WPN_MG && b.weapons[2].id == HF_WPN_MG,
         "yard player: and a machine gun in each of the two stern nests");
+
+  // И наводятся на любой румб. Проверка идёт по исходу, а не по числу в JSON:
+  // для каждого орудия перебираются румбы через пятнадцать градусов, включая
+  // строго за корму, и каждый обязан попадать в поле огня. Число в JSON может
+  // быть каким угодно — важно, что в него попадает.
+  {
+    const float PI = 3.14159265f;
+    const hf_ship_design *pd = b.player.design;
+    int guns = 0, blocked = 0, astern = 0;
+    for (int i = 0; i < pd->n_hardpoints; i++) {
+      const hf_hardpoint *hp = &pd->hardpoints[i];
+      if (hp->arc <= 0.0f) continue;
+      guns++;
+      for (int deg = 0; deg < 360; deg += 15) {
+        if (!hf_field_in_arc((float)deg * PI / 180.0f, hp->bearing, hp->arc)) blocked++;
+      }
+      if (hf_field_in_arc(PI, hp->bearing, hp->arc)) astern++;
+    }
+    check(guns == 3, "yard player: three guns to lay");
+    check(blocked == 0, "yard player: and every one of them bears on any bearing, not only forward");
+    check(astern == 3, "yard player: including straight astern, which is what 360 was asked for");
+  }
   // The reserve hull is still there for a roster that has nothing, and it names
   // no drawing — which is how a run told to fly it gets a generated ship.
   // The patches themselves: three of them, the turret's as big as the barbette,

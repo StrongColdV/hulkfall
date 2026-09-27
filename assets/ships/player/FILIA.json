@@ -33,7 +33,7 @@
       "r": 16.0,
       "side": 0,
       "bearing": 0.001,
-      "arc": 2.6,
+      "arc": 3.14159,
       "barrels": 2,
       "sep": 42.0,
       "traverse": 2.2,
@@ -51,6 +51,7 @@
       "reach": 164.04,
       "role": "turret",
       "why": "a mount: her own drawing, extracted by tools/filia-mounts.py",
+          "arc_why": "просьба: орудия «Филии» наводятся на любой румб, полный круг; это решение игрока, а не замер по её листу",
       "art_scale": 1.0
     },
     {
@@ -60,7 +61,7 @@
       "r": 9.0,
       "side": -1,
       "bearing": 0.002,
-      "arc": 0.95,
+      "arc": 3.14159,
       "barrels": 1,
       "traverse": 5.0,
       "vis": {
@@ -77,6 +78,7 @@
       },
       "reach": 60.01,
       "why": "a mount: her own drawing, extracted by tools/filia-mounts.py",
+          "arc_why": "просьба: орудия «Филии» наводятся на любой румб, полный круг; это решение игрока, а не замер по её листу",
       "art_scale": 0.9
     },
     {
@@ -86,7 +88,7 @@
       "r": 9.0,
       "side": 1,
       "bearing": -0.0086,
-      "arc": 0.95,
+      "arc": 3.14159,
       "barrels": 1,
       "traverse": 5.0,
       "vis": {
@@ -103,6 +105,7 @@
       },
       "reach": 60.05,
       "why": "a mount: her own drawing, extracted by tools/filia-mounts.py",
+          "arc_why": "просьба: орудия «Филии» наводятся на любой румб, полный круг; это решение игрока, а не замер по её листу",
       "art_scale": 0.9
     },
     {
