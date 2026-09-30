@@ -88,7 +88,18 @@ dist/
 yard/*
 !yard/filia-work/
 
-# Godot's per-asset import stubs for screenshots taken by hand. The PNGs are
-# committed as evidence; the `.import` beside each one names a `.godot/` cache
-# entry, which is not.
+# ── frames and evidence ──────────────────────────────────────────────────────
+#
+# `shots/` and `godot/shots/` are working directories, not archives. The game
+# writes debug frames into `godot/shots/` on demand (`battle.gd:1786` writes
+# `res://shots/dbg-normal-N.png`), the shipyard writes beside its drawings, and
+# every image Godot sees gets an import stub naming a `.godot/` cache entry.
+# None of that is worth a commit.
+#
+# What *is* tracked there is the small set of frames a document actually cites —
+# those are the evidence a change is accepted by, and they are tracked on
+# purpose. An uncited frame is not ignored by a blanket rule, because a blanket
+# rule is how three hundred of them accumulated: a frame becomes evidence by
+# being named in a document, and until then it is output.
+godot/shots/dbg-*.png
 godot/shots/*.import

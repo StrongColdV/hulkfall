@@ -1,0 +1,77 @@
+# The gate, on a machine that is not yours.
+#
+# `./verify.sh quick` is the whole of it, deliberately. The C build has to stay
+# warning-free, the self-test invariants have to hold, the same seed has to
+# produce the same pixels in both builds, and the generated files have to still
+# match their sources. A CI that checks something *else* would be a second gate,
+# and this project has already paid once for a check that could not fail.
+#
+# `quick` still needs the Godot editor: it runs `--import` to build the global
+# class cache and then `--check-only` over every script. Only the renders are
+# skipped, and those need a GPU this runner does not have. So the engine is
+# fetched here, through the same `make setup` a person runs, which verifies both
+# the archive and the unpacked binary against pinned hashes — a cache that
+# returns something else is refused rather than used.
+#
+# UNPROVEN. This file was written on a machine with no runner, so it has never
+# executed. Watch the first few pull requests instead of trusting it, and treat
+# a green run as the first real evidence that it works.
+name: verify
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # SDL3 is not in the runner's archive at a version this project accepts,
+      # and the version matters: the engine is pinned here the same way Godot
+      # is, so a local pass and a CI pass mean the same thing.
+      - name: Cache SDL3
+        id: sdl3
+        uses: actions/cache@v4
+        with:
+          path: ~/sdl3
+          key: sdl3-3.4.16-linux
+
+      - name: Build SDL3 3.4.16
+        if: steps.sdl3.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          curl -sSL -o /tmp/sdl3.tar.gz \
+            https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz
+          tar xf /tmp/sdl3.tar.gz -C /tmp
+          cmake -S /tmp/SDL3-3.4.16 -B /tmp/sdl3-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/sdl3" \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_TESTS=OFF
+          cmake --build /tmp/sdl3-build -j"$(nproc)"
+          cmake --install /tmp/sdl3-build
+
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev python3 imagemagick
+
+      # 75 MB in, 140 MB out. Cached because the download is the slowest step
+      # and the content never changes; `make setup` re-checks the hash anyway,
+      # so a bad cache costs a message rather than a wrong run.
+      - name: Cache the Godot engine
+        uses: actions/cache@v4
+        with:
+          path: godot/godot
+          key: godot-4.7.2-stable-linux
+
+      - name: Fetch the Godot engine
+        run: make setup
+
+      - name: Verify
+        run: |
+          export PKG_CONFIG_PATH="$HOME/sdl3/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          pkg-config --modversion sdl3
+          ./verify.sh quick

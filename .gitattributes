@@ -1,0 +1,27 @@
+# How git treats the files in this repository.
+#
+# The project is developed on Linux and only Linux, but a checkout with
+# core.autocrlf=true — the default of several Windows git installs — rewrites
+# line endings on the way in. That is fatal here in a way it is not in most
+# projects: `verify.sh` is `#!/bin/sh`, and a carriage return at the end of the
+# interpreter line makes it unrunnable for reasons that have nothing to do with
+# the change being tested.
+* text=auto eol=lf
+
+# Binary, stated rather than detected. Git's heuristic is good, but it runs on
+# every diff of every one of these and being wrong is expensive.
+*.png  binary
+*.wav  binary
+*.ogg  binary
+*.zip  binary
+*.tpz  binary
+*.exe  binary
+*.dll  binary
+*.psd  binary
+*.ttf  binary
+
+# Generated, not written. `make hulls` rewrites both of these from the drawings
+# in assets/hulls/, and `make check-hulls` fails when they are stale — so a diff
+# here is a redraw, not an edit, and it should not dominate a pull request.
+src/game/hull_art_data.inc  linguist-generated=true
+src/game/hull_art_rows.inc  linguist-generated=true

@@ -3,6 +3,7 @@
 #
 #   make            build ./hulkfall
 #   make run        build and play
+#   make setup      fetch the Godot engine, which a fresh clone does not have
 #   make shot       render a deterministic headless frame into shots/
 #   make test       run the invariant self-tests
 #   make bench      measure tick cost under load
@@ -43,7 +44,7 @@ else
 endif
 CFLAGS += $(PKG_CFLAGS)
 
-.PHONY: all run shot test bench clean shots hulls check-hulls
+.PHONY: all setup run shot test bench clean shots hulls check-hulls
 
 all: $(TARGET)
 
@@ -55,6 +56,14 @@ $(TARGET): $(OBJ)
 
 run: $(TARGET)
 	./$(TARGET)
+
+# A fresh clone has no Godot. The engine is 140 MB, downloaded rather than
+# built, and `.gitignore` keeps it out of every commit — so a checkout is one
+# command short of runnable, and this is that command. It checks the archive and
+# the unpacked engine against pinned hashes instead of trusting the network.
+# See tools/fetch-engine.sh for where those pins came from.
+setup:
+	@tools/fetch-engine.sh
 
 # A deterministic frame: same seed always renders the same image.
 SEED ?= 7

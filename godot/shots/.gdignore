@@ -1,0 +1,9 @@
+# Godot scans every directory of a project for resources, and imports every
+# image it finds. This one is not project content: it is where the game writes
+# debug frames (`battle.gd:1786`) and where frames taken by hand are kept.
+# Without this file each of them grows an `.import` beside it naming a `.godot/`
+# cache entry, which is how 96 import stubs for screenshots ended up tracked.
+#
+# It does not stop the code that writes here — `res://shots/` still resolves,
+# and a file written into an ignored directory is a file on disk. It only stops
+# the editor from treating them as assets of the game.
